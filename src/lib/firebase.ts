@@ -32,7 +32,11 @@ const firebaseConfig = useCustomEnvConfig
     }
   : defaultFirebaseConfig;
 
-const firestoreDatabaseId = import.meta.env.VITE_FIREBASE_DATABASE_ID?.trim() || '';
+// O projeto brunofamoso-cd74b utiliza exclusivamente a base de dados padrão (default)
+const firestoreDatabaseId =
+  firebaseConfig.projectId === 'brunofamoso-cd74b'
+    ? ''
+    : (import.meta.env.VITE_FIREBASE_DATABASE_ID?.trim() || '');
 
 const app = initializeApp(firebaseConfig);
 export { firebaseConfig };

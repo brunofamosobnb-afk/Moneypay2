@@ -801,20 +801,30 @@ service cloud.firestore {
 
     // --- User Profiles & Private Subcollections ---
     match /users/{uid} {
-      allow get: if isValidId(uid) && (isOwner(uid) || hasPermission('view_users') || hasPermission('manage_kyc') || hasPermission('manage_deposits') || hasPermission('manage_withdrawals'));
+      allow get: if isValidId(uid) && (
+        (request.auth != null && request.auth.uid == uid)
+        || hasPermission('view_users')
+        || hasPermission('manage_kyc')
+        || hasPermission('manage_deposits')
+        || hasPermission('manage_withdrawals')
+      );
       allow list: if hasPermission('view_users') || hasPermission('manage_kyc') || hasPermission('view_reports') || isSuperAdmin();
-      allow create: if isValidId(uid) && isOwner(uid) && isValidUserProfile(incoming())
-        && incoming().uid == request.auth.uid
-        && incoming().createdAt == request.time
-        && ((incoming().role == 'customer') || (incoming().role == 'super_admin' && isBootstrappedAdmin()))
-        && incoming().balanceAoa == 0
-        && incoming().reservedAoa == 0
-        && incoming().balanceUsdt == 0
-        && incoming().reservedUsdt == 0;
 
-      allow update: if isValidId(uid) && isValidUserProfile(incoming())
-        && incoming().uid == existing().uid
-        && incoming().createdAt == existing().createdAt
+      allow create: if isValidId(uid)
+        && request.auth != null
+        && request.auth.uid == uid
+        && (!('uid' in incoming()) || incoming().uid == uid)
+        && (
+          incoming().role == 'customer'
+          || (incoming().role == 'super_admin' && isBootstrappedAdmin())
+          || !('role' in incoming())
+        )
+        && (!('balanceAoa' in incoming()) || incoming().balanceAoa == 0)
+        && (!('reservedAoa' in incoming()) || incoming().reservedAoa == 0)
+        && (!('balanceUsdt' in incoming()) || incoming().balanceUsdt == 0)
+        && (!('reservedUsdt' in incoming()) || incoming().reservedUsdt == 0);
+
+      allow update: if isValidId(uid)
         && (
           isSuperAdmin()
           || (
@@ -833,56 +843,55 @@ service cloud.firestore {
             ])
           )
           || (
-            isOwner(uid)
-            && incoming().role == existing().role
+            request.auth != null
+            && request.auth.uid == uid
+            && (!('uid' in incoming()) || incoming().uid == existing().uid)
             && (
-              (incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'dateOfBirth', 'country', 'preferredLang', 'twoFactorEnabled', 'phoneVerified', 'updatedAt']))
-              || (incoming().diff(existing()).affectedKeys().hasOnly(['kycStatus', 'kycDocumentType', 'kycDocumentNumber', 'kycDocumentFileName', 'kycFrontUrl', 'kycBackUrl', 'kycSelfieUrl', 'kycSelfieConfirmed', 'dateOfBirth', 'country', 'fullName', 'updatedAt'])
-                  && incoming().kycStatus == 'pending')
-              || (incoming().diff(existing()).affectedKeys().hasOnly(['cardStatus', 'updatedAt'])
-                  && incoming().cardStatus in ['frozen', 'active', 'replacement_requested', 'pending_issuance'])
-              || (incoming().diff(existing()).affectedKeys().hasOnly([
-                'balanceAoa', 'reservedAoa', 'balanceEur', 'reservedEur',
-                'balanceUsd', 'reservedUsd', 'balanceGbp', 'reservedGbp',
-                'balanceUsdt', 'reservedUsdt', 'balanceUsdc', 'reservedUsdc',
-                'balanceEth', 'reservedEth', 'extraBalances', 'extraReserved', 'updatedAt'
-              ]))
+              !incoming().diff(existing()).affectedKeys().hasAny(['role'])
+              || incoming().role == existing().role
+              || (isBootstrappedAdmin() && incoming().role == 'super_admin')
             )
+            && !incoming().diff(existing()).affectedKeys().hasAny([
+              'balanceAoa', 'reservedAoa', 'balanceEur', 'reservedEur',
+              'balanceUsd', 'reservedUsd', 'balanceGbp', 'reservedGbp',
+              'balanceUsdt', 'reservedUsdt', 'balanceUsdc', 'reservedUsdc',
+              'balanceEth', 'reservedEth', 'extraBalances', 'extraReserved'
+            ])
           )
         );
 
       match /savedWallets/{walletId} {
-        allow get: if isValidId(uid) && isValidId(walletId) && (isOwner(uid) || isSuperAdmin());
-        allow list: if isValidId(uid) && (isOwner(uid) || isSuperAdmin());
-        allow create: if isValidId(uid) && isValidId(walletId) && isOwner(uid)
+        allow get: if isValidId(uid) && isValidId(walletId) && ((request.auth != null && request.auth.uid == uid) || isSuperAdmin());
+        allow list: if isValidId(uid) && ((request.auth != null && request.auth.uid == uid) || isSuperAdmin());
+        allow create: if isValidId(uid) && isValidId(walletId) && request.auth != null && request.auth.uid == uid
           && isValidSavedWallet(incoming())
           && incoming().id == walletId
           && incoming().ownerId == uid
           && incoming().createdAt == request.time;
-        allow update: if isValidId(uid) && isValidId(walletId) && isOwner(uid)
+        allow update: if isValidId(uid) && isValidId(walletId) && request.auth != null && request.auth.uid == uid
           && isValidSavedWallet(incoming())
           && incoming().id == existing().id
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().diff(existing()).affectedKeys().hasOnly(['label', 'provider', 'asset', 'networkCode', 'address']);
-        allow delete: if isValidId(uid) && isValidId(walletId) && (isOwner(uid) || isSuperAdmin());
+        allow delete: if isValidId(uid) && isValidId(walletId) && ((request.auth != null && request.auth.uid == uid) || isSuperAdmin());
       }
 
       match /sessions/{sessionId} {
-        allow get: if isValidId(uid) && isValidId(sessionId) && (isOwner(uid) || isSuperAdmin());
-        allow list: if isValidId(uid) && (isOwner(uid) || isSuperAdmin());
-        allow create: if isValidId(uid) && isValidId(sessionId) && isOwner(uid)
+        allow get: if isValidId(uid) && isValidId(sessionId) && ((request.auth != null && request.auth.uid == uid) || isSuperAdmin());
+        allow list: if isValidId(uid) && ((request.auth != null && request.auth.uid == uid) || isSuperAdmin());
+        allow create: if isValidId(uid) && isValidId(sessionId) && request.auth != null && request.auth.uid == uid
           && isValidSession(incoming())
           && incoming().id == sessionId
           && incoming().ownerId == uid
           && incoming().createdAt == request.time;
-        allow update: if isValidId(uid) && isValidId(sessionId) && isOwner(uid)
+        allow update: if isValidId(uid) && isValidId(sessionId) && request.auth != null && request.auth.uid == uid
           && isValidSession(incoming())
           && incoming().id == existing().id
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().diff(existing()).affectedKeys().hasOnly(['lastActiveAt']);
-        allow delete: if isValidId(uid) && isValidId(sessionId) && (isOwner(uid) || isSuperAdmin());
+        allow delete: if isValidId(uid) && isValidId(sessionId) && ((request.auth != null && request.auth.uid == uid) || isSuperAdmin());
       }
     }
 
