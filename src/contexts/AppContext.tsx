@@ -17,6 +17,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   limit,
   onSnapshot,
@@ -799,42 +800,56 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (firebaseUser.emailVerified) {
         try {
           const profileRef = doc(db, 'users', firebaseUser.uid);
-          const profileSnap = await getDoc(profileRef);
+          let profileSnap;
+          try {
+            profileSnap = await getDocFromServer(profileRef);
+          } catch {
+            profileSnap = await getDoc(profileRef);
+          }
           if (!profileSnap.exists()) {
-            const newProfile: UserProfile = {
-              uid: firebaseUser.uid,
-              fullName: (
-                firebaseUser.displayName?.trim() ||
-                firebaseUser.email?.split('@')[0]?.trim() ||
-                'Cliente MONEY PAY'
-              ).slice(0, 120),
-              email: (firebaseUser.email || '').trim().slice(0, 160),
-              phone: '',
-              preferredLang: lang === 'en' ? 'en' : 'pt',
-              kycStatus: 'unverified',
-              cardStatus: 'not_issued',
-              twoFactorEnabled: false,
-              phoneVerified: false,
-              emailVerified: Boolean(firebaseUser.emailVerified),
-              role: bootstrapped ? 'super_admin' : 'customer',
-              balanceAoa: 0,
-              reservedAoa: 0,
-              balanceEur: 0,
-              reservedEur: 0,
-              balanceUsd: 0,
-              reservedUsd: 0,
-              balanceGbp: 0,
-              reservedGbp: 0,
-              balanceUsdt: 0,
-              reservedUsdt: 0,
-              balanceUsdc: 0,
-              reservedUsdc: 0,
-              balanceEth: 0,
-              reservedEth: 0,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            };
-            await setDoc(profileRef, newProfile);
+            const bootstrapEmail = (
+              firebaseUser.email ||
+              firebaseUser.providerData?.find((p) => p.email)?.email ||
+              ''
+            )
+              .trim()
+              .slice(0, 160);
+            if (bootstrapEmail.length >= 3) {
+              const newProfile: UserProfile = {
+                uid: firebaseUser.uid,
+                fullName: (
+                  firebaseUser.displayName?.trim() ||
+                  bootstrapEmail.split('@')[0]?.trim() ||
+                  'Cliente MONEY PAY'
+                ).slice(0, 120),
+                email: bootstrapEmail,
+                phone: '',
+                preferredLang: lang === 'en' ? 'en' : 'pt',
+                kycStatus: 'unverified',
+                cardStatus: 'not_issued',
+                twoFactorEnabled: false,
+                phoneVerified: false,
+                emailVerified: Boolean(firebaseUser.emailVerified),
+                role: bootstrapped ? 'super_admin' : 'customer',
+                balanceAoa: 0,
+                reservedAoa: 0,
+                balanceEur: 0,
+                reservedEur: 0,
+                balanceUsd: 0,
+                reservedUsd: 0,
+                balanceGbp: 0,
+                reservedGbp: 0,
+                balanceUsdt: 0,
+                reservedUsdt: 0,
+                balanceUsdc: 0,
+                reservedUsdc: 0,
+                balanceEth: 0,
+                reservedEth: 0,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              };
+              await setDoc(profileRef, newProfile);
+            }
           }
 
           if (sessionLoggedRef.current !== firebaseUser.uid) {
@@ -857,7 +872,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             setBankDetails({ ...DEFAULT_BANK_DETAILS, ...(bankSnap.data() as Partial<BankDetailsConfig>) });
           }
         } catch (err) {
-          console.error('Bootstrap profile error:', err);
+          console.error('Bootstrap profile error:', {
+            projectId: firebaseConfig.projectId,
+            uid: firebaseUser.uid,
+            emailVerified: firebaseUser.emailVerified,
+            error: err,
+          });
         }
       }
       setAuthReady(true);
@@ -2409,15 +2429,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
 
       try {
-        if (!user) {
+        const activeUser = auth.currentUser ?? user;
+        if (!activeUser) {
           throw new Error('Sessão não autenticada. Inicia sessão novamente para submeter o KYC.');
         }
-        if (!user.emailVerified) {
+        if (!activeUser.emailVerified) {
+          await activeUser.reload().catch(() => undefined);
+        }
+        if (!activeUser.emailVerified) {
           throw new Error(
             'O teu e-mail ainda não foi verificado. Confirma o link de verificação no teu e-mail antes de submeter o KYC.',
           );
         }
-        if (!docNumber.trim() || !fullName.trim() || !country.trim()) {
+        // Guarantee a fresh Firebase Auth ID token so request.auth.token.email_verified == true in Firestore Rules
+        await activeUser.getIdToken(true);
+
+        const resolvedEmail = (
+          activeUser.email ||
+          activeUser.providerData?.find((p) => p.email)?.email ||
+          profile?.email ||
+          ''
+        )
+          .trim()
+          .slice(0, 160);
+        if (resolvedEmail.length < 3) {
+          throw new Error('A conta autenticada não possui um e-mail válido para registo no Firestore.');
+        }
+
+        const safeFullName = fullName.trim().slice(0, 120);
+        const safeCountry = country.trim().slice(0, 80);
+        const safeDocNumber = docNumber.trim().slice(0, 64);
+        if (!safeDocNumber || !safeFullName || !safeCountry) {
           throw new Error('Preenche todos os campos obrigatórios do KYC.');
         }
         if (!selfieConfirmed) {
@@ -2442,11 +2484,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
 
         onProgress?.('A guardar verificação KYC no Firestore...');
-        const userRef = doc(db, 'users', user.uid);
+        const userRef = doc(db, 'users', activeUser.uid);
         const bootstrapped =
-          user.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
+          resolvedEmail.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
         const safeLang: LanguageCode =
           profile?.preferredLang === 'en' ? 'en' : lang === 'en' ? 'en' : 'pt';
+        const safeDob = (dateOfBirth || '').trim().slice(0, 32);
+        const safeDocType = (docType || 'Bilhete de Identidade (BI)').trim().slice(0, 60);
+        const safeDocFileName = (frontFile?.name || profile?.kycDocumentFileName || '')
+          .trim()
+          .slice(0, 240);
+        const safePhone = (profile?.phone || '').trim().slice(0, 32);
+        const confirmedBool = selfieConfirmed === true;
 
         const kycPayload: {
           fullName: string;
@@ -2462,42 +2511,63 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           kycSelfieConfirmed: boolean;
           updatedAt: ReturnType<typeof serverTimestamp>;
         } = {
-          fullName: fullName.trim().slice(0, 120),
-          dateOfBirth: (dateOfBirth || '').trim().slice(0, 32),
-          country: country.trim().slice(0, 80),
+          fullName: safeFullName,
+          dateOfBirth: safeDob,
+          country: safeCountry,
           kycStatus: 'pending',
-          kycDocumentType: (docType || 'Bilhete de Identidade (BI)').trim().slice(0, 60),
-          kycDocumentNumber: docNumber.trim().slice(0, 64),
-          kycDocumentFileName: (frontFile?.name || profile?.kycDocumentFileName || '').slice(0, 240),
-          ...(frontUrl ? { kycFrontUrl: frontUrl.slice(0, 500) } : {}),
-          ...(backUrl ? { kycBackUrl: backUrl.slice(0, 500) } : {}),
-          ...(selfieUrl ? { kycSelfieUrl: selfieUrl.slice(0, 500) } : {}),
-          kycSelfieConfirmed: Boolean(selfieConfirmed),
+          kycDocumentType: safeDocType,
+          kycDocumentNumber: safeDocNumber,
+          kycDocumentFileName: safeDocFileName,
+          ...(frontUrl ? { kycFrontUrl: frontUrl.trim().slice(0, 500) } : {}),
+          ...(backUrl ? { kycBackUrl: backUrl.trim().slice(0, 500) } : {}),
+          ...(selfieUrl ? { kycSelfieUrl: selfieUrl.trim().slice(0, 500) } : {}),
+          kycSelfieConfirmed: confirmedBool,
           updatedAt: serverTimestamp(),
         };
 
-        let currentOp = `getDoc(users/${user.uid})`;
+        let currentOp = `getDocFromServer(users/${activeUser.uid})`;
         let sentKeys: string[] = [];
         let docDiagnostic = '';
 
         try {
           const existingSnap = await withTimeout(
-            getDoc(userRef),
+            getDocFromServer(userRef).catch((readErr: unknown) => {
+              const readCode =
+                typeof readErr === 'object' && readErr !== null && 'code' in readErr
+                  ? String((readErr as { code?: unknown }).code)
+                  : '';
+              if (readCode === 'unavailable' || readCode === 'failed-precondition') {
+                return getDoc(userRef);
+              }
+              throw readErr;
+            }),
             15_000,
             'Tempo esgotado (15s) ao verificar o perfil no Firestore.',
           );
 
           if (!existingSnap.exists()) {
+            const createRole = bootstrapped ? ('super_admin' as const) : ('customer' as const);
             const createPayload = {
-              uid: user.uid,
-              email: (user.email || '').trim().slice(0, 160),
-              phone: (profile?.phone || '').trim().slice(0, 32),
+              uid: activeUser.uid,
+              fullName: safeFullName,
+              email: resolvedEmail,
+              phone: safePhone,
+              dateOfBirth: safeDob,
+              country: safeCountry,
               preferredLang: safeLang,
+              kycStatus: 'pending' as const,
+              kycDocumentType: safeDocType,
+              kycDocumentNumber: safeDocNumber,
+              kycDocumentFileName: safeDocFileName,
+              ...(frontUrl ? { kycFrontUrl: frontUrl.trim().slice(0, 500) } : {}),
+              ...(backUrl ? { kycBackUrl: backUrl.trim().slice(0, 500) } : {}),
+              ...(selfieUrl ? { kycSelfieUrl: selfieUrl.trim().slice(0, 500) } : {}),
+              kycSelfieConfirmed: confirmedBool,
               cardStatus: 'not_issued' as const,
               twoFactorEnabled: Boolean(profile?.twoFactorEnabled),
               phoneVerified: Boolean(profile?.phoneVerified),
-              emailVerified: Boolean(user.emailVerified),
-              role: bootstrapped ? ('super_admin' as const) : ('customer' as const),
+              emailVerified: Boolean(activeUser.emailVerified),
+              role: createRole,
               balanceAoa: 0,
               reservedAoa: 0,
               balanceEur: 0,
@@ -2513,10 +2583,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               balanceEth: 0,
               reservedEth: 0,
               createdAt: serverTimestamp(),
-              ...kycPayload,
+              updatedAt: serverTimestamp(),
             };
-            currentOp = `setDoc(users/${user.uid})`;
+            currentOp = `setDoc(users/${activeUser.uid})`;
             sentKeys = Object.keys(createPayload);
+            docDiagnostic = ` [Projeto: ${firebaseConfig.projectId}, role=${createRole}, emailVerified=${String(activeUser.emailVerified)}, kycSelfieConfirmed=${typeof createPayload.kycSelfieConfirmed}:${String(createPayload.kycSelfieConfirmed)}, createdAt=serverTimestamp(), updatedAt=serverTimestamp()]`;
             await withTimeout(
               setDoc(userRef, createPayload),
               20_000,
@@ -2550,9 +2621,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             const updatePayload: Record<string, unknown> = { ...kycPayload };
 
             if (bootstrapped) {
-              if (typeof existingData.uid !== 'string') updatePayload.uid = user.uid;
+              if (typeof existingData.uid !== 'string') updatePayload.uid = activeUser.uid;
               if (typeof existingData.email !== 'string' || existingData.email.length < 3) {
-                updatePayload.email = (user.email || '').trim().slice(0, 160);
+                updatePayload.email = resolvedEmail;
               }
               if (typeof existingData.phone !== 'string') updatePayload.phone = '';
               if (existingData.preferredLang !== 'pt' && existingData.preferredLang !== 'en') {
@@ -2565,7 +2636,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 updatePayload.phoneVerified = false;
               }
               if (typeof existingData.emailVerified !== 'boolean') {
-                updatePayload.emailVerified = Boolean(user.emailVerified);
+                updatePayload.emailVerified = Boolean(activeUser.emailVerified);
               }
               if (
                 existingData.role !== 'customer' &&
@@ -2580,7 +2651,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               if (typeof existingData.reservedUsdt !== 'number') updatePayload.reservedUsdt = 0;
             }
 
-            currentOp = `updateDoc(users/${user.uid})`;
+            currentOp = `updateDoc(users/${activeUser.uid})`;
             sentKeys = Object.keys(updatePayload);
             await withTimeout(
               updateDoc(userRef, updatePayload),
@@ -2592,7 +2663,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const notifId = makeSafeId('ntf');
           const notifPayload = {
             id: notifId,
-            ownerId: user.uid,
+            ownerId: activeUser.uid,
             title: 'KYC submetido para análise'.slice(0, 100),
             message: 'A equipa de conformidade irá analisar a tua identidade e fotografias.'.slice(0, 320),
             category: 'security' as const,
@@ -2626,15 +2697,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (fsCode === 'permission-denied') {
             console.error('KYC Firestore permission-denied:', {
               op: currentOp,
+              projectId: firebaseConfig.projectId,
               sentKeys,
-              uid: user.uid,
-              email: user.email,
-              emailVerified: user.emailVerified,
+              uid: activeUser.uid,
+              email: resolvedEmail,
+              emailVerified: activeUser.emailVerified,
               docDiagnostic,
               error: fsErr,
             });
             throw new Error(
-              `Permissão negada em ${currentOp} (chaves: ${sentKeys.join(', ')}).${docDiagnostic} Confirma se o firestore.rules atualizado (incluindo kycFrontUrl, kycBackUrl e kycSelfieUrl na linha 840) está publicado no Firebase.`,
+              `Permissão negada em ${currentOp} (chaves: ${sentKeys.join(', ')}).${docDiagnostic} Verifica se o firestore.rules atualizado do projeto ${firebaseConfig.projectId} foi publicado no Firebase Console.`,
             );
           } else if (fsCode === 'unavailable') {
             throw new Error(
