@@ -49734,6 +49734,7 @@ var db = getFirestore(app);
 var auth = getAuth(app);
 var googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: "select_account" });
+var BOOTSTRAPPED_ADMIN_EMAIL = "brunofamosobnb@gmail.com";
 function handleFirestoreError(error, operationType, path) {
 	const errInfo = {
 		error: error instanceof Error ? error.message : String(error),
@@ -54430,64 +54431,134 @@ var AppProvider = ({ children }) => {
 		setLang,
 		pushToast
 	]);
-	const submitKyc = import_react$1.useCallback(async ({ fullName, dateOfBirth, country, docType, docNumber, frontFile, backFile, selfieFile, selfieConfirmed }) => {
-		if (!user) return;
-		if (!docNumber.trim() || !fullName.trim() || !country.trim()) {
-			pushToast({
-				type: "error",
-				title: "Preenche todos os campos obrigatórios do KYC."
-			});
-			return;
-		}
-		try {
-			const uploadToCloudinary = async (file) => {
+	const submitKyc = import_react$1.useCallback(async ({ fullName, dateOfBirth, country, docType, docNumber, frontFile, backFile, selfieFile, selfieConfirmed, onProgress }) => {
+		const cloudinaryCloudName = "vq0qmpyp";
+		const cloudinaryUploadPreset = "moneypay_kyc";
+		const withTimeout = async (promise, ms, timeoutMsg) => {
+			let timer;
+			try {
+				return await Promise.race([promise, new Promise((_, reject) => {
+					timer = setTimeout(() => reject(new Error(timeoutMsg)), ms);
+				})]);
+			} finally {
+				if (timer) clearTimeout(timer);
+			}
+		};
+		const uploadToCloudinary = async (file, label) => {
+			if (!file.type.startsWith("image/")) throw new Error(`O ficheiro de "${label}" deve ser uma imagem válida (JPG, PNG ou WEBP).`);
+			if (file.size > 0xa00000) throw new Error(`A fotografia "${label}" excede o limite de 10 MB. Reduz o tamanho e tenta novamente.`);
+			const controller = new AbortController();
+			const timeoutId = setTimeout(() => controller.abort(), 45e3);
+			try {
 				const data = new FormData();
 				data.append("file", file);
-				data.append("upload_preset", "moneypay_kyc");
-				const res = await fetch("https://api.cloudinary.com/v1_1/vq0qmpyp/image/upload", {
+				data.append("upload_preset", cloudinaryUploadPreset);
+				const res = await fetch(`https://api.cloudinary.com/v1_1/${cloudinaryCloudName}/image/upload`, {
 					method: "POST",
-					body: data
+					body: data,
+					signal: controller.signal
 				});
-				const json = await res.json();
-				if (!res.ok || !json.secure_url) throw new Error(json.error?.message || "Falha no upload para o Cloudinary.");
+				const rawText = await res.text();
+				let json = null;
+				try {
+					json = rawText ? JSON.parse(rawText) : null;
+				} catch {
+					json = null;
+				}
+				if (!res.ok || !json?.secure_url) {
+					const cldError = json?.error?.message;
+					throw new Error(cldError ? `Cloudinary (${label}): ${cldError}` : `Falha no upload de "${label}" para o Cloudinary (HTTP ${res.status}).`);
+				}
 				return json.secure_url;
-			};
+			} catch (err) {
+				if (err instanceof DOMException && err.name === "AbortError") throw new Error(`Tempo esgotado (45s) ao enviar "${label}" para o Cloudinary. Verifica a tua ligação e tenta novamente.`);
+				if (err instanceof Error) throw err;
+				throw new Error(`Erro inesperado ao enviar "${label}" para o Cloudinary.`);
+			} finally {
+				clearTimeout(timeoutId);
+			}
+		};
+		try {
+			if (!user) throw new Error("Sessão não autenticada. Inicia sessão novamente para submeter o KYC.");
+			if (!user.emailVerified) throw new Error("O teu e-mail ainda não foi verificado. Confirma o link de verificação no teu e-mail antes de submeter o KYC.");
+			if (!docNumber.trim() || !fullName.trim() || !country.trim()) throw new Error("Preenche todos os campos obrigatórios do KYC.");
+			if (!selfieConfirmed) throw new Error("Confirma a caixa de declaração de autenticidade das fotografias.");
 			let frontUrl = "";
 			let backUrl = "";
 			let selfieUrl = "";
-			if (frontFile) frontUrl = await uploadToCloudinary(frontFile);
-			if (backFile) backUrl = await uploadToCloudinary(backFile);
-			if (selfieFile) selfieUrl = await uploadToCloudinary(selfieFile);
-			await updateDoc(Ye(db, "users", user.uid), {
+			if (frontFile) {
+				onProgress?.("A enviar foto 1/3 (Frente do documento) para o Cloudinary...");
+				frontUrl = await uploadToCloudinary(frontFile, "Frente do documento");
+			}
+			if (backFile) {
+				onProgress?.("A enviar foto 2/3 (Verso do documento) para o Cloudinary...");
+				backUrl = await uploadToCloudinary(backFile, "Verso do documento");
+			}
+			if (selfieFile) {
+				onProgress?.("A enviar foto 3/3 (Selfie com documento) para o Cloudinary...");
+				selfieUrl = await uploadToCloudinary(selfieFile, "Selfie com documento");
+			}
+			onProgress?.("A guardar verificação KYC no Firestore...");
+			const userRef = Ye(db, "users", user.uid);
+			const kycPayload = {
 				fullName: fullName.trim().slice(0, 120),
 				dateOfBirth: dateOfBirth.slice(0, 32),
 				country: country.trim().slice(0, 80),
 				kycStatus: "pending",
 				kycDocumentType: docType.slice(0, 60),
 				kycDocumentNumber: docNumber.trim().slice(0, 64),
-				kycDocumentFileName: (frontFile?.name || "").slice(0, 240),
+				kycDocumentFileName: (frontFile?.name || profile?.kycDocumentFileName || "").slice(0, 240),
 				...frontUrl ? { kycFrontUrl: frontUrl } : {},
 				...backUrl ? { kycBackUrl: backUrl } : {},
 				...selfieUrl ? { kycSelfieUrl: selfieUrl } : {},
 				kycSelfieConfirmed: selfieConfirmed,
 				updatedAt: serverTimestamp()
-			});
-			await createNotification(user.uid, "KYC submetido para análise", "A equipa de conformidade irá analisar a tua identidade e fotografias.", "security");
+			};
+			try {
+				await withTimeout(updateDoc(userRef, kycPayload), 2e4, "Tempo esgotado (20s) ao gravar os dados no Firestore. Verifica a ligação e se a base Firestore está ativa no projeto Firebase.");
+			} catch (fsErr) {
+				const fsCode = typeof fsErr === "object" && fsErr !== null && "code" in fsErr ? String(fsErr.code) : "";
+				if (fsCode === "not-found") {
+					const bootstrapped = user.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
+					await withTimeout(setDoc(userRef, {
+						uid: user.uid,
+						email: (user.email || "").slice(0, 160),
+						phone: (profile?.phone || "").slice(0, 32),
+						preferredLang: profile?.preferredLang || lang,
+						cardStatus: profile?.cardStatus || "not_issued",
+						twoFactorEnabled: Boolean(profile?.twoFactorEnabled),
+						phoneVerified: Boolean(profile?.phoneVerified),
+						emailVerified: Boolean(user.emailVerified),
+						role: bootstrapped ? "super_admin" : "customer",
+						balanceAoa: profile?.balanceAoa ?? 0,
+						reservedAoa: profile?.reservedAoa ?? 0,
+						balanceUsdt: profile?.balanceUsdt ?? 0,
+						reservedUsdt: profile?.reservedUsdt ?? 0,
+						createdAt: serverTimestamp(),
+						...kycPayload
+					}), 2e4, "Tempo esgotado (20s) ao criar o perfil KYC no Firestore.");
+				} else if (fsCode === "permission-denied") throw new Error("Permissão negada pelo Firestore ao gravar o KYC. Confirma que as regras de firestore.rules atualizadas foram publicadas no Firebase e que o teu e-mail está verificado.");
+				else if (fsCode === "unavailable") throw new Error("Não foi possível ligar ao Firestore. Verifica a tua ligação à internet e tenta novamente.");
+				else throw fsErr;
+			}
+			createNotification(user.uid, "KYC submetido para análise", "A equipa de conformidade irá analisar a tua identidade e fotografias.", "security");
 			pushToast({
 				type: "success",
 				title: "KYC submetido com sucesso."
 			});
 		} catch (error) {
-			const msg = error?.message || "Erro ao processar submissão KYC.";
+			const msg = error instanceof Error && error.message ? error.message : "Erro ao processar submissão KYC.";
 			pushToast({
 				type: "error",
 				title: "Falha no envio KYC",
 				description: msg
 			});
-			throw error;
+			throw new Error(msg);
 		}
 	}, [
 		user,
+		profile,
+		lang,
 		createNotification,
 		pushToast
 	]);
@@ -95890,7 +95961,9 @@ var AccountSecurityView = () => {
 	const [selfieConfirmed, setSelfieConfirmed] = import_react$1.useState(Boolean(profile?.kycSelfieConfirmed));
 	const [saving, setSaving] = import_react$1.useState(false);
 	const [kycSubmitting, setKycSubmitting] = import_react$1.useState(false);
+	const [kycProgress, setKycProgress] = import_react$1.useState(null);
 	const [kycError, setKycError] = import_react$1.useState(null);
+	const [kycSuccess, setKycSuccess] = import_react$1.useState(null);
 	import_react$1.useEffect(() => {
 		if (profile) {
 			setFullName(profile.fullName);
@@ -95950,6 +96023,7 @@ var AccountSecurityView = () => {
 	const handleKyc = async (e) => {
 		e.preventDefault();
 		setKycError(null);
+		setKycSuccess(null);
 		if (!frontFile && !frontPreview) {
 			setKycError("Por favor, carrega a fotografia da frente do documento.");
 			return;
@@ -95962,7 +96036,12 @@ var AccountSecurityView = () => {
 			setKycError("Por favor, carrega a selfie do titular com o documento.");
 			return;
 		}
+		if (!selfieConfirmed) {
+			setKycError("Por favor, confirma que as fotografias submetidas são genuínas.");
+			return;
+		}
 		setKycSubmitting(true);
+		setKycProgress("A preparar envio das fotografias...");
 		try {
 			await submitKyc({
 				fullName: kycFullName,
@@ -95973,12 +96052,16 @@ var AccountSecurityView = () => {
 				frontFile,
 				backFile,
 				selfieFile,
-				selfieConfirmed
+				selfieConfirmed,
+				onProgress: (stage) => setKycProgress(stage)
 			});
+			setKycSuccess("Documentos e fotografias KYC enviados com sucesso para análise.");
 		} catch (err) {
-			setKycError(err?.message || "Falha ao submeter verificação KYC.");
+			const msg = err instanceof Error ? err.message : "Falha ao submeter verificação KYC.";
+			setKycError(msg);
 		} finally {
 			setKycSubmitting(false);
+			setKycProgress(null);
 		}
 	};
 	const kycState = profile?.kycStatus || "unverified";
@@ -96105,6 +96188,10 @@ var AccountSecurityView = () => {
 					kycError && /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 						className: "mt-4 p-3 rounded-lg bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-xs flex items-center gap-2",
 						children: [/* @__PURE__ */ import_jsx_runtime.jsx(CircleAlert, { className: "w-4 h-4 shrink-0 text-red-500" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: kycError })]
+					}),
+					kycSuccess && /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+						className: "mt-4 p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 text-emerald-700 dark:text-emerald-300 text-xs flex items-center gap-2",
+						children: [/* @__PURE__ */ import_jsx_runtime.jsx(CircleCheck, { className: "w-4 h-4 shrink-0 text-emerald-500" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: kycSuccess })]
 					}),
 					/* @__PURE__ */ import_jsx_runtime.jsxs("form", {
 						onSubmit: (e) => void handleKyc(e),
@@ -96268,7 +96355,7 @@ var AccountSecurityView = () => {
 								type: "submit",
 								disabled: kycSubmitting,
 								className: "sm:col-span-2 py-3 rounded-lg bg-[#0A192F] dark:bg-emerald-600 text-white text-sm font-semibold hover:opacity-90 transition flex items-center justify-center gap-2 disabled:opacity-50",
-								children: kycSubmitting ? /* @__PURE__ */ import_jsx_runtime.jsxs(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ import_jsx_runtime.jsx("div", { className: "w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "A enviar fotografias para o Cloudinary..." })] }) : /* @__PURE__ */ import_jsx_runtime.jsxs(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ import_jsx_runtime.jsx(Upload, { className: "w-4 h-4" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "Submeter verificação KYC com 3 fotos" })] })
+								children: kycSubmitting ? /* @__PURE__ */ import_jsx_runtime.jsxs(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ import_jsx_runtime.jsx("div", { className: "w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: kycProgress || "A enviar fotografias para o Cloudinary..." })] }) : /* @__PURE__ */ import_jsx_runtime.jsxs(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ import_jsx_runtime.jsx(Upload, { className: "w-4 h-4" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "Submeter verificação KYC com 3 fotos" })] })
 							})
 						]
 					})

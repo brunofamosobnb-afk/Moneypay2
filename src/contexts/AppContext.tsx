@@ -326,6 +326,7 @@ interface AppContextValue {
     backFile?: File | null;
     selfieFile?: File | null;
     selfieConfirmed: boolean;
+    onProgress?: (stage: string) => void;
   }) => Promise<void>;
   markNotificationRead: (notifId: string) => Promise<void>;
   markAllNotificationsRead: () => Promise<void>;
@@ -2312,6 +2313,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       backFile,
       selfieFile,
       selfieConfirmed,
+      onProgress,
     }: {
       fullName: string;
       dateOfBirth: string;
@@ -2322,74 +2324,205 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       backFile?: File | null;
       selfieFile?: File | null;
       selfieConfirmed: boolean;
+      onProgress?: (stage: string) => void;
     }) => {
-      if (!user) return;
-      if (!docNumber.trim() || !fullName.trim() || !country.trim()) {
-        pushToast({ type: 'error', title: 'Preenche todos os campos obrigatórios do KYC.' });
-        return;
-      }
-      try {
-        const uploadToCloudinary = async (file: File): Promise<string> => {
+      const cloudinaryCloudName =
+        import.meta.env.VITE_CLOUDINARY_CLOUD_NAME?.trim() || 'vq0qmpyp';
+      const cloudinaryUploadPreset =
+        import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET?.trim() || 'moneypay_kyc';
+
+      const withTimeout = async <T,>(
+        promise: Promise<T>,
+        ms: number,
+        timeoutMsg: string,
+      ): Promise<T> => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          return await Promise.race([
+            promise,
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(new Error(timeoutMsg)), ms);
+            }),
+          ]);
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      };
+
+      const uploadToCloudinary = async (file: File, label: string): Promise<string> => {
+        if (!file.type.startsWith('image/')) {
+          throw new Error(`O ficheiro de "${label}" deve ser uma imagem válida (JPG, PNG ou WEBP).`);
+        }
+        if (file.size > 10 * 1024 * 1024) {
+          throw new Error(`A fotografia "${label}" excede o limite de 10 MB. Reduz o tamanho e tenta novamente.`);
+        }
+
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 45_000);
+        try {
           const data = new FormData();
           data.append('file', file);
-          data.append('upload_preset', 'moneypay_kyc');
-          const res = await fetch('https://api.cloudinary.com/v1_1/vq0qmpyp/image/upload', {
-            method: 'POST',
-            body: data,
-          });
-          const json = await res.json();
-          if (!res.ok || !json.secure_url) {
-            throw new Error(json.error?.message || 'Falha no upload para o Cloudinary.');
+          data.append('upload_preset', cloudinaryUploadPreset);
+
+          const res = await fetch(
+            `https://api.cloudinary.com/v1_1/${cloudinaryCloudName}/image/upload`,
+            {
+              method: 'POST',
+              body: data,
+              signal: controller.signal,
+            },
+          );
+
+          const rawText = await res.text();
+          let json: { secure_url?: string; error?: { message?: string } } | null = null;
+          try {
+            json = rawText ? (JSON.parse(rawText) as { secure_url?: string; error?: { message?: string } }) : null;
+          } catch {
+            json = null;
           }
+
+          if (!res.ok || !json?.secure_url) {
+            const cldError = json?.error?.message;
+            throw new Error(
+              cldError
+                ? `Cloudinary (${label}): ${cldError}`
+                : `Falha no upload de "${label}" para o Cloudinary (HTTP ${res.status}).`,
+            );
+          }
+
           return json.secure_url;
-        };
+        } catch (err: unknown) {
+          if (err instanceof DOMException && err.name === 'AbortError') {
+            throw new Error(
+              `Tempo esgotado (45s) ao enviar "${label}" para o Cloudinary. Verifica a tua ligação e tenta novamente.`,
+            );
+          }
+          if (err instanceof Error) throw err;
+          throw new Error(`Erro inesperado ao enviar "${label}" para o Cloudinary.`);
+        } finally {
+          clearTimeout(timeoutId);
+        }
+      };
+
+      try {
+        if (!user) {
+          throw new Error('Sessão não autenticada. Inicia sessão novamente para submeter o KYC.');
+        }
+        if (!user.emailVerified) {
+          throw new Error(
+            'O teu e-mail ainda não foi verificado. Confirma o link de verificação no teu e-mail antes de submeter o KYC.',
+          );
+        }
+        if (!docNumber.trim() || !fullName.trim() || !country.trim()) {
+          throw new Error('Preenche todos os campos obrigatórios do KYC.');
+        }
+        if (!selfieConfirmed) {
+          throw new Error('Confirma a caixa de declaração de autenticidade das fotografias.');
+        }
 
         let frontUrl = '';
         let backUrl = '';
         let selfieUrl = '';
 
         if (frontFile) {
-          frontUrl = await uploadToCloudinary(frontFile);
+          onProgress?.('A enviar foto 1/3 (Frente do documento) para o Cloudinary...');
+          frontUrl = await uploadToCloudinary(frontFile, 'Frente do documento');
         }
         if (backFile) {
-          backUrl = await uploadToCloudinary(backFile);
+          onProgress?.('A enviar foto 2/3 (Verso do documento) para o Cloudinary...');
+          backUrl = await uploadToCloudinary(backFile, 'Verso do documento');
         }
         if (selfieFile) {
-          selfieUrl = await uploadToCloudinary(selfieFile);
+          onProgress?.('A enviar foto 3/3 (Selfie com documento) para o Cloudinary...');
+          selfieUrl = await uploadToCloudinary(selfieFile, 'Selfie com documento');
         }
 
-        await updateDoc(doc(db, 'users', user.uid), {
+        onProgress?.('A guardar verificação KYC no Firestore...');
+        const userRef = doc(db, 'users', user.uid);
+        const kycPayload = {
           fullName: fullName.trim().slice(0, 120),
           dateOfBirth: dateOfBirth.slice(0, 32),
           country: country.trim().slice(0, 80),
-          kycStatus: 'pending',
+          kycStatus: 'pending' as const,
           kycDocumentType: docType.slice(0, 60),
           kycDocumentNumber: docNumber.trim().slice(0, 64),
-          kycDocumentFileName: (frontFile?.name || '').slice(0, 240),
+          kycDocumentFileName: (frontFile?.name || profile?.kycDocumentFileName || '').slice(0, 240),
           ...(frontUrl ? { kycFrontUrl: frontUrl } : {}),
           ...(backUrl ? { kycBackUrl: backUrl } : {}),
           ...(selfieUrl ? { kycSelfieUrl: selfieUrl } : {}),
           kycSelfieConfirmed: selfieConfirmed,
           updatedAt: serverTimestamp(),
-        });
-        await createNotification(
+        };
+
+        try {
+          await withTimeout(
+            updateDoc(userRef, kycPayload),
+            20_000,
+            'Tempo esgotado (20s) ao gravar os dados no Firestore. Verifica a ligação e se a base Firestore está ativa no projeto Firebase.',
+          );
+        } catch (fsErr: unknown) {
+          const fsCode =
+            typeof fsErr === 'object' && fsErr !== null && 'code' in fsErr
+              ? String((fsErr as { code?: unknown }).code)
+              : '';
+          if (fsCode === 'not-found') {
+            const bootstrapped =
+              user.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
+            await withTimeout(
+              setDoc(userRef, {
+                uid: user.uid,
+                email: (user.email || '').slice(0, 160),
+                phone: (profile?.phone || '').slice(0, 32),
+                preferredLang: profile?.preferredLang || lang,
+                cardStatus: profile?.cardStatus || 'not_issued',
+                twoFactorEnabled: Boolean(profile?.twoFactorEnabled),
+                phoneVerified: Boolean(profile?.phoneVerified),
+                emailVerified: Boolean(user.emailVerified),
+                role: bootstrapped ? 'super_admin' : 'customer',
+                balanceAoa: profile?.balanceAoa ?? 0,
+                reservedAoa: profile?.reservedAoa ?? 0,
+                balanceUsdt: profile?.balanceUsdt ?? 0,
+                reservedUsdt: profile?.reservedUsdt ?? 0,
+                createdAt: serverTimestamp(),
+                ...kycPayload,
+              }),
+              20_000,
+              'Tempo esgotado (20s) ao criar o perfil KYC no Firestore.',
+            );
+          } else if (fsCode === 'permission-denied') {
+            throw new Error(
+              'Permissão negada pelo Firestore ao gravar o KYC. Confirma que as regras de firestore.rules atualizadas foram publicadas no Firebase e que o teu e-mail está verificado.',
+            );
+          } else if (fsCode === 'unavailable') {
+            throw new Error(
+              'Não foi possível ligar ao Firestore. Verifica a tua ligação à internet e tenta novamente.',
+            );
+          } else {
+            throw fsErr;
+          }
+        }
+
+        void createNotification(
           user.uid,
           'KYC submetido para análise',
           'A equipa de conformidade irá analisar a tua identidade e fotografias.',
           'security',
         );
         pushToast({ type: 'success', title: 'KYC submetido com sucesso.' });
-      } catch (error: any) {
-        const msg = error?.message || 'Erro ao processar submissão KYC.';
+      } catch (error: unknown) {
+        const msg =
+          error instanceof Error && error.message
+            ? error.message
+            : 'Erro ao processar submissão KYC.';
         pushToast({
           type: 'error',
           title: 'Falha no envio KYC',
           description: msg,
         });
-        throw error;
+        throw new Error(msg);
       }
     },
-    [user, createNotification, pushToast],
+    [user, profile, lang, createNotification, pushToast],
   );
 
   const markNotificationRead = useCallback(async (notifId: string) => {

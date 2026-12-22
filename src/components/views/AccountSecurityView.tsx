@@ -41,7 +41,9 @@ export const AccountSecurityView: React.FC = () => {
   const [selfieConfirmed, setSelfieConfirmed] = useState(Boolean(profile?.kycSelfieConfirmed));
   const [saving, setSaving] = useState(false);
   const [kycSubmitting, setKycSubmitting] = useState(false);
+  const [kycProgress, setKycProgress] = useState<string | null>(null);
   const [kycError, setKycError] = useState<string | null>(null);
+  const [kycSuccess, setKycSuccess] = useState<string | null>(null);
 
   useEffect(() => {
     if (profile) {
@@ -107,6 +109,7 @@ export const AccountSecurityView: React.FC = () => {
   const handleKyc = async (e: React.FormEvent) => {
     e.preventDefault();
     setKycError(null);
+    setKycSuccess(null);
 
     if (!frontFile && !frontPreview) {
       setKycError('Por favor, carrega a fotografia da frente do documento.');
@@ -120,8 +123,13 @@ export const AccountSecurityView: React.FC = () => {
       setKycError('Por favor, carrega a selfie do titular com o documento.');
       return;
     }
+    if (!selfieConfirmed) {
+      setKycError('Por favor, confirma que as fotografias submetidas são genuínas.');
+      return;
+    }
 
     setKycSubmitting(true);
+    setKycProgress('A preparar envio das fotografias...');
     try {
       await submitKyc({
         fullName: kycFullName,
@@ -133,11 +141,15 @@ export const AccountSecurityView: React.FC = () => {
         backFile,
         selfieFile,
         selfieConfirmed,
+        onProgress: (stage) => setKycProgress(stage),
       });
-    } catch (err: any) {
-      setKycError(err?.message || 'Falha ao submeter verificação KYC.');
+      setKycSuccess('Documentos e fotografias KYC enviados com sucesso para análise.');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Falha ao submeter verificação KYC.';
+      setKycError(msg);
     } finally {
       setKycSubmitting(false);
+      setKycProgress(null);
     }
   };
 
@@ -273,6 +285,13 @@ export const AccountSecurityView: React.FC = () => {
             <div className="mt-4 p-3 rounded-lg bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-xs flex items-center gap-2">
               <AlertCircle className="w-4 h-4 shrink-0 text-red-500" />
               <span>{kycError}</span>
+            </div>
+          )}
+
+          {kycSuccess && (
+            <div className="mt-4 p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 text-emerald-700 dark:text-emerald-300 text-xs flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-500" />
+              <span>{kycSuccess}</span>
             </div>
           )}
 
@@ -426,7 +445,7 @@ export const AccountSecurityView: React.FC = () => {
               {kycSubmitting ? (
                 <>
                   <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                  <span>A enviar fotografias para o Cloudinary...</span>
+                  <span>{kycProgress || 'A enviar fotografias para o Cloudinary...'}</span>
                 </>
               ) : (
                 <>

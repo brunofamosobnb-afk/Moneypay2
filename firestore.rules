@@ -837,7 +837,7 @@ service cloud.firestore {
             && incoming().role == existing().role
             && (
               (incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'dateOfBirth', 'country', 'preferredLang', 'twoFactorEnabled', 'phoneVerified', 'updatedAt']))
-              || (incoming().diff(existing()).affectedKeys().hasOnly(['kycStatus', 'kycDocumentType', 'kycDocumentNumber', 'kycDocumentFileName', 'kycSelfieConfirmed', 'dateOfBirth', 'country', 'fullName', 'updatedAt'])
+              || (incoming().diff(existing()).affectedKeys().hasOnly(['kycStatus', 'kycDocumentType', 'kycDocumentNumber', 'kycDocumentFileName', 'kycFrontUrl', 'kycBackUrl', 'kycSelfieUrl', 'kycSelfieConfirmed', 'dateOfBirth', 'country', 'fullName', 'updatedAt'])
                   && incoming().kycStatus == 'pending')
               || (incoming().diff(existing()).affectedKeys().hasOnly(['cardStatus', 'updatedAt'])
                   && incoming().cardStatus in ['frozen', 'active', 'replacement_requested', 'pending_issuance'])
