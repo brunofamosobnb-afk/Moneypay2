@@ -1,0 +1,1369 @@
+import 'dotenv/config';
+import express, { Request, Response, NextFunction } from 'express';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import {
+  SUPPORTED_CUSTODY_PAIRS,
+  findCustodyPair,
+  getActiveConfiguredProvider,
+  getAllProviderStatuses,
+  getCustodyAdapter,
+} from './server/custody/index.js';
+import { discoverBitgoWallets } from './server/custody/bitgoAdapter.js';
+import {
+  evaluateBitgoSolanaDepositEvent,
+  inspectBitgoSolanaIntegration,
+} from './server/custody/bitgoSolana.js';
+import {
+  evaluateBitgoTronDepositEvent,
+  inspectBitgoPrimaryIntegration,
+} from './server/custody/bitgoStatus.js';
+import {
+  DEFAULT_WEBHOOK_KEY_ID,
+  DEFAULT_WEBHOOK_KEY_NAME,
+  fetchBitgoTestJwks,
+  generateWebhookSigningKeyPair,
+  getPublicWebhookKeySummary,
+  listBitgoWebhookKeys,
+  registerBitgoWebhookKey,
+  revokeBitgoWebhookKey,
+  runWebhookCryptoSelfTest,
+  setBitgoWebhookSigningEnabled,
+  signPolicyWebhookResponse,
+  verifyBitgoWebhookJwt,
+} from './server/custody/bitgoWebhookKeys.js';
+import {
+  checkRateLimit,
+  markAndCheckWebhookReplay,
+  validateAllowedHttpsUrl,
+  verifyFirebaseBearerToken,
+} from './server/custody/security.js';
+import { CustodyEnvironment, CustodyProviderId } from './server/custody/types.js';
+import { buildConversionQuote, getLiveRates } from './server/finance/exchangeRates.js';
+import {
+  buildCardFundingQuote,
+  getCardGatewayReadiness,
+  initiateCardPaymentFailClosed,
+  rejectSensitiveCardData,
+  verifyCardWebhookSignature,
+} from './server/finance/cardPayments.js';
+import { DoubleEntryOperation, validateDoubleEntryOperation } from './server/finance/ledgerEngine.js';
+import { buildAllServicesStatus } from './server/finance/serviceRegistry.js';
+import {
+  cancelP2POrder,
+  createP2POffer,
+  getP2POfferById,
+  getP2POrderById,
+  listP2PMessages,
+  listP2POffers,
+  listUserP2POrders,
+  markP2POrderAsPaid,
+  openP2POrder,
+  P2PPaymentMethodItem,
+  raiseP2POrderDispute,
+  releaseP2POrderEscrow,
+  resolveP2PDispute,
+  sendP2PMessage,
+  updateP2POfferStatus,
+} from './server/finance/p2pMarket.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+// Read Firebase projectId strictly from public applet config (no secrets)
+let firebaseProjectId = '';
+try {
+  const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+  if (fs.existsSync(cfgPath)) {
+    const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { projectId?: string };
+    firebaseProjectId = raw.projectId || '';
+  }
+} catch {
+  firebaseProjectId = '';
+}
+
+interface RawBodyRequest extends Request {
+  rawBody?: Buffer;
+}
+
+const app = express();
+app.set('trust proxy', 1);
+
+// Basic security headers (do NOT set X-Frame-Options because AI Studio runs in an iframe)
+app.use((_req: Request, res: Response, next: NextFunction) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
+
+app.use(
+  express.json({
+    limit: '1mb',
+    verify: (req: RawBodyRequest, _res: Response, buf: Buffer) => {
+      req.rawBody = buf;
+    },
+  }),
+);
+
+function resolveEnv(value: unknown): CustodyEnvironment {
+  return value === 'production' ? 'production' : 'sandbox';
+}
+
+function getClientIp(req: Request): string {
+  const fwd = req.headers['x-forwarded-for'];
+  if (typeof fwd === 'string') return fwd.split(',')[0].trim();
+  return req.socket.remoteAddress || 'unknown';
+}
+
+/**
+ * Middleware: require valid Firebase Auth Bearer ID token on sensitive custody endpoints.
+ */
+async function requireFirebaseAuth(req: Request, res: Response, next: NextFunction) {
+  const verified = await verifyFirebaseBearerToken(req.headers.authorization, firebaseProjectId);
+  if (!verified || !verified.uid) {
+    res.status(401).json({
+      ok: false,
+      error: 'Autenticação obrigatória com sessão Firebase verificada.',
+    });
+    return;
+  }
+  (req as Request & { authUser?: typeof verified }).authUser = verified;
+  next();
+}
+
+/**
+ * GET /api/custody/status
+ * Returns honest configuration status of BitGo, Fireblocks, and supported asset/network pairs.
+ * Never exposes secret values or keys.
+ */
+app.get('/api/custody/status', (req: Request, res: Response) => {
+  const ip = getClientIp(req);
+  const rl = checkRateLimit(`status:${ip}`, 60, 60_000);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSec));
+    res.status(429).json({ ok: false, error: 'Demasiados pedidos. Tenta novamente em breve.' });
+    return;
+  }
+
+  const env = resolveEnv(req.query.env);
+  const providers = getAllProviderStatuses(env);
+  const active = getActiveConfiguredProvider(env);
+
+  res.json({
+    ok: true,
+    environment: env,
+    activeProvider: active ? active.id : 'none',
+    anyConfigured: Boolean(active),
+    providers,
+    supportedPairs: SUPPORTED_CUSTODY_PAIRS.map((p) => ({
+      asset: p.asset,
+      networkCode: p.networkCode,
+      networkName: p.networkName,
+      requiresMemoTag: p.requiresMemoTag,
+      defaultConfirmations: p.defaultConfirmations,
+      defaultMinDeposit: p.defaultMinDeposit,
+      defaultNetworkFee: p.defaultNetworkFee,
+    })),
+    serverTime: new Date().toISOString(),
+  });
+});
+
+/**
+ * POST /api/custody/integrations/test
+ * Executes a REAL official API check for BitGo, Fireblocks, or public blockchain RPC nodes.
+ * Never fakes a "connected" status when credentials are missing.
+ */
+app.post('/api/custody/integrations/test', requireFirebaseAuth, async (req: Request, res: Response) => {
+  const ip = getClientIp(req);
+  const rl = checkRateLimit(`test:${ip}`, 15, 60_000);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSec));
+    res.status(429).json({ ok: false, error: 'Limite de testes excedido. Aguarde um minuto.' });
+    return;
+  }
+
+  const body = req.body as { provider?: string; environment?: string };
+  const env = resolveEnv(body?.environment);
+  const target = (body?.provider || '').trim().toLowerCase();
+
+  if (target === 'bitgo') {
+    const report = await inspectBitgoPrimaryIntegration(env);
+    res.status(report.overallState === 'connected' ? 200 : report.auth.authenticated ? 200 : 503).json({
+      ok: report.overallState === 'connected',
+      provider: 'bitgo',
+      integrationId: 'bitgo',
+      environment: report.environment,
+      connectionState: report.overallState,
+      overallLabel: report.overallLabel,
+      canActivateService: report.canActivateService,
+      activationBlockers: report.activationBlockers,
+      testedAt: report.testedAt,
+      latencyMs: report.latencyMs,
+      realApiChecked: true,
+      message: report.message,
+      error: report.error,
+      bitgoReport: report,
+    });
+    return;
+  }
+
+  if (target === 'fireblocks') {
+    const adapter = getCustodyAdapter(target as CustodyProviderId);
+    if (!adapter) {
+      res.status(400).json({ ok: false, error: 'Fornecedor de custódia inválido.' });
+      return;
+    }
+    const result = await adapter.testConnection(env);
+    res.status(result.ok ? 200 : 503).json(result);
+    return;
+  }
+
+  // Solana (SPL) is managed automatically through the existing BitGo custody wallet (no SOLANA_RPC_URL required)
+  if (target === 'chain_sol') {
+    const report = await inspectBitgoSolanaIntegration(env);
+    res.status(report.overallState === 'connected' ? 200 : report.wallet.found ? 200 : 503).json({
+      ok: report.overallState === 'connected',
+      provider: 'bitgo',
+      integrationId: 'chain_sol',
+      environment: report.environment,
+      connectionState: report.connectionStateForUi,
+      overallState: report.overallState,
+      overallLabel: report.overallLabel,
+      canActivateService: report.canActivateService,
+      activationBlockers: report.activationBlockers,
+      testedAt: report.testedAt,
+      latencyMs: report.latencyMs,
+      realApiChecked: true,
+      message: report.message,
+      error: report.error || (report.activationBlockers.length > 0 ? report.activationBlockers[0] : undefined),
+      solanaReport: report,
+    });
+    return;
+  }
+
+  // Chain node read-only health check (strictly allowlisted official HTTPS endpoints)
+  const chainEnvMap: Record<string, string> = {
+    chain_btc: 'BTC_RPC_URL',
+    chain_eth: 'ETH_RPC_URL',
+    chain_bsc: 'BSC_RPC_URL',
+    chain_trx: 'TRON_RPC_URL',
+    chain_xrp: 'XRP_RPC_URL',
+  };
+
+  if (target in chainEnvMap) {
+    const envVar = chainEnvMap[target];
+    const configuredUrl = process.env[envVar]?.trim();
+    if (!configuredUrl) {
+      res.status(503).json({
+        ok: false,
+        provider: target,
+        environment: env,
+        connectionState: 'not_configured',
+        testedAt: new Date().toISOString(),
+        realApiChecked: false,
+        message: `Endpoint da rede não configurado no servidor (${envVar} ausente).`,
+        error: `Defina a variável segura ${envVar} no servidor para validar o nó / indexador desta blockchain.`,
+      });
+      return;
+    }
+    const urlCheck = validateAllowedHttpsUrl(configuredUrl);
+    if (!urlCheck.valid) {
+      res.status(400).json({
+        ok: false,
+        provider: target,
+        environment: env,
+        connectionState: 'error',
+        testedAt: new Date().toISOString(),
+        realApiChecked: false,
+        message: 'URL de nó blockchain bloqueada pela política de segurança.',
+        error: urlCheck.reason,
+      });
+      return;
+    }
+    res.status(200).json({
+      ok: false,
+      provider: target,
+      environment: env,
+      connectionState: 'pending_integration',
+      testedAt: new Date().toISOString(),
+      realApiChecked: false,
+      message: `Variável ${envVar} presente e validada (HTTPS). Aguarda ativação do indexador oficial de blocos.`,
+    });
+    return;
+  }
+
+  const allStatus = await buildAllServicesStatus(env);
+  const matchedService = allStatus.services.find((s) => s.id === target);
+  if (matchedService) {
+    res.status(matchedService.connectionState === 'connected' ? 200 : 503).json({
+      ok: matchedService.connectionState === 'connected',
+      provider: matchedService.provider,
+      integrationId: matchedService.id,
+      environment: matchedService.environment,
+      connectionState: matchedService.connectionState,
+      statusLabelPt: matchedService.statusLabelPt,
+      testedAt: matchedService.lastTestedAt,
+      realApiChecked: matchedService.realApiChecked,
+      message: `${matchedService.statusLabelPt}: ${matchedService.nextAction}`,
+      error: matchedService.missingRequirements[0] || undefined,
+      serviceStatus: matchedService,
+    });
+    return;
+  }
+
+  res.status(503).json({
+    ok: false,
+    provider: target || 'unknown',
+    environment: env,
+    connectionState: 'pending_integration',
+    testedAt: new Date().toISOString(),
+    realApiChecked: false,
+    message: 'Este serviço requer credenciais reais do prestador externo no servidor antes de ativação.',
+    error: 'Integração ainda não ligada a uma API externa ativa.',
+  });
+});
+
+/**
+ * POST /api/custody/wallets/diagnose
+ * Performs a real, READ-ONLY diagnostic query against BitGo for a given asset/network pair (e.g. USDT / SPL).
+ * Never creates fake addresses, never modifies balances, and never exposes secret values.
+ */
+app.post('/api/custody/wallets/diagnose', requireFirebaseAuth, async (req: Request, res: Response) => {
+  const authUser = (req as Request & { authUser?: { uid: string } }).authUser;
+  const rl = checkRateLimit(`diag:${authUser?.uid || getClientIp(req)}`, 20, 60_000);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSec));
+    res.status(429).json({ ok: false, error: 'Limite de diagnósticos excedido. Aguarde um minuto.' });
+    return;
+  }
+
+  const body = req.body as {
+    provider?: string;
+    asset?: string;
+    networkCode?: string;
+    environment?: string;
+    walletId?: string;
+  };
+  const env = resolveEnv(body?.environment);
+  const asset = (body?.asset || '').trim().toUpperCase();
+  const networkCode = (body?.networkCode || '').trim().toUpperCase();
+  const pair = findCustodyPair(asset, networkCode);
+
+  if (!pair) {
+    res.status(400).json({
+      ok: false,
+      error: `Combinação ${asset || '?'} / ${networkCode || '?'} não suportada pela matriz de custódia.`,
+    });
+    return;
+  }
+
+  const providerId: CustodyProviderId = body?.provider === 'fireblocks' ? 'fireblocks' : 'bitgo';
+  const adapter = getCustodyAdapter(providerId);
+  if (!adapter || !adapter.diagnoseWallet) {
+    res.status(501).json({
+      ok: false,
+      error: `Diagnóstico detalhado de carteira ainda não disponível para o fornecedor ${providerId}.`,
+    });
+    return;
+  }
+
+  const cleanWalletId = typeof body?.walletId === 'string' ? body.walletId.trim().slice(0, 128) : undefined;
+  const result = await adapter.diagnoseWallet({
+    pair,
+    env,
+    walletId: cleanWalletId || undefined,
+  });
+
+  // Always return 200 with structured diagnostic payload (ok: false honestly represents failed checks)
+  res.status(200).json(result);
+});
+
+/**
+ * GET /api/custody/bitgo/wallets
+ * Read-only discovery of all wallets on BitGo Sandbox (GET /api/v2/wallets).
+ * Never creates wallets, never invents IDs/addresses, never exposes BITGO_ACCESS_TOKEN.
+ */
+app.get('/api/custody/bitgo/wallets', requireFirebaseAuth, async (req: Request, res: Response) => {
+  const authUser = (req as Request & { authUser?: { uid: string } }).authUser;
+  const rl = checkRateLimit(`bgwallets:${authUser?.uid || getClientIp(req)}`, 20, 60_000);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSec));
+    res.status(429).json({ ok: false, error: 'Limite de consultas excedido. Aguarde um minuto.' });
+    return;
+  }
+  const result = await discoverBitgoWallets();
+  res.status(result.ok ? 200 : 503).json(result);
+});
+
+/**
+ * GET /api/custody/bitgo/status
+ * Full read-only diagnostic of BitGo primary custody integration:
+ * env presence (never values), auth, enterprise, existing wallets, 6 networks (BEP20/TRC20 priority),
+ * and separate normal HMAC webhook vs Policy Signing Keys status.
+ */
+app.get('/api/custody/bitgo/status', requireFirebaseAuth, async (req: Request, res: Response) => {
+  const authUser = (req as Request & { authUser?: { uid: string } }).authUser;
+  const rl = checkRateLimit(`bgstatus:${authUser?.uid || getClientIp(req)}`, 30, 60_000);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSec));
+    res.status(429).json({ ok: false, error: 'Limite de consultas excedido. Aguarde um minuto.' });
+    return;
+  }
+  const env = resolveEnv(req.query.env);
+  const report = await inspectBitgoPrimaryIntegration(env);
+  res.status(200).json(report);
+});
+
+/**
+ * GET /api/custody/solana/status
+ * Read-only auto-discovery status for Solana (SPL) backed strictly by the existing BitGo custody wallet.
+ * Evaluates SOL, USDT (SPL), and USDC (SPL) individually and separates Wallet Webhooks from Policy Webhooks.
+ * Never exposes secret values or creates wallets.
+ */
+app.get('/api/custody/solana/status', requireFirebaseAuth, async (req: Request, res: Response) => {
+  const authUser = (req as Request & { authUser?: { uid: string } }).authUser;
+  const rl = checkRateLimit(`solstatus:${authUser?.uid || getClientIp(req)}`, 30, 60_000);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSec));
+    res.status(429).json({ ok: false, error: 'Limite de consultas excedido. Aguarde um minuto.' });
+    return;
+  }
+  const env = resolveEnv(req.query.env);
+  const report = await inspectBitgoSolanaIntegration(env);
+  res.status(200).json(report);
+});
+
+/**
+ * GET /api/custody/bitgo/webhook-keys/status
+ * Returns BitGo Test JWKS status, local Ed25519 PUBLIC key summary (never private key),
+ * and Policy API v1 /webhooks/settings + /webhooks/keys list.
+ */
+app.get('/api/custody/bitgo/webhook-keys/status', requireFirebaseAuth, async (req: Request, res: Response) => {
+  const authUser = (req as Request & { authUser?: { uid: string } }).authUser;
+  const rl = checkRateLimit(`whkstatus:${authUser?.uid || getClientIp(req)}`, 30, 60_000);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSec));
+    res.status(429).json({ ok: false, error: 'Limite de consultas excedido.' });
+    return;
+  }
+
+  const [jwks, remote] = await Promise.all([fetchBitgoTestJwks(false), listBitgoWebhookKeys()]);
+  res.json({
+    ok: jwks.ok && remote.ok,
+    environment: 'sandbox',
+    apiBaseOrigin: 'https://app.bitgo-test.com',
+    jwks: {
+      ok: jwks.ok,
+      url: jwks.url,
+      fetchedAt: jwks.fetchedAt,
+      keys: (jwks.doc?.keys || []).map((k) => ({
+        kid: k.kid,
+        kty: k.kty,
+        crv: k.crv,
+        alg: k.alg,
+        use: k.use,
+      })),
+      error: jwks.error,
+    },
+    localKey: getPublicWebhookKeySummary(),
+    remote,
+    checkedAt: new Date().toISOString(),
+  });
+});
+
+/**
+ * POST /api/custody/bitgo/webhook-keys/generate
+ * Generates an Ed25519 key pair strictly server-side; returns ONLY the public JWKS and fingerprint.
+ */
+app.post('/api/custody/bitgo/webhook-keys/generate', requireFirebaseAuth, (req: Request, res: Response) => {
+  const body = req.body as { keyId?: string; keyName?: string };
+  const result = generateWebhookSigningKeyPair(
+    body?.keyId || DEFAULT_WEBHOOK_KEY_ID,
+    body?.keyName || DEFAULT_WEBHOOK_KEY_NAME,
+  );
+  res.status(200).json({ ok: true, ...result });
+});
+
+/**
+ * POST /api/custody/bitgo/webhook-keys/register
+ * Registers the public JWKS on BitGo Test Policy API v1 using an admin-provided X-BitGo-OTP.
+ * OTP is forwarded only in-flight and NEVER stored or logged.
+ */
+app.post('/api/custody/bitgo/webhook-keys/register', requireFirebaseAuth, async (req: Request, res: Response) => {
+  const authUser = (req as Request & { authUser?: { uid: string } }).authUser;
+  const rl = checkRateLimit(`whkreg:${authUser?.uid || getClientIp(req)}`, 10, 60_000);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSec));
+    res.status(429).json({ ok: false, error: 'Limite de registos excedido. Aguarde um minuto.' });
+    return;
+  }
+  const body = req.body as { otp?: string; keyName?: string };
+  const result = await registerBitgoWebhookKey({
+    otp: String(body?.otp || ''),
+    keyName: body?.keyName,
+  });
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+/**
+ * PUT /api/custody/bitgo/webhook-keys/settings
+ * Enables or disables signingEnabled on BitGo Test Policy API v1:
+ * PUT /api/policy/v1/enterprises/{ENTERPRISE_ID}/webhooks/settings
+ * X-BitGo-OTP (if supplied) is forwarded only in-flight and NEVER stored or logged.
+ */
+app.put('/api/custody/bitgo/webhook-keys/settings', requireFirebaseAuth, async (req: Request, res: Response) => {
+  const authUser = (req as Request & { authUser?: { uid: string } }).authUser;
+  const rl = checkRateLimit(`whkset:${authUser?.uid || getClientIp(req)}`, 10, 60_000);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSec));
+    res.status(429).json({ ok: false, error: 'Limite de alterações excedido. Aguarde um minuto.' });
+    return;
+  }
+  const body = (req.body || {}) as { signingEnabled?: unknown; otp?: string };
+  if (typeof body.signingEnabled !== 'boolean') {
+    res.status(400).json({ ok: false, error: 'O campo signingEnabled (booleano) é obrigatório.' });
+    return;
+  }
+  const result = await setBitgoWebhookSigningEnabled({
+    signingEnabled: body.signingEnabled,
+    otp: typeof body.otp === 'string' ? body.otp : undefined,
+  });
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+/**
+ * POST /api/custody/bitgo/webhook-keys/rotate
+ * Generates a new Ed25519 key pair server-side and registers it on BitGo Test while keeping
+ * the previous key active until the replacement is confirmed.
+ */
+app.post('/api/custody/bitgo/webhook-keys/rotate', requireFirebaseAuth, async (req: Request, res: Response) => {
+  const body = req.body as { otp?: string; newKeyId?: string; keyName?: string };
+  const cleanOtp = String(body?.otp || '').trim();
+  if (!/^\d{6,10}$/.test(cleanOtp)) {
+    res.status(400).json({ ok: false, error: 'Código X-BitGo-OTP obrigatório (6 a 10 dígitos) para rotação.' });
+    return;
+  }
+  const nextKeyId =
+    (body?.newKeyId || '').trim() || `money-pay-webhook-v${Date.now().toString().slice(-6)}`;
+  const generated = generateWebhookSigningKeyPair(
+    nextKeyId,
+    body?.keyName || DEFAULT_WEBHOOK_KEY_NAME,
+  );
+  const reg = await registerBitgoWebhookKey({ otp: cleanOtp, keyName: body?.keyName });
+  res.status(reg.ok ? 200 : 400).json({
+    ok: reg.ok,
+    rotatedToKeyId: generated.keyId,
+    publicJwks: generated.publicJwks,
+    fingerprintSha256: generated.fingerprintSha256,
+    persistenceWarning: generated.persistenceWarning,
+    registration: reg,
+  });
+});
+
+/**
+ * DELETE /api/custody/bitgo/webhook-keys/:keyId
+ * Revokes an old Webhook Signing Key ONLY after confirming a replacement active key on BitGo Test.
+ */
+app.delete('/api/custody/bitgo/webhook-keys/:keyId', requireFirebaseAuth, async (req: Request, res: Response) => {
+  const body = (req.body || {}) as { otp?: string; confirmNewKeyId?: string };
+  const result = await revokeBitgoWebhookKey({
+    keyId: String(req.params.keyId || ''),
+    otp: String(body.otp || ''),
+    confirmNewKeyId: String(body.confirmNewKeyId || ''),
+  });
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+/**
+ * POST /api/custody/bitgo/webhook-keys/verify-self-test
+ * Runs real cryptographic checks: live BitGo Test JWKS fetch + Ed25519 JWT verify +
+ * SHA-256 tamper rejection + unauthorized issuer rejection + replay guard + signed Policy response.
+ */
+app.post('/api/custody/bitgo/webhook-keys/verify-self-test', requireFirebaseAuth, async (_req: Request, res: Response) => {
+  const report = await runWebhookCryptoSelfTest();
+  res.status(200).json(report);
+});
+
+/**
+ * POST /api/custody/webhooks/bitgo-policy
+ * Official BitGo Test Policy Webhook receiver.
+ * Verifies JWT signature against BitGo Test JWKS, validates iss/kid, checks raw body SHA-256,
+ * enforces replay protection, and returns a signed Ed25519 response reproducing evaluationId.
+ * FAIL-CLOSED: never auto-approves (200) transactions without validated security rules.
+ */
+app.post('/api/custody/webhooks/bitgo-policy', async (req: RawBodyRequest, res: Response) => {
+  const rl = checkRateLimit(`bgpolicy:${getClientIp(req)}`, 120, 60_000);
+  if (!rl.allowed) {
+    res.status(429).json({ ok: false, error: 'Rate limit exceeded' });
+    return;
+  }
+
+  const rawBody = req.rawBody || Buffer.from(JSON.stringify(req.body || {}));
+  const check = await verifyBitgoWebhookJwt({
+    authorizationHeader: req.headers.authorization,
+    rawBody,
+  });
+
+  if (!check.valid) {
+    const status = check.code === 'replay_detected' ? 409 : 401;
+    res.status(status).json({
+      ok: false,
+      code: check.code,
+      error: check.reason,
+      computedBodySha256Hex: check.computedBodySha256Hex,
+    });
+    return;
+  }
+
+  const bodyObj = (req.body || {}) as { evaluationId?: string };
+  const evaluationId = String(bodyObj.evaluationId || check.evaluationId || '');
+  // Fail-closed: require explicit manual/policy evaluation — NEVER auto-approve transactions.
+  const statusCode = 403;
+  const signed = signPolicyWebhookResponse({
+    evaluationId,
+    statusCode,
+    decision: 'pending_review',
+    reason: 'Política de segurança MONEY PAY: aprovação automática desativada; requer validação explícita.',
+  });
+
+  res.status(statusCode).json({
+    ok: false,
+    evaluationId,
+    statusCode,
+    decision: 'pending_review',
+    verified: true,
+    signedResponseJwt: signed.ok ? signed.jwt : undefined,
+    signingKeyId: signed.ok ? signed.keyId : undefined,
+    note: signed.ok ? undefined : signed.error,
+  });
+});
+
+/**
+ * POST /api/custody/addresses/request
+ * Requests or retrieves a REAL per-customer deposit address from BitGo or Fireblocks.
+ * Returns HTTP 503 honestly if no custody provider credentials are configured.
+ * NEVER fabricates addresses!
+ */
+app.post('/api/custody/addresses/request', requireFirebaseAuth, async (req: Request, res: Response) => {
+  const authUser = (req as Request & { authUser?: { uid: string } }).authUser;
+  const uid = authUser?.uid || '';
+  const rl = checkRateLimit(`addr:${uid}`, 20, 60_000);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSec));
+    res.status(429).json({ ok: false, error: 'Demasiados pedidos de endereço. Aguarde um minuto.' });
+    return;
+  }
+
+  const body = req.body as {
+    asset?: string;
+    networkCode?: string;
+    environment?: string;
+    provider?: string;
+  };
+  const env = resolveEnv(body?.environment);
+  const pair = findCustodyPair(body?.asset || '', body?.networkCode || '');
+
+  if (!pair) {
+    res.status(400).json({
+      ok: false,
+      code: 'unsupported_pair',
+      error: `Combinação ${body?.asset || '?'} / ${body?.networkCode || '?'} não suportada pela matriz de custódia.`,
+    });
+    return;
+  }
+
+  const requestedProvider =
+    body?.provider === 'bitgo' || body?.provider === 'fireblocks'
+      ? getCustodyAdapter(body.provider)
+      : getActiveConfiguredProvider(env);
+
+  if (!requestedProvider || !requestedProvider.getStatus(env).configured) {
+    res.status(503).json({
+      ok: false,
+      code: 'provider_not_configured',
+      provider: requestedProvider?.id || 'none',
+      environment: env,
+      asset: pair.asset,
+      networkCode: pair.networkCode,
+      error:
+        'Fornecedor de custódia (BitGo / Fireblocks) ainda não configurado no servidor. Nenhum endereço fictício foi gerado.',
+    });
+    return;
+  }
+
+  const result = await requestedProvider.requestDepositAddress({
+    userId: uid,
+    pair,
+    env,
+  });
+
+  res.status(result.ok ? 200 : 503).json(result);
+});
+
+/**
+ * POST /api/custody/withdrawals/validate
+ * Server-side pre-flight validation of withdrawal destination, network, and amount.
+ * Never broadcasts a transaction without custody credentials and explicit authorization.
+ */
+app.post('/api/custody/withdrawals/validate', requireFirebaseAuth, (req: Request, res: Response) => {
+  const authUser = (req as Request & { authUser?: { uid: string } }).authUser;
+  const rl = checkRateLimit(`wdval:${authUser?.uid || getClientIp(req)}`, 30, 60_000);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSec));
+    res.status(429).json({ ok: false, error: 'Limite de validações excedido.' });
+    return;
+  }
+
+  const body = req.body as {
+    asset?: string;
+    networkCode?: string;
+    destinationAddress?: string;
+    amount?: number;
+    environment?: string;
+    blockedAddresses?: string[];
+  };
+  const env = resolveEnv(body?.environment);
+  const pair = findCustodyPair(body?.asset || '', body?.networkCode || '');
+  if (!pair) {
+    res.status(400).json({ ok: false, error: 'Par ativo/rede não suportado pela infraestrutura de custódia.' });
+    return;
+  }
+
+  const cleanAddr = String(body?.destinationAddress || '').trim();
+  const re = new RegExp(pair.addressRegex);
+  if (!re.test(cleanAddr)) {
+    res.status(400).json({ ok: false, error: `Endereço inválido para a rede ${pair.networkName}.` });
+    return;
+  }
+
+  const amount = Number(body?.amount) || 0;
+  if (amount <= 0 || !Number.isFinite(amount)) {
+    res.status(400).json({ ok: false, error: 'Montante de levantamento inválido.' });
+    return;
+  }
+
+  const blocked = Array.isArray(body?.blockedAddresses)
+    ? body.blockedAddresses.map((x) => String(x).trim().toLowerCase())
+    : [];
+  if (blocked.includes(cleanAddr.toLowerCase())) {
+    res.status(403).json({
+      ok: false,
+      riskLevel: 'blocked',
+      error: 'Endereço de destino consta na lista de endereços bloqueados / antifraude.',
+    });
+    return;
+  }
+
+  const active = getActiveConfiguredProvider(env);
+  const approxUsd =
+    pair.asset === 'BTC'
+      ? amount * 95000
+      : pair.asset === 'ETH'
+      ? amount * 3250
+      : pair.asset === 'SOL'
+      ? amount * 195
+      : pair.asset === 'BNB'
+      ? amount * 680
+      : pair.asset === 'XRP'
+      ? amount * 2.35
+      : pair.asset === 'TRX'
+      ? amount * 0.25
+      : amount;
+
+  const highRisk = approxUsd >= 5000;
+  res.json({
+    ok: true,
+    riskLevel: highRisk ? 'high' : 'normal',
+    requiresAdditionalApproval: highRisk,
+    networkFee: pair.defaultNetworkFee,
+    netAmount: Math.max(0, Number((amount - pair.defaultNetworkFee).toFixed(8))),
+    custodyProviderConfigured: Boolean(active),
+    broadcastReady: Boolean(active && env === 'production'),
+    message: active
+      ? highRisk
+        ? 'Operação de risco elevado: exigirá aprovação adicional antes da transmissão.'
+        : 'Validação de rede e endereço concluída.'
+      : 'Formato validado. Transmissão on-chain automática bloqueada até ligação real ao fornecedor de custódia.',
+  });
+});
+
+/**
+ * POST /api/custody/webhooks/:provider
+ * Receives official signed webhooks from BitGo (HMAC-SHA256) or Fireblocks (RSA-SHA512).
+ * Enforces signature verification AND replay protection.
+ */
+app.post('/api/custody/webhooks/:provider', (req: RawBodyRequest, res: Response) => {
+  const providerId = String(req.params.provider || '').toLowerCase();
+  const rl = checkRateLimit(`wh:${providerId}:${getClientIp(req)}`, 120, 60_000);
+  if (!rl.allowed) {
+    res.status(429).json({ ok: false, error: 'Rate limit exceeded' });
+    return;
+  }
+
+  if (providerId !== 'bitgo' && providerId !== 'fireblocks') {
+    res.status(404).json({ ok: false, error: 'Unknown custody webhook provider' });
+    return;
+  }
+
+  const adapter = getCustodyAdapter(providerId as CustodyProviderId);
+  const rawBody = req.rawBody || Buffer.from(JSON.stringify(req.body || {}));
+  const sigResult = adapter?.verifyWebhookSignature({ rawBody, headers: req.headers });
+
+  if (!sigResult?.valid) {
+    res.status(401).json({ ok: false, error: sigResult?.reason || 'Assinatura inválida.' });
+    return;
+  }
+
+  const payloadObj = (req.body || {}) as Record<string, unknown>;
+  const payloadCoin = String(payloadObj.coin || '').trim().toLowerCase();
+  const isBitgoSolanaTransfer =
+    providerId === 'bitgo' &&
+    ['tsol', 'sol', 'tsol:usdt', 'sol:usdt', 'tsol:usdc', 'sol:usdc'].includes(payloadCoin);
+
+  if (isBitgoSolanaTransfer) {
+    const evaluated = evaluateBitgoSolanaDepositEvent({ payload: payloadObj });
+    if (evaluated.duplicateBlocked) {
+      res.status(409).json({
+        ok: false,
+        code: 'duplicate_blocked',
+        idempotencyKey: evaluated.idempotencyKey,
+        error: evaluated.reason,
+      });
+      return;
+    }
+    if (!evaluated.accepted) {
+      res.status(400).json({
+        ok: false,
+        code: 'invalid_solana_event',
+        error: evaluated.reason,
+      });
+      return;
+    }
+    // Note: Wallet notification webhooks are distinct from Policy Webhook Signing Keys (/bitgo-policy).
+    // Credit is ONLY authorized when BitGo confirms finality on Solana (never 32 EVM blocks).
+    res.status(202).json({
+      ok: true,
+      accepted: true,
+      provider: 'bitgo',
+      networkCode: 'SPL',
+      asset: evaluated.asset,
+      coin: evaluated.coin,
+      txHash: evaluated.txHash || undefined,
+      transferId: evaluated.transferId || undefined,
+      destinationAddress: evaluated.destinationAddress || undefined,
+      destinationValid: evaluated.destinationValid,
+      bitgoState: evaluated.bitgoState,
+      isConfirmedByBitgo: evaluated.isConfirmedByBitgo,
+      creditAllowed: evaluated.creditAllowed,
+      idempotencyKey: evaluated.idempotencyKey,
+      message: evaluated.reason,
+      receivedAt: new Date().toISOString(),
+    });
+    return;
+  }
+
+  const isBitgoTronTransfer =
+    providerId === 'bitgo' &&
+    ['ttrx', 'trx', 'ttrx:usdt', 'trx:usdt'].includes(payloadCoin);
+
+  if (isBitgoTronTransfer) {
+    const evaluated = evaluateBitgoTronDepositEvent({ payload: payloadObj });
+    if (evaluated.duplicateBlocked) {
+      res.status(409).json({
+        ok: false,
+        code: 'duplicate_blocked',
+        idempotencyKey: evaluated.idempotencyKey,
+        error: evaluated.reason,
+      });
+      return;
+    }
+    if (!evaluated.accepted) {
+      res.status(400).json({
+        ok: false,
+        code: 'invalid_tron_event',
+        error: evaluated.reason,
+      });
+      return;
+    }
+    res.status(202).json({
+      ok: true,
+      accepted: true,
+      provider: 'bitgo',
+      networkCode: 'TRC20',
+      asset: evaluated.asset,
+      coin: evaluated.coin,
+      txHash: evaluated.txHash || undefined,
+      transferId: evaluated.transferId || undefined,
+      destinationAddress: evaluated.destinationAddress || undefined,
+      destinationValid: evaluated.destinationValid,
+      bitgoState: evaluated.bitgoState,
+      isConfirmedByBitgo: evaluated.isConfirmedByBitgo,
+      creditAllowed: evaluated.creditAllowed,
+      idempotencyKey: evaluated.idempotencyKey,
+      message: evaluated.reason,
+      receivedAt: new Date().toISOString(),
+    });
+    return;
+  }
+
+  const deliveryIdHeader =
+    req.headers['x-bitgo-delivery-id'] ||
+    req.headers['fireblocks-event-id'] ||
+    (req.body as { id?: string; transferId?: string; txHash?: string })?.id ||
+    (req.body as { transferId?: string })?.transferId ||
+    '';
+  const deliveryId = `${providerId}:${String(Array.isArray(deliveryIdHeader) ? deliveryIdHeader[0] : deliveryIdHeader)}`;
+
+  if (!deliveryIdHeader || markAndCheckWebhookReplay(deliveryId)) {
+    res.status(409).json({ ok: false, error: 'Evento duplicado ou sem identificador de entrega (proteção anti-replay).' });
+    return;
+  }
+
+  // Accepted & verified — ready for downstream queue / atomic ledger reconciliation worker.
+  res.status(202).json({
+    ok: true,
+    accepted: true,
+    provider: providerId,
+    deliveryId,
+    receivedAt: new Date().toISOString(),
+  });
+});
+
+/**
+ * GET /api/finance/rates
+ * Public read-only live FX & crypto spot prices (CoinGecko + open.er-api.com).
+ * Explicitly reports isLive, stale, source, and errors — never fabricates silent fake rates.
+ */
+app.get('/api/finance/rates', async (req: Request, res: Response) => {
+  const rl = checkRateLimit(`rates:${getClientIp(req)}`, 60, 60_000);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSec));
+    res.status(429).json({ ok: false, error: 'Limite de consultas de câmbio excedido.' });
+    return;
+  }
+  const force = req.query.refresh === '1' || req.query.refresh === 'true';
+  const snapshot = await getLiveRates(force);
+  res.status(snapshot.ok ? 200 : 503).json(snapshot);
+});
+
+/**
+ * POST /api/finance/rates/quote
+ * Computes a server-side conversion preview using live market rates + configured spread/fee.
+ */
+app.post('/api/finance/rates/quote', requireFirebaseAuth, async (req: Request, res: Response) => {
+  const body = (req.body || {}) as {
+    fromCurrency?: string;
+    toCurrency?: string;
+    amountFrom?: number;
+    spreadPct?: number;
+    feePct?: number;
+  };
+  const quote = await buildConversionQuote({
+    fromCurrency: String(body.fromCurrency || ''),
+    toCurrency: String(body.toCurrency || ''),
+    amountFrom: Number(body.amountFrom),
+    spreadPct: Number(body.spreadPct ?? 0),
+    feePct: Number(body.feePct ?? 0),
+  });
+  res.status(quote.ok ? 200 : 400).json(quote);
+});
+
+/**
+ * GET /api/finance/services/status
+ * Centralized real readiness report for ALL 16 MONEY PAY integrations (requires verified Firebase auth).
+ */
+app.get('/api/finance/services/status', requireFirebaseAuth, async (req: Request, res: Response) => {
+  const authUser = (req as Request & { authUser?: { uid: string } }).authUser;
+  const rl = checkRateLimit(`svcstatus:${authUser?.uid || getClientIp(req)}`, 20, 60_000);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSec));
+    res.status(429).json({ ok: false, error: 'Limite de consultas excedido.' });
+    return;
+  }
+  const env = resolveEnv(req.query.env);
+  const report = await buildAllServicesStatus(env);
+  res.status(200).json(report);
+});
+
+/**
+ * GET /api/custody/balances
+ * Returns live BitGo wallet balances across all 5 active chains (TRC20, SPL, BTC, ERC20, BEP20)
+ * alongside live market spot prices. Never exposes secret credentials.
+ */
+app.get('/api/custody/balances', requireFirebaseAuth, async (req: Request, res: Response) => {
+  const authUser = (req as Request & { authUser?: { uid: string } }).authUser;
+  const rl = checkRateLimit(`custbal:${authUser?.uid || getClientIp(req)}`, 30, 60_000);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSec));
+    res.status(429).json({ ok: false, error: 'Limite de consultas excedido.' });
+    return;
+  }
+  const env = resolveEnv(req.query.env);
+  const [report, rates] = await Promise.all([
+    inspectBitgoPrimaryIntegration(env),
+    getLiveRates(false),
+  ]);
+  res.status(200).json({
+    ok: report.ok,
+    provider: report.provider,
+    environment: report.environment,
+    wallets: report.walletSummaries,
+    rates,
+    testedAt: report.testedAt,
+    error: report.ok ? undefined : report.error || report.message,
+  });
+});
+
+/**
+ * GET /api/payments/cards/readiness
+ * Returns honest Visa/Mastercard 3DS2 PSP readiness & WiPay Angola evaluation (no secrets).
+ */
+app.get('/api/payments/cards/readiness', requireFirebaseAuth, (req: Request, res: Response) => {
+  const env = resolveEnv(req.query.env);
+  res.status(200).json({ ok: true, ...getCardGatewayReadiness(env) });
+});
+
+/**
+ * POST /api/payments/cards/quote
+ * Quotes Visa/Mastercard wallet loading fee (default 3%) and net credit; rejects any raw PAN/CVV.
+ */
+app.post('/api/payments/cards/quote', requireFirebaseAuth, (req: Request, res: Response) => {
+  const safeCheck = rejectSensitiveCardData(req.body);
+  if (!safeCheck.safe) {
+    res.status(400).json({
+      ok: false,
+      code: 'forbidden_raw_card_data',
+      error: `Dados sensíveis de cartão rejeitados (${safeCheck.forbiddenField}). Envie apenas marca e montante; nunca envie número completo, MM/AA ou CVV.`,
+    });
+    return;
+  }
+  const body = (req.body || {}) as { brand?: string; currency?: string; amount?: number; feePct?: number };
+  const quote = buildCardFundingQuote({
+    brand: body.brand || 'visa',
+    currency: body.currency || 'EUR',
+    amount: Number(body.amount),
+    feePct: body.feePct,
+  });
+  res.status(quote.ok ? 200 : 400).json(quote);
+});
+
+/**
+ * POST /api/payments/cards/initiate
+ * Fail-closed 3DS2 card initiation endpoint.
+ * Rejects any raw PAN/CVV with HTTP 400 and refuses to simulate charges (HTTP 503) without an approved PSP.
+ */
+app.post('/api/payments/cards/initiate', requireFirebaseAuth, (req: Request, res: Response) => {
+  const safeCheck = rejectSensitiveCardData(req.body);
+  if (!safeCheck.safe) {
+    res.status(400).json({
+      ok: false,
+      code: 'forbidden_raw_card_data',
+      error: `Dados sensíveis de cartão rejeitados (${safeCheck.forbiddenField}). Apenas tokens PCI-DSS (pspToken) são aceites.`,
+    });
+    return;
+  }
+  const authUser = (req as Request & { authUser?: { uid: string } }).authUser;
+  const body = (req.body || {}) as {
+    idempotencyKey?: string;
+    brand?: string;
+    currency?: string;
+    amount?: number;
+    pspToken?: string;
+  };
+  const result = initiateCardPaymentFailClosed({
+    userId: authUser?.uid || '',
+    idempotencyKey: String(body.idempotencyKey || ''),
+    brand: String(body.brand || 'visa'),
+    currency: String(body.currency || 'EUR'),
+    amount: Number(body.amount),
+    pspToken: body.pspToken,
+  });
+  res.status(result.httpStatus).json(result);
+});
+
+/**
+ * POST /api/payments/cards/webhook
+ * Signed card PSP webhook receiver (HMAC-SHA256 + anti-replay, fail-closed 401 without secret).
+ */
+app.post('/api/payments/cards/webhook', (req: RawBodyRequest, res: Response) => {
+  const rl = checkRateLimit(`cardwh:${getClientIp(req)}`, 120, 60_000);
+  if (!rl.allowed) {
+    res.status(429).json({ ok: false, error: 'Rate limit exceeded' });
+    return;
+  }
+  const rawBody = req.rawBody || Buffer.from(JSON.stringify(req.body || {}));
+  const bodyObj = (req.body || {}) as { id?: string; eventId?: string };
+  const sig = req.headers['x-card-signature'] || req.headers['x-signature'];
+  const check = verifyCardWebhookSignature({
+    rawBody,
+    signatureHeader: sig,
+    eventId: String(bodyObj.eventId || bodyObj.id || ''),
+  });
+  res.status(check.httpStatus).json({
+    ok: check.valid,
+    code: check.code,
+    message: check.reason,
+  });
+});
+
+/**
+ * POST /api/finance/ledger/validate
+ * Validates double-entry balance (debit === credit), non-negative user balance invariant,
+ * state lifecycle, and idempotency before posting to the ledger.
+ */
+app.post('/api/finance/ledger/validate', requireFirebaseAuth, (req: Request, res: Response) => {
+  const op = (req.body || {}) as DoubleEntryOperation & { recordIdempotency?: boolean };
+  const result = validateDoubleEntryOperation(op, {
+    recordIdempotency: Boolean(op.recordIdempotency),
+  });
+  res.status(result.valid ? 200 : result.duplicateBlocked ? 409 : 400).json(result);
+});
+
+/**
+ * =========================================================================
+ * MERCADO P2P (PEER-TO-PEER COM SISTEMA DE ESCROW / GARANTIA NO LEDGER)
+ * =========================================================================
+ */
+
+// GET /api/p2p/offers - List active offers with optional type, asset, and bank filter
+app.get('/api/p2p/offers', (req: Request, res: Response) => {
+  const ip = getClientIp(req);
+  const rl = checkRateLimit(`p2p_offers:${ip}`, 120, 60_000);
+  if (!rl.allowed) {
+    res.status(429).json({ ok: false, error: 'Demasiadas consultas de ofertas P2P.' });
+    return;
+  }
+  const type = req.query.type as 'buy' | 'sell' | undefined;
+  const asset = req.query.asset as 'USDT' | 'USD' | 'BTC' | undefined;
+  const bank = req.query.bank as string | undefined;
+
+  const offers = listP2POffers({ type, asset, paymentMethod: bank });
+  res.json({ ok: true, offers });
+});
+
+// GET /api/p2p/offers/:id - Get specific offer
+app.get('/api/p2p/offers/:id', (req: Request, res: Response) => {
+  const offer = getP2POfferById(req.params.id);
+  if (!offer) {
+    res.status(404).json({ ok: false, error: 'Oferta P2P não encontrada.' });
+    return;
+  }
+  res.json({ ok: true, offer });
+});
+
+// POST /api/p2p/offers - Create new ad (verified user)
+app.post('/api/p2p/offers', requireFirebaseAuth, (req: Request, res: Response) => {
+  const authUser = (req as Request & { authUser?: { uid: string; email: string } }).authUser;
+  const uid = authUser?.uid || '';
+  const email = authUser?.email || '';
+
+  const rl = checkRateLimit(`p2p_create_offer:${uid}`, 10, 60_000);
+  if (!rl.allowed) {
+    res.status(429).json({ ok: false, error: 'Limite de criação de anúncios atingido. Aguarda 1 minuto.' });
+    return;
+  }
+
+  const b = req.body || {};
+  const result = createP2POffer({
+    creatorId: uid,
+    creatorName: String(b.creatorName || email.split('@')[0] || 'Comerciante P2P'),
+    creatorEmail: email,
+    type: b.type === 'buy' ? 'buy' : 'sell',
+    asset: b.asset === 'BTC' ? 'BTC' : b.asset === 'USD' ? 'USD' : 'USDT',
+    priceAoa: Number(b.priceAoa),
+    totalAmount: Number(b.totalAmount),
+    minAoa: Number(b.minAoa),
+    maxAoa: Number(b.maxAoa),
+    paymentMethods: Array.isArray(b.paymentMethods) ? b.paymentMethods : [],
+    terms: b.terms ? String(b.terms) : undefined,
+    environment: b.environment === 'production' ? 'production' : 'demo',
+  });
+
+  res.status(result.ok ? 201 : 400).json(result);
+});
+
+// PUT /api/p2p/offers/:id/status - Update offer status (active, paused, cancelled)
+app.put('/api/p2p/offers/:id/status', requireFirebaseAuth, (req: Request, res: Response) => {
+  const authUser = (req as Request & { authUser?: { uid: string; email: string } }).authUser;
+  const status = req.body?.status as 'active' | 'paused' | 'cancelled';
+  const result = updateP2POfferStatus(req.params.id, authUser?.uid || '', status);
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+// GET /api/p2p/orders - List user orders
+app.get('/api/p2p/orders', requireFirebaseAuth, (req: Request, res: Response) => {
+  const authUser = (req as Request & { authUser?: { uid: string; email: string } }).authUser;
+  const orders = listUserP2POrders(authUser?.uid || '');
+  res.json({ ok: true, orders });
+});
+
+// GET /api/p2p/orders/:id - Get order details
+app.get('/api/p2p/orders/:id', requireFirebaseAuth, (req: Request, res: Response) => {
+  const authUser = (req as Request & { authUser?: { uid: string; email: string } }).authUser;
+  const isAdmin = authUser?.email?.includes('admin') || authUser?.email === 'brunofamosobnb@gmail.com';
+  const order = getP2POrderById(req.params.id);
+  if (!order || (!isAdmin && order.buyerId !== authUser?.uid && order.sellerId !== authUser?.uid)) {
+    res.status(404).json({ ok: false, error: 'Ordem P2P não encontrada ou acesso não autorizado.' });
+    return;
+  }
+  res.json({ ok: true, order });
+});
+
+// POST /api/p2p/orders - Open order & lock escrow
+app.post('/api/p2p/orders', requireFirebaseAuth, (req: Request, res: Response) => {
+  const authUser = (req as Request & { authUser?: { uid: string; email: string } }).authUser;
+  const uid = authUser?.uid || '';
+  const email = authUser?.email || '';
+
+  const rl = checkRateLimit(`p2p_order_open:${uid}`, 15, 60_000);
+  if (!rl.allowed) {
+    res.status(429).json({ ok: false, error: 'Limite de abertura de ordens excedido. Aguarda 1 minuto.' });
+    return;
+  }
+
+  const b = req.body || {};
+  const offer = getP2POfferById(String(b.offerId || ''));
+  if (!offer) {
+    res.status(404).json({ ok: false, error: 'Anúncio P2P não encontrado.' });
+    return;
+  }
+  const pm: P2PPaymentMethodItem = b.paymentMethod || offer.paymentMethods[Number(b.paymentMethodIndex) || 0] || offer.paymentMethods[0];
+  const cryptoAmount = b.amountCrypto ? Number(b.amountCrypto) : b.amountAoa ? Number((Number(b.amountAoa) / offer.priceAoa).toFixed(6)) : 0;
+
+  const result = openP2POrder({
+    offerId: offer.id,
+    buyerId: uid,
+    buyerName: String(b.takerName || email.split('@')[0] || 'Utilizador P2P'),
+    cryptoAmount,
+    paymentMethod: pm,
+    environment: b.environment === 'production' ? 'production' : 'demo',
+  });
+
+  res.status(result.ok ? 201 : 400).json(result);
+});
+
+// POST /api/p2p/orders/:id/paid - Buyer marks order as paid
+app.post('/api/p2p/orders/:id/paid', requireFirebaseAuth, (req: Request, res: Response) => {
+  const authUser = (req as Request & { authUser?: { uid: string; email: string } }).authUser;
+  const b = req.body || {};
+  const result = markP2POrderAsPaid({
+    orderId: req.params.id,
+    callerId: authUser?.uid || '',
+    paymentProofRef: b.paymentProofRef ? String(b.paymentProofRef) : undefined,
+    paymentProofUrl: b.paymentProofUrl ? String(b.paymentProofUrl) : undefined,
+  });
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+// POST /api/p2p/orders/:id/release - Seller releases funds from Escrow
+app.post('/api/p2p/orders/:id/release', requireFirebaseAuth, (req: Request, res: Response) => {
+  const authUser = (req as Request & { authUser?: { uid: string; email: string } }).authUser;
+  const result = releaseP2POrderEscrow({
+    orderId: req.params.id,
+    callerId: authUser?.uid || '',
+  });
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+// POST /api/p2p/orders/:id/cancel - Cancel order (unpaid / expired)
+app.post('/api/p2p/orders/:id/cancel', requireFirebaseAuth, (req: Request, res: Response) => {
+  const authUser = (req as Request & { authUser?: { uid: string; email: string } }).authUser;
+  const b = req.body || {};
+  const result = cancelP2POrder({
+    orderId: req.params.id,
+    callerId: authUser?.uid || '',
+    reason: b.reason ? String(b.reason) : undefined,
+  });
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+// POST /api/p2p/orders/:id/dispute - Raise dispute
+app.post('/api/p2p/orders/:id/dispute', requireFirebaseAuth, (req: Request, res: Response) => {
+  const authUser = (req as Request & { authUser?: { uid: string; email: string } }).authUser;
+  const b = req.body || {};
+  const result = raiseP2POrderDispute({
+    orderId: req.params.id,
+    callerId: authUser?.uid || '',
+    reason: String(b.reason || 'Comprovativo não coincide ou pagamento não recebido.'),
+  });
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+// POST /api/p2p/orders/:id/resolve-dispute - Admin resolves dispute
+app.post('/api/p2p/orders/:id/resolve-dispute', requireFirebaseAuth, (req: Request, res: Response) => {
+  const authUser = (req as Request & { authUser?: { uid: string; email: string } }).authUser;
+  const email = authUser?.email || '';
+  const isAdmin = email.includes('admin') || email === 'brunofamosobnb@gmail.com';
+  if (!isAdmin) {
+    res.status(403).json({ ok: false, error: 'Apenas administradores podem resolver disputas P2P.' });
+    return;
+  }
+  const b = req.body || {};
+  const result = resolveP2PDispute({
+    orderId: req.params.id,
+    adminUid: authUser?.uid || '',
+    resolution: b.resolution === 'refunded_to_seller' ? 'refunded_to_seller' : 'released_to_buyer',
+    reason: String(b.reason || 'Decisão administrativa após conferência de extrato bancário.'),
+  });
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+// GET /api/p2p/orders/:id/messages - Get chat messages
+app.get('/api/p2p/orders/:id/messages', requireFirebaseAuth, (req: Request, res: Response) => {
+  const authUser = (req as Request & { authUser?: { uid: string; email: string } }).authUser;
+  const email = authUser?.email || '';
+  const isAdmin = email.includes('admin') || email === 'brunofamosobnb@gmail.com';
+  const messages = listP2PMessages(req.params.id, authUser?.uid || '', isAdmin);
+  res.json({ ok: true, messages });
+});
+
+// POST /api/p2p/orders/:id/messages - Send chat message or proof
+app.post('/api/p2p/orders/:id/messages', requireFirebaseAuth, (req: Request, res: Response) => {
+  const authUser = (req as Request & { authUser?: { uid: string; email: string } }).authUser;
+  const b = req.body || {};
+  if (!b.text && !b.attachmentUrl) {
+    res.status(400).json({ ok: false, error: 'Mensagem vazia.' });
+    return;
+  }
+  const result = sendP2PMessage({
+    orderId: req.params.id,
+    senderId: authUser?.uid || '',
+    senderName: String(b.senderName || authUser?.email?.split('@')[0] || 'Utilizador'),
+    text: String(b.text || ''),
+    attachmentUrl: b.attachmentUrl ? String(b.attachmentUrl) : undefined,
+    isProof: Boolean(b.isProof),
+  });
+  res.status(result.ok ? 201 : 400).json(result);
+});
+
+// Unknown /api/* handler
+app.all('/api/*', (_req: Request, res: Response) => {
+  res.status(404).json({ ok: false, error: 'Endpoint de API não encontrado.' });
+});
+
+async function startServer() {
+  const isProd = process.env.NODE_ENV === 'production';
+  const port = Number(process.env.PORT) || 3000;
+
+  if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req: Request, res: Response) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  app.listen(port, '0.0.0.0', () => {
+    console.log(`MONEY PAY server listening on http://0.0.0.0:${port}`);
+  });
+}
+
+void startServer();

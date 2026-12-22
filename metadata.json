@@ -1,0 +1,6 @@
+{
+  "name": "MONEY PAY",
+  "description": "Plataforma fintech de pagamentos digitais e câmbio Kwanza (AOA) para USDT em Angola.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

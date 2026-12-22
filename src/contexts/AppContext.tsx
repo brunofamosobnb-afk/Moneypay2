@@ -1,0 +1,4349 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { deleteApp, initializeApp } from 'firebase/app';
+import {
+  User,
+  createUserWithEmailAndPassword,
+  getAuth,
+  onAuthStateChanged,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut as firebaseSignOut,
+  updateProfile,
+} from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  runTransaction,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import {
+  AdminMemberRecord,
+  AppNotification,
+  AuditLogEntry,
+  BankDetailsConfig,
+  BankSubMethod,
+  BlockchainDepositEvent,
+  BlockchainEventStatus,
+  BlockchainWalletRecord,
+  BlockedAddressRecord,
+  CardStatus,
+  CryptoCode,
+  CustodyTransferRequest,
+  CustodyWalletVault,
+  CustomerDepositAddress,
+  EnvironmentMode,
+  ExchangeConfig,
+  IntegrationLogRecord,
+  IntegrationRecord,
+  KycStatus,
+  LanguageCode,
+  LedgerEntry,
+  LedgerEntryType,
+  NetworkConfig,
+  OperationType,
+  P2PMessage,
+  P2POffer,
+  P2POrder,
+  P2PPaymentMethodItem,
+  PaymentMethod,
+  RateHistoryEntry,
+  RefundRequest,
+  RefundStatus,
+  SavedWallet,
+  StaffMemberRecord,
+  StaffPermission,
+  StaffRole,
+  StaffStatus,
+  SupportTicket,
+  ThemeMode,
+  TicketCategory,
+  TicketStatus,
+  ToastMessage,
+  TransactionRecord,
+  TransactionStatus,
+  TransactionType,
+  TreasuryWithdrawal,
+  UserProfile,
+  UserSession,
+  WalletCurrency,
+  WalletProvider,
+} from '../types';
+import {
+  BOOTSTRAPPED_ADMIN_EMAIL,
+  auth,
+  db,
+  firebaseConfig,
+  googleProvider,
+  handleFirestoreError,
+} from '../lib/firebase';
+import {
+  DEFAULT_BANK_DETAILS,
+  DEFAULT_BLOCKCHAIN_WALLETS,
+  DEFAULT_CUSTODY_VAULTS,
+  DEFAULT_EXCHANGE_CONFIG,
+  DEFAULT_INTEGRATIONS,
+  DEFAULT_NETWORKS,
+  STAFF_PERMISSIONS,
+  STAFF_ROLES,
+  WALLET_PROVIDERS,
+} from '../lib/constants';
+import {
+  calculatePurchaseBreakdown,
+  getCryptoPriceInFiat,
+  getCryptoUsdPrice,
+  getPurchaseLimits,
+  makePaymentReference,
+  makeSafeId,
+  validateCryptoAddress,
+  validateIbanFormat,
+} from '../lib/format';
+import { findCurrency } from '../lib/isoCurrencies';
+import { COPY } from '../lib/i18n';
+
+function walletFieldNames(currency: WalletCurrency): {
+  avail: keyof UserProfile;
+  res: keyof UserProfile;
+} | null {
+  switch (currency.toUpperCase()) {
+    case 'AOA':
+      return { avail: 'balanceAoa', res: 'reservedAoa' };
+    case 'EUR':
+      return { avail: 'balanceEur', res: 'reservedEur' };
+    case 'USD':
+      return { avail: 'balanceUsd', res: 'reservedUsd' };
+    case 'GBP':
+      return { avail: 'balanceGbp', res: 'reservedGbp' };
+    case 'USDT':
+      return { avail: 'balanceUsdt', res: 'reservedUsdt' };
+    case 'USDC':
+      return { avail: 'balanceUsdc', res: 'reservedUsdc' };
+    case 'ETH':
+      return { avail: 'balanceEth', res: 'reservedEth' };
+    default:
+      return null;
+  }
+}
+
+export function getWalletBalance(profile: UserProfile | null, currency: WalletCurrency): number {
+  if (!profile) return 0;
+  const code = currency.toUpperCase();
+  const fields = walletFieldNames(code);
+  if (fields) return Number(profile[fields.avail] ?? 0);
+  return Number(profile.extraBalances?.[code] ?? 0);
+}
+
+export function getWalletReserved(profile: UserProfile | null, currency: WalletCurrency): number {
+  if (!profile) return 0;
+  const code = currency.toUpperCase();
+  const fields = walletFieldNames(code);
+  if (fields) return Number(profile[fields.res] ?? 0);
+  return Number(profile.extraReserved?.[code] ?? 0);
+}
+
+function walletDecimals(currency: string): number {
+  const code = currency.toUpperCase();
+  if (code === 'BTC' || code === 'ETH') return 6;
+  if (code === 'SOL' || code === 'BNB') return 4;
+  return 2;
+}
+
+function buildWalletUpdate(
+  profile: UserProfile,
+  currency: WalletCurrency,
+  deltaAvail: number,
+  deltaReserved: number,
+): Record<string, unknown> {
+  const code = currency.toUpperCase();
+  const digits = walletDecimals(code);
+  const fields = walletFieldNames(code);
+  if (fields) {
+    const nextAvail = Number(Math.max(0, Number(profile[fields.avail] ?? 0) + deltaAvail).toFixed(digits));
+    const nextRes = Number(Math.max(0, Number(profile[fields.res] ?? 0) + deltaReserved).toFixed(digits));
+    const patch: Record<string, unknown> = {};
+    if (deltaAvail !== 0) patch[fields.avail as string] = nextAvail;
+    if (deltaReserved !== 0) patch[fields.res as string] = nextRes;
+    return patch;
+  }
+  const extraBalances = { ...(profile.extraBalances || {}) };
+  const extraReserved = { ...(profile.extraReserved || {}) };
+  const patch: Record<string, unknown> = {};
+  if (deltaAvail !== 0) {
+    extraBalances[code] = Number(Math.max(0, Number(extraBalances[code] ?? 0) + deltaAvail).toFixed(digits));
+    patch.extraBalances = extraBalances;
+  }
+  if (deltaReserved !== 0) {
+    extraReserved[code] = Number(Math.max(0, Number(extraReserved[code] ?? 0) + deltaReserved).toFixed(digits));
+    patch.extraReserved = extraReserved;
+  }
+  return patch;
+}
+
+const ALL_PERMS: StaffPermission[] = STAFF_PERMISSIONS.map((p) => p.id);
+
+interface AppContextValue {
+  authReady: boolean;
+  user: User | null;
+  profile: UserProfile | null;
+  isAdmin: boolean;
+  isSuperAdmin: boolean;
+  isActiveStaff: boolean;
+  staffRole: StaffRole | null;
+  staffPermissions: StaffPermission[];
+  hasPermission: (perm: StaffPermission) => boolean;
+  staffList: StaffMemberRecord[];
+  theme: ThemeMode;
+  toggleTheme: () => void;
+  lang: LanguageCode;
+  setLang: (lang: LanguageCode) => void;
+  t: (key: string) => string;
+  environment: EnvironmentMode;
+  setEnvironment: (env: EnvironmentMode) => void;
+  exchangeConfig: ExchangeConfig;
+  networks: NetworkConfig[];
+  integrations: IntegrationRecord[];
+  integrationLogs: IntegrationLogRecord[];
+  blockchainWallets: BlockchainWalletRecord[];
+  blockchainEvents: BlockchainDepositEvent[];
+  custodyWallets: CustodyWalletVault[];
+  custodyTransfers: CustodyTransferRequest[];
+  depositAddresses: CustomerDepositAddress[];
+  ledgerEntries: LedgerEntry[];
+  blockedAddresses: BlockedAddressRecord[];
+  bankDetails: BankDetailsConfig;
+  transactions: TransactionRecord[];
+  allTransactions: TransactionRecord[];
+  savedWallets: SavedWallet[];
+  sessions: UserSession[];
+  notifications: AppNotification[];
+  refunds: RefundRequest[];
+  allRefunds: RefundRequest[];
+  tickets: SupportTicket[];
+  allTickets: SupportTicket[];
+  allUsers: UserProfile[];
+  rateHistory: RateHistoryEntry[];
+  treasuryWithdrawals: TreasuryWithdrawal[];
+  auditLogs: AuditLogEntry[];
+  toasts: ToastMessage[];
+  pushToast: (toast: Omit<ToastMessage, 'id'>) => void;
+  dismissToast: (id: string) => void;
+  // Auth
+  signInWithGoogle: () => Promise<void>;
+  signInWithEmail: (email: string, password: string) => Promise<void>;
+  registerWithEmail: (fullName: string, phone: string, email: string, password: string) => Promise<void>;
+  resetPassword: (email: string) => Promise<void>;
+  logout: () => Promise<void>;
+  // Customer Financial Actions
+  createDeposit: (params: {
+    method: PaymentMethod;
+    bankSubMethod?: BankSubMethod;
+    currency: string;
+    amount: number;
+    cardBrandLabel?: string;
+    cardLast4?: string;
+    proofNote?: string;
+  }) => Promise<TransactionRecord | null>;
+  registerCryptoDepositIntent: (params: {
+    asset: CryptoCode;
+    networkCode: string;
+    expectedAmount: number;
+    proofNote?: string;
+  }) => Promise<TransactionRecord | null>;
+  buyCryptoOrder: (params: {
+    fiatCode: string;
+    fiatAmount: number;
+    cryptoCode: CryptoCode;
+    method: PaymentMethod;
+    bankSubMethod?: BankSubMethod;
+    lockedUnitPrice: number;
+    cardLast4?: string;
+    cardBrandLabel?: string;
+    proofNote?: string;
+  }) => Promise<TransactionRecord | null>;
+  sellCryptoOrder: (params: {
+    cryptoCode: CryptoCode;
+    cryptoAmount: number;
+    fiatCode: WalletCurrency;
+    lockedUnitPrice: number;
+  }) => Promise<TransactionRecord | null>;
+  executeUniversalConvert: (params: {
+    fromCurrency: WalletCurrency;
+    toCurrency: WalletCurrency;
+    amountFrom: number;
+    lockedRate: number;
+  }) => Promise<TransactionRecord | null>;
+  sendCryptoWithdrawal: (params: {
+    asset: CryptoCode;
+    provider: WalletProvider;
+    networkCode: string;
+    address: string;
+    amount: number;
+  }) => Promise<TransactionRecord | null>;
+  requestEurSepaWithdrawal: (params: {
+    beneficiaryName: string;
+    iban: string;
+    bankName: string;
+    country: string;
+    amountEur: number;
+  }) => Promise<TransactionRecord | null>;
+  updateCardAction: (action: 'freeze' | 'unfreeze' | 'request_issuance' | 'request_replacement') => Promise<void>;
+  addSavedWallet: (params: {
+    label: string;
+    provider: WalletProvider;
+    asset: CryptoCode;
+    networkCode: string;
+    address: string;
+  }) => Promise<boolean>;
+  removeSavedWallet: (walletId: string) => Promise<void>;
+  revokeSession: (sessionId: string) => Promise<void>;
+  updateAccountProfile: (params: {
+    fullName: string;
+    phone: string;
+    dateOfBirth?: string;
+    country?: string;
+    twoFactorEnabled: boolean;
+    preferredLang: LanguageCode;
+  }) => Promise<void>;
+  submitKyc: (params: {
+    fullName: string;
+    dateOfBirth: string;
+    country: string;
+    docType: string;
+    docNumber: string;
+    frontFile?: File | null;
+    backFile?: File | null;
+    selfieFile?: File | null;
+    selfieConfirmed: boolean;
+  }) => Promise<void>;
+  markNotificationRead: (notifId: string) => Promise<void>;
+  markAllNotificationsRead: () => Promise<void>;
+  createSupportTicket: (params: {
+    subject: string;
+    category: TicketCategory;
+    message: string;
+  }) => Promise<boolean>;
+  requestRefundForTx: (tx: TransactionRecord, reason: string) => Promise<void>;
+  // Admin Actions
+  refreshAdminData: () => Promise<void>;
+  updateExchangeConfig: (next: Partial<ExchangeConfig>, reason: string) => Promise<void>;
+  updateNetworkConfig: (network: NetworkConfig) => Promise<void>;
+  updateBankDetails: (details: BankDetailsConfig) => Promise<void>;
+  adminUpdateTransactionStatus: (
+    tx: TransactionRecord,
+    nextStatus: TransactionStatus,
+    options?: { txid?: string; notes?: string },
+  ) => Promise<void>;
+  adminUpdateRefundStatus: (
+    refund: RefundRequest,
+    nextStatus: RefundStatus,
+    adminNote: string,
+  ) => Promise<void>;
+  adminUpdateTicket: (ticketId: string, status: TicketStatus, adminReply: string) => Promise<void>;
+  adminUpdateUserKyc: (targetUid: string, status: KycStatus) => Promise<void>;
+  adminUpdateUserCard: (
+    targetUid: string,
+    cardStatus: CardStatus,
+    options?: { last4?: string; expiry?: string; issuerAuthorized?: boolean },
+  ) => Promise<void>;
+  adminRequestTreasuryWithdrawal: (params: {
+    amountAoa: number;
+    bankName: string;
+    iban: string;
+    reason: string;
+    maxOwnFundsAvailable: number;
+  }) => Promise<boolean>;
+  adminUpdateTreasuryStatus: (
+    withdrawalId: string,
+    status: 'processing' | 'completed' | 'cancelled',
+  ) => Promise<void>;
+  createStaffMember: (params: {
+    fullName: string;
+    email: string;
+    phone: string;
+    role: StaffRole;
+    permissions: StaffPermission[];
+    tempPassword?: string;
+    status: StaffStatus;
+  }) => Promise<{ ok: boolean; note: string }>;
+  updateStaffMember: (
+    staffId: string,
+    patch: {
+      fullName?: string;
+      phone?: string;
+      role?: StaffRole;
+      permissions?: StaffPermission[];
+      status?: StaffStatus;
+    },
+  ) => Promise<void>;
+  linkStaffUid: (staffId: string, targetUid: string) => Promise<void>;
+  deleteStaffMember: (staffId: string) => Promise<void>;
+  sendStaffPasswordReset: (email: string) => Promise<void>;
+  saveIntegrationConfig: (
+    id: IntegrationRecord['id'],
+    patch: Partial<Pick<
+      IntegrationRecord,
+      'providerName' | 'apiBaseUrl' | 'publicKeyOrClientId' | 'webhookUrl' | 'secretEnvVarName' | 'secretConfigured' | 'environment'
+    >>,
+  ) => Promise<void>;
+  testIntegrationConnection: (id: IntegrationRecord['id']) => Promise<void>;
+  toggleIntegrationEnabled: (id: IntegrationRecord['id'], enabled: boolean) => Promise<void>;
+  saveBlockchainWallet: (wallet: Omit<BlockchainWalletRecord, 'updatedBy' | 'updatedAt'>) => Promise<boolean>;
+  toggleBlockchainWallet: (walletId: string, enabled: boolean) => Promise<void>;
+  deleteBlockchainWallet: (walletId: string) => Promise<void>;
+  recordBlockchainDepositEvent: (params: {
+    txHash: string;
+    asset: CryptoCode;
+    networkCode: string;
+    toAddress: string;
+    amount: number;
+    confirmations: number;
+    matchedUserEmail?: string;
+    notes?: string;
+  }) => Promise<BlockchainDepositEvent | null>;
+  confirmAndCreditBlockchainEvent: (eventId: string, targetUserId?: string) => Promise<boolean>;
+  requestCustomerDepositAddress: (
+    asset: CryptoCode,
+    networkCode: string,
+    provider?: 'bitgo' | 'fireblocks',
+  ) => Promise<{ ok: boolean; address?: CustomerDepositAddress; error?: string }>;
+  saveCustodyWalletVault: (vault: Omit<CustodyWalletVault, 'updatedBy' | 'updatedAt'>) => Promise<boolean>;
+  requestCustodyTransfer: (params: {
+    fromVaultId: string;
+    toVaultId: string;
+    amount: number;
+    reason: string;
+  }) => Promise<boolean>;
+  decideCustodyTransfer: (transferId: string, decision: 'approve' | 'reject') => Promise<void>;
+  addBlockedAddress: (params: { address: string; networkCode: string; reason: string }) => Promise<boolean>;
+  removeBlockedAddress: (id: string) => Promise<void>;
+  recordLedgerEntry: (entry: {
+    operationId: string;
+    entryType: LedgerEntryType;
+    debitAccount: string;
+    creditAccount: string;
+    asset: string;
+    amount: number;
+    reference: string;
+    ownerId?: string;
+    description: string;
+    envOverride?: EnvironmentMode;
+  }) => Promise<void>;
+  // Mercado P2P
+  p2pOffers: P2POffer[];
+  userP2POrders: P2POrder[];
+  fetchP2POffers: (filters?: { type?: 'buy' | 'sell'; asset?: string; bank?: string }) => Promise<P2POffer[]>;
+  fetchUserP2POrders: () => Promise<P2POrder[]>;
+  createP2POffer: (data: {
+    type: 'buy' | 'sell';
+    asset: 'USDT' | 'USD' | 'BTC';
+    priceAoa: number;
+    totalAmount: number;
+    minAoa: number;
+    maxAoa: number;
+    paymentMethods: P2PPaymentMethodItem[];
+    paymentTimeLimitMin?: number;
+    terms?: string;
+  }) => Promise<{ ok: boolean; offer?: P2POffer; error?: string }>;
+  updateP2POfferStatus: (offerId: string, status: 'active' | 'paused' | 'cancelled') => Promise<{ ok: boolean; error?: string }>;
+  openP2POrder: (params: {
+    offerId: string;
+    orderType: 'buy' | 'sell';
+    amountCrypto?: number;
+    amountAoa?: number;
+    paymentMethodIndex?: number;
+    takerPaymentMethod?: P2PPaymentMethodItem;
+  }) => Promise<{ ok: boolean; order?: P2POrder; error?: string }>;
+  getP2POrder: (orderId: string) => Promise<P2POrder | null>;
+  markP2POrderPaid: (orderId: string, proofRef?: string, proofUrl?: string) => Promise<{ ok: boolean; order?: P2POrder; error?: string }>;
+  releaseP2POrderEscrow: (orderId: string) => Promise<{ ok: boolean; order?: P2POrder; error?: string }>;
+  cancelP2POrder: (orderId: string, reason?: string) => Promise<{ ok: boolean; order?: P2POrder; error?: string }>;
+  disputeP2POrder: (orderId: string, reason: string) => Promise<{ ok: boolean; order?: P2POrder; error?: string }>;
+  resolveP2PDispute: (orderId: string, resolution: 'released_to_buyer' | 'refunded_to_seller', reason: string) => Promise<{ ok: boolean; order?: P2POrder; error?: string }>;
+  fetchP2POrderMessages: (orderId: string) => Promise<P2PMessage[]>;
+  sendP2POrderMessage: (orderId: string, text: string, attachmentUrl?: string, isProof?: boolean) => Promise<{ ok: boolean; message?: P2PMessage; error?: string }>;
+  seedInitialConfigIfMissing: () => Promise<void>;
+}
+
+const AppContext = createContext<AppContextValue | null>(null);
+
+function detectDeviceLabel(): { device: string; browser: string } {
+  if (typeof navigator === 'undefined') return { device: 'Web', browser: 'Browser' };
+  const ua = navigator.userAgent;
+  const device = /iPhone/i.test(ua)
+    ? 'iPhone'
+    : /iPad/i.test(ua)
+    ? 'iPad'
+    : /Android/i.test(ua)
+    ? 'Android'
+    : /Mac/i.test(ua)
+    ? 'Mac'
+    : /Win/i.test(ua)
+    ? 'Windows PC'
+    : 'Dispositivo Web';
+  const browser = /Edg/i.test(ua)
+    ? 'Edge'
+    : /Chrome/i.test(ua)
+    ? 'Chrome'
+    : /Safari/i.test(ua)
+    ? 'Safari'
+    : /Firefox/i.test(ua)
+    ? 'Firefox'
+    : 'Navegador';
+  return { device, browser };
+}
+
+export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [isSuperAdmin, setIsSuperAdmin] = useState(false);
+  const [isActiveStaff, setIsActiveStaff] = useState(false);
+  const [staffRole, setStaffRole] = useState<StaffRole | null>(null);
+  const [staffPermissions, setStaffPermissions] = useState<StaffPermission[]>([]);
+  const isAdmin = isActiveStaff;
+
+  const hasPermission = useCallback(
+    (perm: StaffPermission): boolean => {
+      if (isSuperAdmin) return true;
+      return isActiveStaff && staffPermissions.includes(perm);
+    },
+    [isSuperAdmin, isActiveStaff, staffPermissions],
+  );
+
+  const [theme, setTheme] = useState<ThemeMode>(() => {
+    if (typeof window === 'undefined') return 'light';
+    return window.localStorage.getItem('mp_theme') === 'dark' ? 'dark' : 'light';
+  });
+  const [lang, setLangState] = useState<LanguageCode>(() => {
+    if (typeof window === 'undefined') return 'pt';
+    return window.localStorage.getItem('mp_lang') === 'en' ? 'en' : 'pt';
+  });
+
+  const [environment, setEnvironmentState] = useState<EnvironmentMode>('demo');
+  const [exchangeConfig, setExchangeConfig] = useState<ExchangeConfig>(DEFAULT_EXCHANGE_CONFIG);
+  const [networks, setNetworks] = useState<NetworkConfig[]>(DEFAULT_NETWORKS);
+  const [integrations, setIntegrations] = useState<IntegrationRecord[]>(DEFAULT_INTEGRATIONS);
+  const [integrationLogs, setIntegrationLogs] = useState<IntegrationLogRecord[]>([]);
+  const [blockchainWallets, setBlockchainWallets] = useState<BlockchainWalletRecord[]>(DEFAULT_BLOCKCHAIN_WALLETS);
+  const [blockchainEvents, setBlockchainEvents] = useState<BlockchainDepositEvent[]>([]);
+  const [custodyWallets, setCustodyWallets] = useState<CustodyWalletVault[]>(DEFAULT_CUSTODY_VAULTS);
+  const [custodyTransfers, setCustodyTransfers] = useState<CustodyTransferRequest[]>([]);
+  const [depositAddresses, setDepositAddresses] = useState<CustomerDepositAddress[]>([]);
+  const [ledgerEntries, setLedgerEntries] = useState<LedgerEntry[]>([]);
+  const [blockedAddresses, setBlockedAddresses] = useState<BlockedAddressRecord[]>([]);
+  const [bankDetails, setBankDetails] = useState<BankDetailsConfig>(DEFAULT_BANK_DETAILS);
+
+  const [transactions, setTransactions] = useState<TransactionRecord[]>([]);
+  const [savedWallets, setSavedWallets] = useState<SavedWallet[]>([]);
+  const [sessions, setSessions] = useState<UserSession[]>([]);
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [refunds, setRefunds] = useState<RefundRequest[]>([]);
+  const [tickets, setTickets] = useState<SupportTicket[]>([]);
+
+  const [allTransactions, setAllTransactions] = useState<TransactionRecord[]>([]);
+  const [allRefunds, setAllRefunds] = useState<RefundRequest[]>([]);
+  const [allTickets, setAllTickets] = useState<SupportTicket[]>([]);
+  const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
+  const [staffList, setStaffList] = useState<StaffMemberRecord[]>([]);
+  const [rateHistory, setRateHistory] = useState<RateHistoryEntry[]>([]);
+  const [treasuryWithdrawals, setTreasuryWithdrawals] = useState<TreasuryWithdrawal[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [p2pOffers, setP2POffers] = useState<P2POffer[]>([]);
+  const [userP2POrders, setUserP2POrders] = useState<P2POrder[]>([]);
+
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const sessionLoggedRef = useRef<string | null>(null);
+
+  const pushToast = useCallback((toast: Omit<ToastMessage, 'id'>) => {
+    const id = makeSafeId('toast');
+    setToasts((prev) => [...prev.slice(-3), { ...toast, id }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((item) => item.id !== id));
+    }, 5200);
+  }, []);
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    window.localStorage.setItem('mp_theme', theme);
+  }, [theme]);
+
+  const toggleTheme = useCallback(() => {
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  }, []);
+
+  const setLang = useCallback((next: LanguageCode) => {
+    setLangState(next);
+    window.localStorage.setItem('mp_lang', next);
+  }, []);
+
+  const setEnvironment = useCallback(
+    (env: EnvironmentMode) => {
+      setEnvironmentState(env);
+      pushToast({
+        type: env === 'demo' ? 'info' : 'warning',
+        title: env === 'demo' ? 'Modo Demonstração ativo' : 'Modo Produção (Preparação)',
+        description:
+          env === 'demo'
+            ? 'Saldos, compras, vendas e TXIDs simulados para testes seguros.'
+            : 'Nenhuma movimentação financeira real ocorre sem integração e credenciais ativas.',
+      });
+    },
+    [pushToast],
+  );
+
+  const t = useCallback((key: string) => COPY[lang][key] || key, [lang]);
+
+  const createNotification = useCallback(
+    async (
+      ownerId: string,
+      title: string,
+      message: string,
+      category: AppNotification['category'],
+    ) => {
+      const id = makeSafeId('ntf');
+      try {
+        await setDoc(doc(db, 'notifications', id), {
+          id,
+          ownerId,
+          title: title.slice(0, 100),
+          message: message.slice(0, 320),
+          category,
+          read: false,
+          createdAt: serverTimestamp(),
+        });
+      } catch (error) {
+        console.warn('Notification write skipped:', error);
+      }
+    },
+    [],
+  );
+
+  const writeAuditLog = useCallback(async (action: string, resource: string, details: string) => {
+    const actor = auth.currentUser;
+    if (!actor || !actor.emailVerified) return;
+    const id = makeSafeId('aud');
+    try {
+      await setDoc(doc(db, 'auditLogs', id), {
+        id,
+        actorUid: actor.uid,
+        actorEmail: (actor.email || 'user@moneypay').slice(0, 160),
+        action: action.slice(0, 80),
+        resource: resource.slice(0, 120),
+        details: details.slice(0, 400),
+        createdAt: serverTimestamp(),
+      });
+    } catch (error) {
+      console.warn('Audit log write skipped:', error);
+    }
+  }, []);
+
+  // Public exchange & enabled networks fetch
+  useEffect(() => {
+    let active = true;
+    const loadPublic = async () => {
+      try {
+        const snap = await getDoc(doc(db, 'config', 'exchange'));
+        if (active && snap.exists()) {
+          setExchangeConfig({ ...DEFAULT_EXCHANGE_CONFIG, ...(snap.data() as Partial<ExchangeConfig>) });
+        }
+      } catch {
+        // default fallback
+      }
+      try {
+        const q = query(collection(db, 'networks'), where('enabled', '==', true), limit(20));
+        const netSnap = await getDocs(q);
+        if (active && !netSnap.empty) {
+          const remote = netSnap.docs.map((d) => d.data() as NetworkConfig);
+          const merged = DEFAULT_NETWORKS.map((def) => {
+            const match = remote.find((r) => r.id === def.id);
+            return match ? { ...def, ...match } : def;
+          });
+          setNetworks(merged);
+        }
+      } catch {
+        // default fallback
+      }
+      try {
+        const intSnap = await getDocs(query(collection(db, 'integrations'), limit(30)));
+        if (active && !intSnap.empty) {
+          const remote = intSnap.docs.map((d) => d.data() as IntegrationRecord);
+          const merged = DEFAULT_INTEGRATIONS.map((def) => {
+            const match = remote.find((r) => r.id === def.id);
+            return match ? { ...def, ...match } : def;
+          });
+          setIntegrations(merged);
+        }
+      } catch {
+        // default fallback
+      }
+      try {
+        const bwSnap = await getDocs(query(collection(db, 'blockchainWallets'), limit(60)));
+        if (active && !bwSnap.empty) {
+          const remote = bwSnap.docs.map((d) => d.data() as BlockchainWalletRecord);
+          const mergedMap = new Map<string, BlockchainWalletRecord>();
+          DEFAULT_BLOCKCHAIN_WALLETS.forEach((w) => mergedMap.set(w.id, w));
+          remote.forEach((w) => mergedMap.set(w.id, w));
+          setBlockchainWallets(Array.from(mergedMap.values()));
+        }
+      } catch {
+        // default fallback
+      }
+    };
+    void loadPublic();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Auth listener (preserves existing profiles intact)
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (firebaseUser) => {
+      setUser(firebaseUser);
+      if (!firebaseUser) {
+        setProfile(null);
+        setIsSuperAdmin(false);
+        setIsActiveStaff(false);
+        setStaffRole(null);
+        setStaffPermissions([]);
+        setTransactions([]);
+        setSavedWallets([]);
+        setSessions([]);
+        setNotifications([]);
+        setRefunds([]);
+        setTickets([]);
+        setAllTransactions([]);
+        setAllRefunds([]);
+        setAllTickets([]);
+        setAllUsers([]);
+        setStaffList([]);
+        setRateHistory([]);
+        setTreasuryWithdrawals([]);
+        setAuditLogs([]);
+        setIntegrationLogs([]);
+        setBlockchainEvents([]);
+        sessionLoggedRef.current = null;
+        setAuthReady(true);
+        return;
+      }
+
+      const bootstrapped =
+        firebaseUser.emailVerified &&
+        firebaseUser.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
+
+      if (bootstrapped) {
+        setIsSuperAdmin(true);
+        setIsActiveStaff(true);
+        setStaffRole('super_admin');
+        setStaffPermissions(ALL_PERMS);
+      } else if (firebaseUser.emailVerified) {
+        try {
+          const adminDoc = await getDoc(doc(db, 'admins', firebaseUser.uid));
+          if (adminDoc.exists()) {
+            const data = adminDoc.data() as AdminMemberRecord;
+            const active = data.active !== false;
+            const role: StaffRole =
+              data.role === 'super_admin' ||
+              data.role === 'admin' ||
+              data.role === 'finance_manager' ||
+              data.role === 'support_agent' ||
+              data.role === 'auditor' ||
+              data.role === 'kyc_verifier'
+                ? data.role
+                : 'finance_manager';
+            const perms =
+              role === 'super_admin'
+                ? ALL_PERMS
+                : Array.isArray(data.permissions) && data.permissions.length > 0
+                ? data.permissions
+                : STAFF_ROLES.find((r) => r.id === role)?.defaultPermissions || [];
+            setIsSuperAdmin(active && role === 'super_admin');
+            setIsActiveStaff(active);
+            setStaffRole(active ? role : null);
+            setStaffPermissions(active ? perms : []);
+          } else {
+            setIsSuperAdmin(false);
+            setIsActiveStaff(false);
+            setStaffRole(null);
+            setStaffPermissions([]);
+          }
+        } catch {
+          setIsSuperAdmin(false);
+          setIsActiveStaff(false);
+          setStaffRole(null);
+          setStaffPermissions([]);
+        }
+      } else {
+        setIsSuperAdmin(false);
+        setIsActiveStaff(false);
+        setStaffRole(null);
+        setStaffPermissions([]);
+      }
+
+      if (firebaseUser.emailVerified) {
+        try {
+          const profileRef = doc(db, 'users', firebaseUser.uid);
+          const profileSnap = await getDoc(profileRef);
+          if (!profileSnap.exists()) {
+            const newProfile: UserProfile = {
+              uid: firebaseUser.uid,
+              fullName: (firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Cliente MONEY PAY').slice(0, 120),
+              email: (firebaseUser.email || '').slice(0, 160),
+              phone: '',
+              preferredLang: lang,
+              kycStatus: 'unverified',
+              cardStatus: 'not_issued',
+              twoFactorEnabled: false,
+              phoneVerified: false,
+              emailVerified: Boolean(firebaseUser.emailVerified),
+              role: bootstrapped ? 'super_admin' : 'customer',
+              balanceAoa: 0,
+              reservedAoa: 0,
+              balanceEur: 0,
+              reservedEur: 0,
+              balanceUsd: 0,
+              reservedUsd: 0,
+              balanceGbp: 0,
+              reservedGbp: 0,
+              balanceUsdt: 0,
+              reservedUsdt: 0,
+              balanceUsdc: 0,
+              reservedUsdc: 0,
+              balanceEth: 0,
+              reservedEth: 0,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            };
+            await setDoc(profileRef, newProfile);
+          }
+
+          if (sessionLoggedRef.current !== firebaseUser.uid) {
+            sessionLoggedRef.current = firebaseUser.uid;
+            const { device, browser } = detectDeviceLabel();
+            const sessionId = makeSafeId('ses');
+            await setDoc(doc(db, 'users', firebaseUser.uid, 'sessions', sessionId), {
+              id: sessionId,
+              ownerId: firebaseUser.uid,
+              device,
+              browser,
+              environment: 'demo',
+              createdAt: serverTimestamp(),
+              lastActiveAt: serverTimestamp(),
+            });
+          }
+
+          const bankSnap = await getDoc(doc(db, 'config', 'bankDetails'));
+          if (bankSnap.exists()) {
+            setBankDetails({ ...DEFAULT_BANK_DETAILS, ...(bankSnap.data() as Partial<BankDetailsConfig>) });
+          }
+        } catch (err) {
+          console.error('Bootstrap profile error:', err);
+        }
+      }
+      setAuthReady(true);
+    });
+    return () => unsub();
+  }, [lang]);
+
+  // Scoped live listeners
+  const uid = user?.uid;
+  const emailVerified = Boolean(user?.emailVerified);
+  useEffect(() => {
+    if (!authReady || !uid || !emailVerified) return;
+    const unsubs: (() => void)[] = [];
+
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'users', uid),
+        (snap) => {
+          if (snap.exists()) setProfile(snap.data() as UserProfile);
+        },
+        (err) => console.error('Profile listener error:', err),
+      ),
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'transactions'), where('ownerId', '==', uid), limit(80)),
+        (snap) => {
+          const list = snap.docs
+            .map((d) => d.data() as TransactionRecord)
+            .sort((a, b) => {
+              const ta = (a.createdAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
+              const tb = (b.createdAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
+              return tb - ta;
+            });
+          setTransactions(list);
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'transactions'),
+      ),
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'notifications'), where('ownerId', '==', uid), limit(40)),
+        (snap) => {
+          const list = snap.docs
+            .map((d) => d.data() as AppNotification)
+            .sort((a, b) => {
+              const ta = (a.createdAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
+              const tb = (b.createdAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
+              return tb - ta;
+            });
+          setNotifications(list);
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'notifications'),
+      ),
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'users', uid, 'savedWallets'), limit(30)),
+        (snap) => setSavedWallets(snap.docs.map((d) => d.data() as SavedWallet)),
+        (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/savedWallets`),
+      ),
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'users', uid, 'sessions'), limit(20)),
+        (snap) => setSessions(snap.docs.map((d) => d.data() as UserSession)),
+        (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/sessions`),
+      ),
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'refunds'), where('ownerId', '==', uid), limit(30)),
+        (snap) => setRefunds(snap.docs.map((d) => d.data() as RefundRequest)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'refunds'),
+      ),
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'supportTickets'), where('ownerId', '==', uid), limit(30)),
+        (snap) => setTickets(snap.docs.map((d) => d.data() as SupportTicket)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'supportTickets'),
+      ),
+    );
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'config', 'exchange'),
+        (snap) => {
+          if (snap.exists()) {
+            setExchangeConfig({ ...DEFAULT_EXCHANGE_CONFIG, ...(snap.data() as Partial<ExchangeConfig>) });
+          }
+        },
+        () => {},
+      ),
+    );
+    return () => unsubs.forEach((fn) => fn());
+  }, [authReady, uid, emailVerified]);
+
+  const seedInitialConfigIfMissing = useCallback(async () => {
+    if (!user) return;
+    try {
+      if (hasPermission('manage_rates') || isSuperAdmin) {
+        const exRef = doc(db, 'config', 'exchange');
+        if (!(await getDoc(exRef)).exists()) {
+          await setDoc(exRef, {
+            ...DEFAULT_EXCHANGE_CONFIG,
+            updatedBy: user.email || user.uid,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        const batch = writeBatch(db);
+        let wrote = false;
+        for (const net of DEFAULT_NETWORKS) {
+          const netRef = doc(db, 'networks', net.id);
+          if (!(await getDoc(netRef)).exists()) {
+            batch.set(netRef, { ...net, updatedAt: serverTimestamp() });
+            wrote = true;
+          }
+        }
+        if (wrote) await batch.commit();
+      }
+      if (hasPermission('manage_banks') || isSuperAdmin) {
+        const bankRef = doc(db, 'config', 'bankDetails');
+        if (!(await getDoc(bankRef)).exists()) {
+          await setDoc(bankRef, { ...DEFAULT_BANK_DETAILS, updatedAt: serverTimestamp() });
+        }
+      }
+      if (hasPermission('manage_integrations') || isSuperAdmin) {
+        const intBatch = writeBatch(db);
+        let wroteInt = false;
+        for (const intDef of DEFAULT_INTEGRATIONS) {
+          const ref = doc(db, 'integrations', intDef.id);
+          if (!(await getDoc(ref)).exists()) {
+            intBatch.set(ref, { ...intDef, updatedBy: user.email || user.uid, updatedAt: serverTimestamp() });
+            wroteInt = true;
+          }
+        }
+        if (wroteInt) await intBatch.commit();
+      }
+      if (hasPermission('manage_wallets') || hasPermission('manage_rates') || isSuperAdmin) {
+        const bwBatch = writeBatch(db);
+        let wroteBw = false;
+        for (const bwDef of DEFAULT_BLOCKCHAIN_WALLETS) {
+          const ref = doc(db, 'blockchainWallets', bwDef.id);
+          if (!(await getDoc(ref)).exists()) {
+            bwBatch.set(ref, { ...bwDef, updatedBy: user.email || user.uid, updatedAt: serverTimestamp() });
+            wroteBw = true;
+          }
+        }
+        if (wroteBw) await bwBatch.commit();
+      }
+      if (hasPermission('manage_custody') || isSuperAdmin) {
+        const cvBatch = writeBatch(db);
+        let wroteCv = false;
+        for (const cvDef of DEFAULT_CUSTODY_VAULTS) {
+          const ref = doc(db, 'custodyWallets', cvDef.id);
+          if (!(await getDoc(ref)).exists()) {
+            cvBatch.set(ref, { ...cvDef, updatedBy: user.email || user.uid, updatedAt: serverTimestamp() });
+            wroteCv = true;
+          }
+        }
+        if (wroteCv) await cvBatch.commit();
+      }
+    } catch (error) {
+      console.warn('Initial seed note:', error);
+    }
+  }, [hasPermission, isSuperAdmin, user]);
+
+  const refreshAdminData = useCallback(async () => {
+    if (!isActiveStaff || !user) return;
+    const safeFetch = async <T,>(enabled: boolean, fn: () => Promise<T>, fallback: T): Promise<T> => {
+      if (!enabled) return fallback;
+      try {
+        return await fn();
+      } catch (err) {
+        console.warn('Scoped admin fetch skipped:', err);
+        return fallback;
+      }
+    };
+
+    const canTx =
+      hasPermission('view_deposits') ||
+      hasPermission('view_withdrawals') ||
+      hasPermission('view_reports') ||
+      hasPermission('manage_support');
+    const canUsers =
+      hasPermission('view_users') ||
+      hasPermission('manage_kyc') ||
+      hasPermission('view_reports') ||
+      isSuperAdmin;
+    const canRefunds = hasPermission('view_reports') || hasPermission('manage_deposits');
+    const canTickets = hasPermission('manage_support');
+    const canRates = hasPermission('view_reports') || hasPermission('manage_rates');
+    const canTreasury = hasPermission('view_reports') || isSuperAdmin;
+    const canAudit = hasPermission('view_audit') || isSuperAdmin;
+    const canStaff = hasPermission('manage_staff') || isSuperAdmin;
+    const canIntegrations = hasPermission('manage_integrations') || hasPermission('view_audit') || isSuperAdmin;
+    const canWallets = hasPermission('manage_wallets') || hasPermission('manage_deposits') || hasPermission('manage_rates') || isSuperAdmin;
+    const canCustody = hasPermission('manage_custody') || hasPermission('view_ledger') || hasPermission('view_audit') || isSuperAdmin;
+    const canLedger = hasPermission('view_ledger') || hasPermission('view_reports') || hasPermission('view_audit') || isSuperAdmin;
+
+    const [
+      txList,
+      refList,
+      tktList,
+      usrList,
+      rateList,
+      twList,
+      audList,
+      staffDocs,
+      netDocs,
+      bankData,
+      intDocs,
+      intLogDocs,
+      bwDocs,
+      bwEvtDocs,
+      cvDocs,
+      ctDocs,
+      ldgDocs,
+      blkDocs,
+    ] = await Promise.all([
+      safeFetch(
+        canTx,
+        async () => {
+          const s = await getDocs(query(collection(db, 'transactions'), orderBy('createdAt', 'desc'), limit(150)));
+          return s.docs.map((d) => d.data() as TransactionRecord);
+        },
+        [],
+      ),
+      safeFetch(
+        canRefunds,
+        async () => (await getDocs(query(collection(db, 'refunds'), limit(80)))).docs.map((d) => d.data() as RefundRequest),
+        [],
+      ),
+      safeFetch(
+        canTickets,
+        async () => (await getDocs(query(collection(db, 'supportTickets'), limit(80)))).docs.map((d) => d.data() as SupportTicket),
+        [],
+      ),
+      safeFetch(
+        canUsers,
+        async () => (await getDocs(query(collection(db, 'users'), limit(120)))).docs.map((d) => d.data() as UserProfile),
+        [],
+      ),
+      safeFetch(
+        canRates,
+        async () => (await getDocs(query(collection(db, 'rateHistory'), orderBy('createdAt', 'desc'), limit(60)))).docs.map((d) => d.data() as RateHistoryEntry),
+        [],
+      ),
+      safeFetch(
+        canTreasury,
+        async () => (await getDocs(query(collection(db, 'treasuryWithdrawals'), limit(60)))).docs.map((d) => d.data() as TreasuryWithdrawal),
+        [],
+      ),
+      safeFetch(
+        canAudit,
+        async () => (await getDocs(query(collection(db, 'auditLogs'), orderBy('createdAt', 'desc'), limit(80)))).docs.map((d) => d.data() as AuditLogEntry),
+        [],
+      ),
+      safeFetch(
+        canStaff,
+        async () => (await getDocs(query(collection(db, 'staff'), limit(80)))).docs.map((d) => d.data() as StaffMemberRecord),
+        [],
+      ),
+      safeFetch(
+        true,
+        async () => (await getDocs(query(collection(db, 'networks'), limit(20)))).docs.map((d) => d.data() as NetworkConfig),
+        [],
+      ),
+      safeFetch(
+        true,
+        async () => {
+          const snap = await getDoc(doc(db, 'config', 'bankDetails'));
+          return snap.exists() ? (snap.data() as Partial<BankDetailsConfig>) : null;
+        },
+        null,
+      ),
+      safeFetch(
+        true,
+        async () => (await getDocs(query(collection(db, 'integrations'), limit(40)))).docs.map((d) => d.data() as IntegrationRecord),
+        [],
+      ),
+      safeFetch(
+        canIntegrations,
+        async () => (await getDocs(query(collection(db, 'integrationLogs'), orderBy('createdAt', 'desc'), limit(80)))).docs.map((d) => d.data() as IntegrationLogRecord),
+        [],
+      ),
+      safeFetch(
+        true,
+        async () => (await getDocs(query(collection(db, 'blockchainWallets'), limit(60)))).docs.map((d) => d.data() as BlockchainWalletRecord),
+        [],
+      ),
+      safeFetch(
+        canWallets,
+        async () => (await getDocs(query(collection(db, 'blockchainEvents'), orderBy('createdAt', 'desc'), limit(100)))).docs.map((d) => d.data() as BlockchainDepositEvent),
+        [],
+      ),
+      safeFetch(
+        canCustody,
+        async () => (await getDocs(query(collection(db, 'custodyWallets'), limit(40)))).docs.map((d) => d.data() as CustodyWalletVault),
+        [],
+      ),
+      safeFetch(
+        canCustody,
+        async () => (await getDocs(query(collection(db, 'custodyTransfers'), orderBy('createdAt', 'desc'), limit(80)))).docs.map((d) => d.data() as CustodyTransferRequest),
+        [],
+      ),
+      safeFetch(
+        canLedger,
+        async () => (await getDocs(query(collection(db, 'ledgerEntries'), orderBy('createdAt', 'desc'), limit(120)))).docs.map((d) => d.data() as LedgerEntry),
+        [],
+      ),
+      safeFetch(
+        true,
+        async () => (await getDocs(query(collection(db, 'blockedAddresses'), limit(100)))).docs.map((d) => d.data() as BlockedAddressRecord),
+        [],
+      ),
+    ]);
+
+    setAllTransactions(txList);
+    setAllRefunds(refList);
+    setAllTickets(tktList);
+    setAllUsers(usrList);
+    setRateHistory(rateList);
+    setTreasuryWithdrawals(twList);
+    setAuditLogs(audList);
+    setStaffList(staffDocs);
+    if (netDocs.length > 0) {
+      setNetworks(DEFAULT_NETWORKS.map((def) => ({ ...def, ...(netDocs.find((r) => r.id === def.id) || {}) })));
+    }
+    if (bankData) {
+      setBankDetails({ ...DEFAULT_BANK_DETAILS, ...bankData });
+    }
+    if (intDocs.length > 0) {
+      setIntegrations(DEFAULT_INTEGRATIONS.map((def) => ({ ...def, ...(intDocs.find((r) => r.id === def.id) || {}) })));
+    }
+    setIntegrationLogs(intLogDocs);
+    if (bwDocs.length > 0) {
+      const mergedMap = new Map<string, BlockchainWalletRecord>();
+      DEFAULT_BLOCKCHAIN_WALLETS.forEach((w) => mergedMap.set(w.id, w));
+      bwDocs.forEach((w) => mergedMap.set(w.id, w));
+      setBlockchainWallets(Array.from(mergedMap.values()));
+    }
+    setBlockchainEvents(bwEvtDocs);
+    if (cvDocs.length > 0) {
+      const cvMap = new Map<string, CustodyWalletVault>();
+      DEFAULT_CUSTODY_VAULTS.forEach((v) => cvMap.set(v.id, v));
+      cvDocs.forEach((v) => cvMap.set(v.id, v));
+      setCustodyWallets(Array.from(cvMap.values()));
+    }
+    setCustodyTransfers(ctDocs);
+    setLedgerEntries(ldgDocs);
+    setBlockedAddresses(blkDocs);
+  }, [isActiveStaff, isSuperAdmin, hasPermission, user]);
+
+  useEffect(() => {
+    if (isActiveStaff && user) {
+      void seedInitialConfigIfMissing().then(() => refreshAdminData());
+    }
+  }, [isActiveStaff, user, seedInitialConfigIfMissing, refreshAdminData]);
+
+  // --- Auth Methods ---
+  const signInWithGoogle = useCallback(async () => {
+    await signInWithPopup(auth, googleProvider);
+    pushToast({ type: 'success', title: 'Sessão iniciada', description: 'Bem-vindo à MONEY PAY.' });
+  }, [pushToast]);
+
+  const signInWithEmail = useCallback(
+    async (email: string, password: string) => {
+      await signInWithEmailAndPassword(auth, email.trim(), password);
+      pushToast({ type: 'success', title: 'Sessão iniciada' });
+    },
+    [pushToast],
+  );
+
+  const registerWithEmail = useCallback(
+    async (fullName: string, phone: string, email: string, password: string) => {
+      const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+      await updateProfile(cred.user, { displayName: fullName.trim() });
+      await sendEmailVerification(cred.user);
+      if (phone.trim()) {
+        try {
+          window.sessionStorage.setItem('mp_pending_phone', phone.trim());
+        } catch {
+          // ignore
+        }
+      }
+      pushToast({
+        type: 'info',
+        title: 'Conta criada',
+        description: 'Confirma a ligação enviada para o teu email para ativar todas as carteiras.',
+      });
+    },
+    [pushToast],
+  );
+
+  const resetPassword = useCallback(
+    async (email: string) => {
+      await sendPasswordResetEmail(auth, email.trim());
+      pushToast({ type: 'success', title: 'Email de recuperação enviado.' });
+    },
+    [pushToast],
+  );
+
+  const logout = useCallback(async () => {
+    await firebaseSignOut(auth);
+    pushToast({ type: 'info', title: 'Sessão terminada.' });
+  }, [pushToast]);
+
+  // --- Deposit / Unified Purchase (Fixed 3% purchase fee + EUR/USD/AOA limits; NEVER auto-credits) ---
+  const createDeposit = useCallback(
+    async ({
+      method,
+      bankSubMethod,
+      currency,
+      amount,
+      cardBrandLabel,
+      cardLast4,
+      proofNote,
+    }: {
+      method: PaymentMethod;
+      bankSubMethod?: BankSubMethod;
+      currency: string;
+      amount: number;
+      cardBrandLabel?: string;
+      cardLast4?: string;
+      proofNote?: string;
+    }): Promise<TransactionRecord | null> => {
+      if (!user || !profile) return null;
+      if (method === 'apple_pay') {
+        pushToast({
+          type: 'warning',
+          title: 'Apple Pay pendente de integração',
+          description: 'Disponibilizado apenas após certificação e suporte real pelo prestador.',
+        });
+        return null;
+      }
+      const targetWallet = currency.toUpperCase();
+      const limits = getPurchaseLimits(targetWallet, exchangeConfig);
+      if (amount < limits.min || amount > limits.max) {
+        pushToast({
+          type: 'error',
+          title: `Limites para ${targetWallet}`,
+          description: `Permitido entre ${limits.label} por operação.`,
+        });
+        return null;
+      }
+
+      const purchaseFeePct = exchangeConfig.feePurchasePct ?? 3;
+      const breakdown = calculatePurchaseBreakdown(amount, purchaseFeePct, walletDecimals(targetWallet));
+      const isBankOrSepa = method === 'bank_transfer' || method === 'sepa';
+
+      const prefix = isBankOrSepa
+        ? bankSubMethod === 'sepa' || method === 'sepa'
+          ? 'SEPA'
+          : 'TRF'
+        : method === 'visa'
+        ? 'VISA'
+        : 'MC';
+
+      const txId = makeSafeId('dep');
+      const reference = makePaymentReference(prefix);
+      const rateToAoa =
+        targetWallet === 'AOA' ? 1 : findCurrency('AOA').refPerUsd / (findCurrency(targetWallet).refPerUsd || 1);
+
+      const record: TransactionRecord = {
+        id: txId,
+        ownerId: user.uid,
+        ownerName: profile.fullName,
+        ownerEmail: profile.email,
+        environment,
+        type: 'deposit',
+        method: bankSubMethod === 'sepa' ? 'sepa' : method,
+        reference,
+        fromCurrency: targetWallet,
+        toCurrency: targetWallet,
+        amountFrom: breakdown.purchaseAmount,
+        amountTo: breakdown.finalCredited,
+        amountAoa: Number((breakdown.purchaseAmount * rateToAoa).toFixed(2)),
+        amountUsdt: targetWallet === 'USDT' ? breakdown.finalCredited : 0,
+        grossUsdt: targetWallet === 'USDT' ? breakdown.finalCredited : 0,
+        rateApplied: Number(rateToAoa.toFixed(4)),
+        feePctApplied: breakdown.feePct,
+        feeAoa: Number((breakdown.feeAmount * rateToAoa).toFixed(2)),
+        feeUsdt: targetWallet === 'USDT' ? breakdown.feeAmount : 0,
+        totalCharged: breakdown.totalToPay,
+        netAmount: breakdown.finalCredited,
+        proofNote: (
+          proofNote ||
+          (cardLast4 ? `${cardBrandLabel || method.toUpperCase()} •••• ${cardLast4} (validado no navegador; sem armazenamento)` : '')
+        ).slice(0, 300),
+        status: 'pending',
+        idempotencyKey: makeSafeId('idem'),
+        notes: isBankOrSepa
+          ? 'Aguarda confirmação bancária/SEPA real ou validação pela equipa financeira.'
+          : 'Pedido registado como pendente. Aguarda confirmação real do gateway de pagamento com 3D Secure.',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+
+      try {
+        await runTransaction(db, async (trx) => {
+          const userRef = doc(db, 'users', user.uid);
+          const snap = await trx.get(userRef);
+          if (!snap.exists()) throw new Error('Perfil não encontrado.');
+          const cur = snap.data() as UserProfile;
+          const walletPatch = buildWalletUpdate(cur, targetWallet, 0, breakdown.finalCredited);
+
+          trx.set(doc(db, 'transactions', txId), record);
+          trx.update(userRef, {
+            ...walletPatch,
+            updatedAt: serverTimestamp(),
+          });
+        });
+
+        await createNotification(
+          user.uid,
+          'Pedido de fundos registado',
+          `${reference} — ${breakdown.finalCredited} ${targetWallet} (taxa ${breakdown.feePct}%: ${breakdown.feeAmount} ${targetWallet}).`,
+          'deposit',
+        );
+        await writeAuditLog(
+          'CREATE_DEPOSIT',
+          `transactions/${txId}`,
+          `${method} ${breakdown.purchaseAmount} ${targetWallet} (total ${breakdown.totalToPay}, fee ${breakdown.feePct}%)`,
+        );
+        pushToast({
+          type: 'info',
+          title: 'Pedido pendente de confirmação',
+          description: `Total: ${breakdown.totalToPay} ${targetWallet} (inclui taxa de serviço ${breakdown.feePct}%).`,
+        });
+        return record;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, `transactions/${txId}`);
+      }
+    },
+    [user, profile, environment, exchangeConfig, createNotification, writeAuditLog, pushToast],
+  );
+
+  // --- Register Crypto On-Chain Deposit Intent (resolves from blockchainWallets with fallback to networks) ---
+  const registerCryptoDepositIntent = useCallback(
+    async ({
+      asset,
+      networkCode,
+      expectedAmount,
+      proofNote,
+    }: {
+      asset: CryptoCode;
+      networkCode: string;
+      expectedAmount: number;
+      proofNote?: string;
+    }): Promise<TransactionRecord | null> => {
+      if (!user || !profile) return null;
+      const bw = blockchainWallets.find((w) => w.asset === asset && w.networkCode === networkCode && w.enabled && w.depositAddress);
+      const net = networks.find((n) => n.code === networkCode && n.enabled);
+      const resolvedAddress = bw?.depositAddress || net?.depositAddress || '';
+      if (!bw && !net) {
+        pushToast({ type: 'error', title: 'Rede não disponível.' });
+        return null;
+      }
+      if (!expectedAmount || expectedAmount <= 0) {
+        pushToast({ type: 'error', title: 'Introduz um montante válido.' });
+        return null;
+      }
+      const cleanProof = (proofNote || '').trim();
+      if (cleanProof.length >= 16) {
+        const dupLocal = transactions.some(
+          (t) =>
+            t.method.startsWith('crypto_') &&
+            (t.txid === cleanProof || (t.proofNote && t.proofNote.includes(cleanProof))),
+        );
+        if (dupLocal) {
+          pushToast({
+            type: 'warning',
+            title: 'TXID já submetido',
+            description: 'Este hash de transação já existe no teu histórico e foi bloqueado contra duplicação.',
+          });
+          return null;
+        }
+      }
+      const txId = makeSafeId('cdep');
+      const reference = makePaymentReference(`DEP-${asset}`);
+      const digits = walletDecimals(asset);
+      const safeAmt = Number(expectedAmount.toFixed(digits));
+
+      const record: TransactionRecord = {
+        id: txId,
+        ownerId: user.uid,
+        ownerName: profile.fullName,
+        ownerEmail: profile.email,
+        environment,
+        type: 'deposit',
+        method: `crypto_${networkCode.toLowerCase()}`,
+        reference,
+        fromCurrency: asset,
+        toCurrency: asset,
+        amountFrom: safeAmt,
+        amountTo: safeAmt,
+        amountAoa: 0,
+        amountUsdt: asset === 'USDT' ? safeAmt : 0,
+        grossUsdt: asset === 'USDT' ? safeAmt : 0,
+        rateApplied: getCryptoPriceInFiat(asset, 'USD', exchangeConfig, 'buy'),
+        feePctApplied: 0,
+        feeAoa: 0,
+        feeUsdt: 0,
+        totalCharged: safeAmt,
+        netAmount: safeAmt,
+        networkCode,
+        destinationAddress: resolvedAddress,
+        txid: cleanProof.length >= 24 ? cleanProof.slice(0, 128) : '',
+        proofNote: (cleanProof || 'Aguarda confirmação na rede blockchain.').slice(0, 300),
+        status: 'pending',
+        idempotencyKey: makeSafeId('idem'),
+        notes: resolvedAddress
+          ? `Depósito ${asset} via ${networkCode}. Saldo creditado apenas após confirmações on-chain.`
+          : `Endereço de depósito ${asset} (${networkCode}) — Não configurado no Painel Master.`,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+
+      try {
+        await runTransaction(db, async (trx) => {
+          const userRef = doc(db, 'users', user.uid);
+          const snap = await trx.get(userRef);
+          if (!snap.exists()) throw new Error('Perfil não encontrado.');
+          const cur = snap.data() as UserProfile;
+          const walletPatch = buildWalletUpdate(cur, asset, 0, safeAmt);
+          trx.set(doc(db, 'transactions', txId), record);
+          trx.update(userRef, {
+            ...walletPatch,
+            updatedAt: serverTimestamp(),
+          });
+        });
+
+        await createNotification(
+          user.uid,
+          `Depósito ${asset} (${networkCode}) registado`,
+          `${reference} — ${safeAmt} ${asset} em aguardo de confirmação on-chain.`,
+          'deposit',
+        );
+        pushToast({
+          type: 'info',
+          title: 'Depósito cripto registado',
+          description: `Ref. ${reference} — pendente de confirmação blockchain.`,
+        });
+        return record;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, `transactions/${txId}`);
+      }
+    },
+    [user, profile, blockchainWallets, networks, transactions, environment, exchangeConfig, createNotification, pushToast],
+  );
+
+  // --- Buy Crypto (Fixed 3% purchase fee, NO double charging, mandatory limits, ALWAYS pending until real confirmation) ---
+  const buyCryptoOrder = useCallback(
+    async ({
+      fiatCode,
+      fiatAmount,
+      cryptoCode,
+      method,
+      bankSubMethod,
+      lockedUnitPrice,
+      cardLast4,
+      cardBrandLabel,
+      proofNote,
+    }: {
+      fiatCode: string;
+      fiatAmount: number;
+      cryptoCode: CryptoCode;
+      method: PaymentMethod;
+      bankSubMethod?: BankSubMethod;
+      lockedUnitPrice: number;
+      cardLast4?: string;
+      cardBrandLabel?: string;
+      proofNote?: string;
+    }): Promise<TransactionRecord | null> => {
+      if (!user || !profile) return null;
+      if (!exchangeConfig.isActive) {
+        pushToast({ type: 'warning', title: 'Operações temporariamente pausadas.' });
+        return null;
+      }
+      if (method === 'apple_pay') {
+        pushToast({ type: 'warning', title: 'Apple Pay pendente de integração com prestador real.' });
+        return null;
+      }
+      const fiat = findCurrency(fiatCode);
+      const limits = getPurchaseLimits(fiat.code, exchangeConfig);
+      if (fiatAmount < limits.min || fiatAmount > limits.max) {
+        pushToast({
+          type: 'error',
+          title: `Limites para ${fiat.code}`,
+          description: `Permitido entre ${limits.label} por operação.`,
+        });
+        return null;
+      }
+      if (lockedUnitPrice <= 0) {
+        pushToast({ type: 'error', title: 'Cotação inválida.' });
+        return null;
+      }
+
+      // Single uniform 3% purchase fee (never double charged!)
+      const feePct = exchangeConfig.feePurchasePct ?? 3;
+      const breakdown = calculatePurchaseBreakdown(fiatAmount, feePct, 2);
+      const cryptoDigits = walletDecimals(cryptoCode);
+      const cryptoToReceive = Number((breakdown.purchaseAmount / lockedUnitPrice).toFixed(cryptoDigits));
+      const aoaPerFiat = fiat.code === 'AOA' ? 1 : findCurrency('AOA').refPerUsd / (fiat.refPerUsd || 1);
+
+      const txId = makeSafeId('buy');
+      const reference = makePaymentReference('BUY');
+
+      const record: TransactionRecord = {
+        id: txId,
+        ownerId: user.uid,
+        ownerName: profile.fullName,
+        ownerEmail: profile.email,
+        environment,
+        type: 'buy_crypto',
+        method: bankSubMethod === 'sepa' ? 'sepa' : method,
+        reference,
+        fromCurrency: fiat.code,
+        toCurrency: cryptoCode,
+        amountFrom: breakdown.purchaseAmount,
+        amountTo: cryptoToReceive,
+        amountAoa: Number((breakdown.purchaseAmount * aoaPerFiat).toFixed(2)),
+        amountUsdt: cryptoCode === 'USDT' ? cryptoToReceive : Number((breakdown.purchaseAmount / (fiat.refPerUsd || 1)).toFixed(2)),
+        grossUsdt: cryptoToReceive,
+        rateApplied: lockedUnitPrice,
+        feePctApplied: breakdown.feePct,
+        feeAoa: Number((breakdown.feeAmount * aoaPerFiat).toFixed(2)),
+        feeUsdt: Number(((breakdown.feeAmount / lockedUnitPrice)).toFixed(cryptoDigits)),
+        totalCharged: breakdown.totalToPay,
+        netAmount: cryptoToReceive,
+        proofNote: (
+          proofNote ||
+          (cardLast4 ? `${cardBrandLabel || method.toUpperCase()} •••• ${cardLast4} (sem armazenamento de dados)` : '')
+        ).slice(0, 300),
+        status: 'pending',
+        idempotencyKey: makeSafeId('idem'),
+        notes: `Ordem de compra pendente (${breakdown.purchaseAmount} ${fiat.code} + taxa ${breakdown.feePct}% = ${breakdown.totalToPay} ${fiat.code} → ${cryptoToReceive} ${cryptoCode}).`,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+
+      try {
+        await runTransaction(db, async (trx) => {
+          const userRef = doc(db, 'users', user.uid);
+          const snap = await trx.get(userRef);
+          if (!snap.exists()) throw new Error('Perfil não encontrado.');
+          const cur = snap.data() as UserProfile;
+          const walletPatch = buildWalletUpdate(cur, cryptoCode, 0, cryptoToReceive);
+
+          trx.set(doc(db, 'transactions', txId), record);
+          trx.update(userRef, {
+            ...walletPatch,
+            updatedAt: serverTimestamp(),
+          });
+        });
+
+        await createNotification(
+          user.uid,
+          `Ordem de compra ${cryptoCode} pendente`,
+          `${reference} — Total ${breakdown.totalToPay} ${fiat.code} → ${cryptoToReceive} ${cryptoCode}.`,
+          'conversion',
+        );
+        await writeAuditLog(
+          'BUY_CRYPTO',
+          `transactions/${txId}`,
+          `${breakdown.purchaseAmount} ${fiat.code} (fee ${breakdown.feePct}%) -> ${cryptoToReceive} ${cryptoCode}`,
+        );
+        pushToast({
+          type: 'info',
+          title: 'Ordem registada para confirmação',
+          description: `Ref. ${reference} — Total a pagar: ${breakdown.totalToPay} ${fiat.code}.`,
+        });
+        return record;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, `transactions/${txId}`);
+      }
+    },
+    [user, profile, exchangeConfig, environment, createNotification, writeAuditLog, pushToast],
+  );
+
+  // --- Sell Crypto -> Fiat Wallet (3% purchase fee NOT applied to sell!) ---
+  const sellCryptoOrder = useCallback(
+    async ({
+      cryptoCode,
+      cryptoAmount,
+      fiatCode,
+      lockedUnitPrice,
+    }: {
+      cryptoCode: CryptoCode;
+      cryptoAmount: number;
+      fiatCode: WalletCurrency;
+      lockedUnitPrice: number;
+    }): Promise<TransactionRecord | null> => {
+      if (!user || !profile) return null;
+      if (environment === 'production') {
+        pushToast({
+          type: 'warning',
+          title: 'Modo Produção em preparação',
+          description: 'Vendas reais exigem liquidação cripto e liquidez fiduciária contratada.',
+        });
+        return null;
+      }
+      const upperFiat = fiatCode.toUpperCase();
+      // Sell uses only conversionFeePct (NOT the 3% purchase fee!)
+      const feePct = exchangeConfig.conversionFeePct;
+      const grossFiat = cryptoAmount * lockedUnitPrice;
+      const netFiat = Number((grossFiat * (1 - feePct / 100)).toFixed(2));
+      const txId = makeSafeId('sell');
+      const reference = makePaymentReference('SELL');
+      const aoaPerFiat = upperFiat === 'AOA' ? 1 : findCurrency('AOA').refPerUsd / (findCurrency(upperFiat).refPerUsd || 1);
+
+      const record: TransactionRecord = {
+        id: txId,
+        ownerId: user.uid,
+        ownerName: profile.fullName,
+        ownerEmail: profile.email,
+        environment: 'demo',
+        type: 'sell_crypto',
+        method: `wallet_${cryptoCode.toLowerCase()}`,
+        reference,
+        fromCurrency: cryptoCode,
+        toCurrency: upperFiat,
+        amountFrom: cryptoAmount,
+        amountTo: netFiat,
+        amountAoa: Number((netFiat * aoaPerFiat).toFixed(2)),
+        amountUsdt: cryptoCode === 'USDT' ? cryptoAmount : 0,
+        grossUsdt: cryptoAmount,
+        rateApplied: lockedUnitPrice,
+        feePctApplied: feePct,
+        feeAoa: Number(((grossFiat - netFiat) * aoaPerFiat).toFixed(2)),
+        feeUsdt: Number(((cryptoAmount * feePct) / 100).toFixed(cryptoCode === 'ETH' ? 6 : 2)),
+        netAmount: netFiat,
+        status: 'completed',
+        idempotencyKey: makeSafeId('idem'),
+        notes: `Venda ${cryptoCode} → ${netFiat} ${upperFiat} (taxa de compra 3% não aplicada).`,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+
+      try {
+        await runTransaction(db, async (trx) => {
+          const userRef = doc(db, 'users', user.uid);
+          const snap = await trx.get(userRef);
+          if (!snap.exists()) throw new Error('Perfil não encontrado.');
+          const cur = snap.data() as UserProfile;
+          const availSrc = getWalletBalance(cur, cryptoCode);
+          if (availSrc < cryptoAmount) {
+            throw new Error(`Saldo ${cryptoCode} insuficiente.`);
+          }
+          const srcPatch = buildWalletUpdate(cur, cryptoCode, -cryptoAmount, 0);
+          const mergedAfterSrc = { ...cur, ...srcPatch } as UserProfile;
+          const dstPatch = buildWalletUpdate(mergedAfterSrc, upperFiat, netFiat, 0);
+
+          trx.update(userRef, {
+            ...srcPatch,
+            ...dstPatch,
+            updatedAt: serverTimestamp(),
+          });
+          trx.set(doc(db, 'transactions', txId), record);
+        });
+
+        await createNotification(
+          user.uid,
+          'Venda concluída (Demo)',
+          `${cryptoAmount} ${cryptoCode} vendidos por ${netFiat.toFixed(2)} ${upperFiat}.`,
+          'conversion',
+        );
+        await writeAuditLog('SELL_CRYPTO', `transactions/${txId}`, `${cryptoAmount} ${cryptoCode} -> ${netFiat} ${upperFiat}`);
+        pushToast({ type: 'success', title: 'Venda concluída (Demo)', description: `+${netFiat.toFixed(2)} ${upperFiat}.` });
+        return record;
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : 'Erro na venda.';
+        if (msg.includes('insuficiente')) {
+          pushToast({ type: 'error', title: 'Saldo insuficiente', description: msg });
+          return null;
+        }
+        handleFirestoreError(error, OperationType.WRITE, `transactions/${txId}`);
+      }
+    },
+    [user, profile, environment, exchangeConfig.conversionFeePct, createNotification, writeAuditLog, pushToast],
+  );
+
+  // --- Independent Multi-Asset Converter (ALL ISO 4217 + Crypto) ---
+  const executeUniversalConvert = useCallback(
+    async ({
+      fromCurrency,
+      toCurrency,
+      amountFrom,
+      lockedRate,
+    }: {
+      fromCurrency: WalletCurrency;
+      toCurrency: WalletCurrency;
+      amountFrom: number;
+      lockedRate: number;
+    }): Promise<TransactionRecord | null> => {
+      const from = fromCurrency.toUpperCase();
+      const to = toCurrency.toUpperCase();
+      if (!user || !profile || from === to) return null;
+      if (environment === 'production') {
+        pushToast({ type: 'warning', title: 'Conversão real indisponível em Produção sem liquidez ativa.' });
+        return null;
+      }
+      const feePct = exchangeConfig.conversionFeePct;
+      const toDigits = to === 'ETH' ? 6 : 2;
+      const fromDigits = from === 'ETH' ? 6 : 2;
+      const grossTo = amountFrom * lockedRate;
+      const netTo = Number((grossTo * (1 - feePct / 100)).toFixed(toDigits));
+
+      const txId = makeSafeId('cv');
+      const reference = makePaymentReference('CNV');
+      const record: TransactionRecord = {
+        id: txId,
+        ownerId: user.uid,
+        ownerName: profile.fullName,
+        ownerEmail: profile.email,
+        environment: 'demo',
+        type: 'conversion',
+        method: `${from}_${to}`,
+        reference,
+        fromCurrency: from,
+        toCurrency: to,
+        amountFrom,
+        amountTo: netTo,
+        amountAoa: from === 'AOA' ? amountFrom : to === 'AOA' ? netTo : 0,
+        amountUsdt: to === 'USDT' ? netTo : from === 'USDT' ? amountFrom : 0,
+        grossUsdt: Number(grossTo.toFixed(toDigits)),
+        rateApplied: lockedRate,
+        feePctApplied: feePct,
+        feeAoa: 0,
+        feeUsdt: Number(((amountFrom * feePct) / 100).toFixed(fromDigits)),
+        netAmount: netTo,
+        status: 'completed',
+        idempotencyKey: makeSafeId('idem'),
+        notes: `Conversão ${from} → ${to} (Demo).`,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+
+      try {
+        await runTransaction(db, async (trx) => {
+          const userRef = doc(db, 'users', user.uid);
+          const snap = await trx.get(userRef);
+          if (!snap.exists()) throw new Error('Perfil não encontrado.');
+          const cur = snap.data() as UserProfile;
+          const availSrc = getWalletBalance(cur, from);
+          if (availSrc < amountFrom) throw new Error(`Saldo ${from} insuficiente.`);
+
+          const srcPatch = buildWalletUpdate(cur, from, -amountFrom, 0);
+          const mergedAfterSrc = { ...cur, ...srcPatch } as UserProfile;
+          const dstPatch = buildWalletUpdate(mergedAfterSrc, to, netTo, 0);
+
+          trx.update(userRef, {
+            ...srcPatch,
+            ...dstPatch,
+            updatedAt: serverTimestamp(),
+          });
+          trx.set(doc(db, 'transactions', txId), record);
+        });
+
+        await createNotification(
+          user.uid,
+          'Conversão concluída (Demo)',
+          `${amountFrom} ${from} → ${netTo} ${to}.`,
+          'conversion',
+        );
+        pushToast({ type: 'success', title: 'Conversão efetuada (Demo)', description: `+${netTo} ${to}.` });
+        return record;
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : 'Erro ao converter.';
+        if (msg.includes('insuficiente')) {
+          pushToast({ type: 'error', title: 'Saldo insuficiente', description: msg });
+          return null;
+        }
+        handleFirestoreError(error, OperationType.WRITE, `transactions/${txId}`);
+      }
+    },
+    [user, profile, environment, exchangeConfig.conversionFeePct, createNotification, pushToast],
+  );
+
+  // --- Crypto Withdrawals (USDT / USDC / ETH independently) ---
+  const sendCryptoWithdrawal = useCallback(
+    async ({
+      asset,
+      provider,
+      networkCode,
+      address,
+      amount,
+    }: {
+      asset: CryptoCode;
+      provider: WalletProvider;
+      networkCode: string;
+      address: string;
+      amount: number;
+    }): Promise<TransactionRecord | null> => {
+      if (!user || !profile) return null;
+
+      if (asset === 'USDT') {
+        const min = exchangeConfig.minWithdrawUsdt ?? 8;
+        const max = exchangeConfig.maxWithdrawUsdt ?? 15000;
+        if (amount < min || amount > max) {
+          pushToast({ type: 'error', title: 'Limites USDT', description: `Permitido entre ${min} e ${max.toLocaleString('pt-PT')} USDT por operação.` });
+          return null;
+        }
+      } else if (asset === 'USDC') {
+        const min = exchangeConfig.minWithdrawUsdc ?? 8;
+        const max = exchangeConfig.maxWithdrawUsdc ?? 15000;
+        if (amount < min || amount > max) {
+          pushToast({ type: 'error', title: 'Limites USDC', description: `Permitido entre ${min} e ${max.toLocaleString('pt-PT')} USDC por operação.` });
+          return null;
+        }
+      } else if (amount <= 0) {
+        pushToast({ type: 'error', title: 'Montante ETH inválido.' });
+        return null;
+      }
+
+      const providerDef = WALLET_PROVIDERS.find((p) => p.id === provider);
+      if (!providerDef || !providerDef.networks.includes(networkCode)) {
+        pushToast({ type: 'error', title: `Rede ${networkCode} incompatível com ${provider}.` });
+        return null;
+      }
+
+      const net = networks.find((n) => n.code === networkCode && n.enabled);
+      if (!net) {
+        pushToast({ type: 'error', title: 'Rede temporariamente desativada.' });
+        return null;
+      }
+      if (net.supportedAssets && !net.supportedAssets.includes(asset)) {
+        pushToast({ type: 'error', title: `${asset} não suportado na rede ${networkCode}.` });
+        return null;
+      }
+
+      const check = validateCryptoAddress(address, networkCode);
+      if (!check.valid) {
+        pushToast({ type: 'error', title: 'Endereço inválido', description: check.message });
+        return null;
+      }
+
+      // Antifraud & sanctions blocklist check
+      const isBlockedAddr = blockedAddresses.some(
+        (b) => b.address.trim().toLowerCase() === address.trim().toLowerCase(),
+      );
+      if (isBlockedAddr) {
+        pushToast({
+          type: 'error',
+          title: 'Endereço bloqueado',
+          description: 'Este endereço de destino consta na lista antifraude / bloqueada pela equipa de segurança.',
+        });
+        return null;
+      }
+
+      const bwMatch = blockchainWallets.find((w) => w.asset === asset && w.networkCode === networkCode);
+      const fee =
+        bwMatch?.networkFee !== undefined
+          ? bwMatch.networkFee
+          : asset === 'USDT'
+          ? net.feeUsdt
+          : asset === 'USDC'
+          ? (net.feeUsdc ?? net.feeUsdt)
+          : asset === 'ETH'
+          ? (net.feeEth ?? 0.0005)
+          : asset === 'BTC'
+          ? 0.00015
+          : asset === 'SOL'
+          ? 0.01
+          : asset === 'BNB'
+          ? 0.0008
+          : asset === 'TRX'
+          ? 1.0
+          : 0.25;
+      if (amount <= fee) {
+        pushToast({ type: 'error', title: `Montante deve superar a taxa de rede (${fee} ${asset}).` });
+        return null;
+      }
+
+      const approxUsd = amount * getCryptoUsdPrice(asset, exchangeConfig);
+      const highRisk = approxUsd >= 5000;
+
+      const digits = walletDecimals(asset);
+      const netOut = Number((amount - fee).toFixed(digits));
+      const txId = makeSafeId('wd');
+      const reference = makePaymentReference(asset);
+      const txType = `withdrawal_${asset.toLowerCase()}` as TransactionType;
+
+      const record: TransactionRecord = {
+        id: txId,
+        ownerId: user.uid,
+        ownerName: profile.fullName,
+        ownerEmail: profile.email,
+        environment,
+        type: txType,
+        method: networkCode,
+        reference,
+        fromCurrency: asset,
+        toCurrency: asset,
+        amountFrom: amount,
+        amountTo: netOut,
+        amountAoa: 0,
+        amountUsdt: asset === 'USDT' ? amount : 0,
+        grossUsdt: amount,
+        rateApplied: getCryptoPriceInFiat(asset, 'USD', exchangeConfig, 'sell'),
+        feeAoa: 0,
+        feeUsdt: fee,
+        netAmount: netOut,
+        networkCode,
+        walletProvider: provider,
+        destinationAddress: address.trim(),
+        txid: '',
+        status: highRisk ? 'under_review' : 'pending',
+        idempotencyKey: makeSafeId('idem'),
+        notes: highRisk
+          ? 'Risco elevado (≥ 5.000 USD eq.): exige aprovação adicional antes de transmissão.'
+          : 'Aguarda autorização e envio real via fornecedor de custódia.',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+
+      try {
+        await runTransaction(db, async (trx) => {
+          const userRef = doc(db, 'users', user.uid);
+          const snap = await trx.get(userRef);
+          if (!snap.exists()) throw new Error('Perfil não encontrado.');
+          const cur = snap.data() as UserProfile;
+          const curAvail = getWalletBalance(cur, asset);
+          if (curAvail < amount) throw new Error(`Saldo ${asset} insuficiente.`);
+
+          const patch = buildWalletUpdate(cur, asset, -amount, amount);
+          trx.update(userRef, {
+            ...patch,
+            updatedAt: serverTimestamp(),
+          });
+          trx.set(doc(db, 'transactions', txId), record);
+
+          // Immutable double-entry ledger reservation lines
+          const ldgMainId = makeSafeId('ldg');
+          trx.set(doc(db, 'ledgerEntries', ldgMainId), {
+            id: ldgMainId,
+            operationId: txId,
+            entryType: 'withdrawal',
+            debitAccount: `customer:${user.uid}:available:${asset}`,
+            creditAccount: `customer:${user.uid}:reserved:${asset}`,
+            asset,
+            amount: netOut,
+            environment,
+            reference,
+            ownerId: user.uid,
+            description: `Reserva de levantamento ${netOut} ${asset} (${networkCode})`,
+            actorUid: user.uid,
+            actorEmail: (user.email || profile.email).slice(0, 160),
+            createdAt: serverTimestamp(),
+          });
+          if (fee > 0) {
+            const ldgFeeId = makeSafeId('ldgf');
+            trx.set(doc(db, 'ledgerEntries', ldgFeeId), {
+              id: ldgFeeId,
+              operationId: txId,
+              entryType: 'network_fee',
+              debitAccount: `customer:${user.uid}:available:${asset}`,
+              creditAccount: `platform:network_fee_reserve:${asset}`,
+              asset,
+              amount: fee,
+              environment,
+              reference,
+              ownerId: user.uid,
+              description: `Reserva taxa de rede ${fee} ${asset} (${networkCode})`,
+              actorUid: user.uid,
+              actorEmail: (user.email || profile.email).slice(0, 160),
+              createdAt: serverTimestamp(),
+            });
+          }
+        });
+
+        await createNotification(
+          user.uid,
+          highRisk ? `Levantamento ${asset} em análise` : `Levantamento ${asset} solicitado`,
+          `${netOut} ${asset} via ${networkCode} (${provider}) — ${highRisk ? 'requer aprovação adicional.' : 'pendente de processamento.'}`,
+          'withdrawal',
+        );
+        await writeAuditLog('WITHDRAW_CRYPTO', `transactions/${txId}`, `${amount} ${asset} via ${networkCode} risk=${highRisk ? 'high' : 'normal'}`);
+        pushToast({
+          type: highRisk ? 'warning' : 'info',
+          title: highRisk ? 'Pedido em análise adicional' : `Pedido ${asset} registado`,
+          description: `Ref. ${reference} — registado no Ledger e pendente de custódia.`,
+        });
+        return record;
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : 'Erro no levantamento.';
+        if (msg.includes('insuficiente')) {
+          pushToast({ type: 'error', title: 'Saldo insuficiente', description: msg });
+          return null;
+        }
+        handleFirestoreError(error, OperationType.WRITE, `transactions/${txId}`);
+      }
+    },
+    [user, profile, networks, blockchainWallets, blockedAddresses, environment, exchangeConfig, createNotification, writeAuditLog, pushToast],
+  );
+
+  // --- EUR SEPA Withdrawal (8 to 15.000 EUR) ---
+  const requestEurSepaWithdrawal = useCallback(
+    async ({
+      beneficiaryName,
+      iban,
+      bankName,
+      country,
+      amountEur,
+    }: {
+      beneficiaryName: string;
+      iban: string;
+      bankName: string;
+      country: string;
+      amountEur: number;
+    }): Promise<TransactionRecord | null> => {
+      if (!user || !profile) return null;
+      const min = exchangeConfig.minWithdrawEur ?? 8;
+      const max = exchangeConfig.maxWithdrawEur ?? 15000;
+      if (amountEur < min || amountEur > max) {
+        pushToast({ type: 'error', title: 'Limites EUR (SEPA)', description: `Permitido entre ${min} EUR e ${max.toLocaleString('pt-PT')} EUR por operação.` });
+        return null;
+      }
+      if (!validateIbanFormat(iban)) {
+        pushToast({ type: 'error', title: 'IBAN inválido', description: 'Introduz um IBAN europeu/SEPA válido (ex.: PT50...).' });
+        return null;
+      }
+
+      const feePct = exchangeConfig.feeSepaPct ?? 0.5;
+      const feeEur = Number(((amountEur * feePct) / 100).toFixed(2));
+      const netEur = Number((amountEur - feeEur).toFixed(2));
+      const txId = makeSafeId('sepa');
+      const reference = makePaymentReference('SEPA');
+
+      const record: TransactionRecord = {
+        id: txId,
+        ownerId: user.uid,
+        ownerName: profile.fullName,
+        ownerEmail: profile.email,
+        environment,
+        type: 'withdrawal_eur',
+        method: 'sepa',
+        reference,
+        fromCurrency: 'EUR',
+        toCurrency: 'EUR',
+        amountFrom: amountEur,
+        amountTo: netEur,
+        amountAoa: Number((amountEur * (findCurrency('AOA').refPerUsd / findCurrency('EUR').refPerUsd)).toFixed(2)),
+        amountUsdt: 0,
+        grossUsdt: 0,
+        rateApplied: 1,
+        feeAoa: 0,
+        feeUsdt: feeEur,
+        netAmount: netEur,
+        beneficiaryName: beneficiaryName.trim().slice(0, 120),
+        iban: iban.replace(/\s+/g, '').toUpperCase().slice(0, 64),
+        bankName: bankName.trim().slice(0, 120),
+        country: country.trim().slice(0, 80),
+        status: 'pending',
+        idempotencyKey: makeSafeId('idem'),
+        notes:
+          environment === 'production'
+            ? 'Aguarda liquidação bancária SEPA real pelo prestador.'
+            : 'Levantamento SEPA em análise (Modo Demonstração — nunca concluído sem confirmação).',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+
+      try {
+        await runTransaction(db, async (trx) => {
+          const userRef = doc(db, 'users', user.uid);
+          const snap = await trx.get(userRef);
+          if (!snap.exists()) throw new Error('Perfil não encontrado.');
+          const cur = snap.data() as UserProfile;
+          const availEur = Number(cur.balanceEur ?? 0);
+          if (availEur < amountEur) throw new Error('Saldo em EUR insuficiente.');
+
+          trx.update(userRef, {
+            balanceEur: Number((availEur - amountEur).toFixed(2)),
+            reservedEur: Number((Number(cur.reservedEur ?? 0) + amountEur).toFixed(2)),
+            updatedAt: serverTimestamp(),
+          });
+          trx.set(doc(db, 'transactions', txId), record);
+        });
+
+        await createNotification(
+          user.uid,
+          'Levantamento EUR (SEPA) solicitado',
+          `${reference} — ${netEur.toFixed(2)} EUR líquidos para ${beneficiaryName}.`,
+          'withdrawal',
+        );
+        await writeAuditLog('WITHDRAW_EUR_SEPA', `transactions/${txId}`, `${amountEur} EUR`);
+        pushToast({ type: 'success', title: 'Pedido SEPA registado', description: `Referência ${reference}.` });
+        return record;
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : 'Erro SEPA.';
+        if (msg.includes('insuficiente')) {
+          pushToast({ type: 'error', title: 'Saldo EUR insuficiente', description: msg });
+          return null;
+        }
+        handleFirestoreError(error, OperationType.WRITE, `transactions/${txId}`);
+      }
+    },
+    [user, profile, environment, exchangeConfig, createNotification, writeAuditLog, pushToast],
+  );
+
+  // --- Digital Card actions (never generates fake card numbers/CVV) ---
+  const updateCardAction = useCallback(
+    async (action: 'freeze' | 'unfreeze' | 'request_issuance' | 'request_replacement') => {
+      if (!user || !profile) return;
+      if (profile.kycStatus !== 'verified') {
+        pushToast({
+          type: 'warning',
+          title: 'KYC necessário',
+          description: 'Conclui a verificação de identidade antes de gerir o cartão digital MONEY PAY.',
+        });
+        return;
+      }
+      const nextStatus: CardStatus =
+        action === 'freeze'
+          ? 'frozen'
+          : action === 'unfreeze'
+          ? 'active'
+          : action === 'request_issuance'
+          ? 'pending_issuance'
+          : 'replacement_requested';
+      try {
+        await updateDoc(doc(db, 'users', user.uid), {
+          cardStatus: nextStatus,
+          updatedAt: serverTimestamp(),
+        });
+        await createNotification(
+          user.uid,
+          action === 'freeze' ? 'Cartão bloqueado' : action === 'unfreeze' ? 'Cartão desbloqueado' : 'Pedido de cartão registado',
+          action === 'request_issuance'
+            ? 'O teu pedido de emissão real aguarda ativação junto do emissor autorizado.'
+            : action === 'request_replacement'
+            ? 'Pedido de substituição do cartão registado para revisão.'
+            : 'Estado do cartão digital atualizado.',
+          'card',
+        );
+        pushToast({ type: 'success', title: 'Estado do cartão atualizado.' });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `users/${user.uid}`);
+      }
+    },
+    [user, profile, createNotification, pushToast],
+  );
+
+  const addSavedWallet = useCallback(
+    async ({
+      label,
+      provider,
+      asset,
+      networkCode,
+      address,
+    }: {
+      label: string;
+      provider: WalletProvider;
+      asset: CryptoCode;
+      networkCode: string;
+      address: string;
+    }): Promise<boolean> => {
+      if (!user) return false;
+      const check = validateCryptoAddress(address, networkCode);
+      if (!check.valid) {
+        pushToast({ type: 'error', title: 'Endereço inválido', description: check.message });
+        return false;
+      }
+      const id = makeSafeId('wlt');
+      try {
+        await setDoc(doc(db, 'users', user.uid, 'savedWallets', id), {
+          id,
+          ownerId: user.uid,
+          label: label.trim().slice(0, 64),
+          provider,
+          asset,
+          networkCode,
+          address: address.trim().slice(0, 140),
+          createdAt: serverTimestamp(),
+        });
+        pushToast({ type: 'success', title: 'Carteira favorita guardada.' });
+        return true;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, `users/${user.uid}/savedWallets/${id}`);
+      }
+    },
+    [user, pushToast],
+  );
+
+  const removeSavedWallet = useCallback(
+    async (walletId: string) => {
+      if (!user) return;
+      try {
+        await deleteDoc(doc(db, 'users', user.uid, 'savedWallets', walletId));
+        pushToast({ type: 'info', title: 'Endereço removido.' });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, `users/${user.uid}/savedWallets/${walletId}`);
+      }
+    },
+    [user, pushToast],
+  );
+
+  const revokeSession = useCallback(
+    async (sessionId: string) => {
+      if (!user) return;
+      try {
+        await deleteDoc(doc(db, 'users', user.uid, 'sessions', sessionId));
+        pushToast({ type: 'info', title: 'Sessão encerrada.' });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, `users/${user.uid}/sessions/${sessionId}`);
+      }
+    },
+    [user, pushToast],
+  );
+
+  const updateAccountProfile = useCallback(
+    async ({
+      fullName,
+      phone,
+      dateOfBirth,
+      country,
+      twoFactorEnabled,
+      preferredLang,
+    }: {
+      fullName: string;
+      phone: string;
+      dateOfBirth?: string;
+      country?: string;
+      twoFactorEnabled: boolean;
+      preferredLang: LanguageCode;
+    }) => {
+      if (!user) return;
+      try {
+        await updateDoc(doc(db, 'users', user.uid), {
+          fullName: fullName.trim().slice(0, 120),
+          phone: phone.trim().slice(0, 32),
+          ...(dateOfBirth !== undefined ? { dateOfBirth: dateOfBirth.slice(0, 32) } : {}),
+          ...(country !== undefined ? { country: country.slice(0, 80) } : {}),
+          twoFactorEnabled,
+          preferredLang,
+          updatedAt: serverTimestamp(),
+        });
+        setLang(preferredLang);
+        pushToast({ type: 'success', title: 'Perfil atualizado.' });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `users/${user.uid}`);
+      }
+    },
+    [user, setLang, pushToast],
+  );
+
+  const submitKyc = useCallback(
+    async ({
+      fullName,
+      dateOfBirth,
+      country,
+      docType,
+      docNumber,
+      frontFile,
+      backFile,
+      selfieFile,
+      selfieConfirmed,
+    }: {
+      fullName: string;
+      dateOfBirth: string;
+      country: string;
+      docType: string;
+      docNumber: string;
+      frontFile?: File | null;
+      backFile?: File | null;
+      selfieFile?: File | null;
+      selfieConfirmed: boolean;
+    }) => {
+      if (!user) return;
+      if (!docNumber.trim() || !fullName.trim() || !country.trim()) {
+        pushToast({ type: 'error', title: 'Preenche todos os campos obrigatórios do KYC.' });
+        return;
+      }
+      try {
+        const uploadToCloudinary = async (file: File): Promise<string> => {
+          const data = new FormData();
+          data.append('file', file);
+          data.append('upload_preset', 'moneypay_kyc');
+          const res = await fetch('https://api.cloudinary.com/v1_1/vq0qmpyp/image/upload', {
+            method: 'POST',
+            body: data,
+          });
+          const json = await res.json();
+          if (!res.ok || !json.secure_url) {
+            throw new Error(json.error?.message || 'Falha no upload para o Cloudinary.');
+          }
+          return json.secure_url;
+        };
+
+        let frontUrl = '';
+        let backUrl = '';
+        let selfieUrl = '';
+
+        if (frontFile) {
+          frontUrl = await uploadToCloudinary(frontFile);
+        }
+        if (backFile) {
+          backUrl = await uploadToCloudinary(backFile);
+        }
+        if (selfieFile) {
+          selfieUrl = await uploadToCloudinary(selfieFile);
+        }
+
+        await updateDoc(doc(db, 'users', user.uid), {
+          fullName: fullName.trim().slice(0, 120),
+          dateOfBirth: dateOfBirth.slice(0, 32),
+          country: country.trim().slice(0, 80),
+          kycStatus: 'pending',
+          kycDocumentType: docType.slice(0, 60),
+          kycDocumentNumber: docNumber.trim().slice(0, 64),
+          kycDocumentFileName: (frontFile?.name || '').slice(0, 240),
+          ...(frontUrl ? { kycFrontUrl: frontUrl } : {}),
+          ...(backUrl ? { kycBackUrl: backUrl } : {}),
+          ...(selfieUrl ? { kycSelfieUrl: selfieUrl } : {}),
+          kycSelfieConfirmed: selfieConfirmed,
+          updatedAt: serverTimestamp(),
+        });
+        await createNotification(
+          user.uid,
+          'KYC submetido para análise',
+          'A equipa de conformidade irá analisar a tua identidade e fotografias.',
+          'security',
+        );
+        pushToast({ type: 'success', title: 'KYC submetido com sucesso.' });
+      } catch (error: any) {
+        const msg = error?.message || 'Erro ao processar submissão KYC.';
+        pushToast({
+          type: 'error',
+          title: 'Falha no envio KYC',
+          description: msg,
+        });
+        throw error;
+      }
+    },
+    [user, createNotification, pushToast],
+  );
+
+  const markNotificationRead = useCallback(async (notifId: string) => {
+    try {
+      await updateDoc(doc(db, 'notifications', notifId), { read: true });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `notifications/${notifId}`);
+    }
+  }, []);
+
+  const markAllNotificationsRead = useCallback(async () => {
+    const unread = notifications.filter((n) => !n.read);
+    if (unread.length === 0) return;
+    const batch = writeBatch(db);
+    unread.forEach((n) => batch.update(doc(db, 'notifications', n.id), { read: true }));
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, 'notifications');
+    }
+  }, [notifications]);
+
+  const createSupportTicket = useCallback(
+    async ({
+      subject,
+      category,
+      message,
+    }: {
+      subject: string;
+      category: TicketCategory;
+      message: string;
+    }): Promise<boolean> => {
+      if (!user || !profile) return false;
+      const id = makeSafeId('tkt');
+      try {
+        await setDoc(doc(db, 'supportTickets', id), {
+          id,
+          ownerId: user.uid,
+          ownerName: profile.fullName,
+          ownerEmail: profile.email,
+          subject: subject.trim().slice(0, 120),
+          category,
+          message: message.trim().slice(0, 1000),
+          status: 'open',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        pushToast({ type: 'success', title: 'Pedido de suporte enviado.' });
+        return true;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, `supportTickets/${id}`);
+      }
+    },
+    [user, profile, pushToast],
+  );
+
+  const requestRefundForTx = useCallback(
+    async (tx: TransactionRecord, reason: string) => {
+      if (!user || !profile) return;
+      const id = makeSafeId('rfd');
+      try {
+        await setDoc(doc(db, 'refunds', id), {
+          id,
+          transactionId: tx.id,
+          ownerId: user.uid,
+          ownerName: profile.fullName,
+          amountAoa: Math.max(1, tx.amountAoa || tx.amountFrom || tx.amountUsdt * exchangeConfig.sellRateAoa),
+          currency: tx.fromCurrency || 'AOA',
+          reason: reason.trim().slice(0, 400) || 'Pedido de reembolso submetido pelo cliente.',
+          status: 'pending',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        await createNotification(user.uid, 'Pedido de reembolso aberto', `Operação ${tx.reference} em revisão.`, 'refund');
+        pushToast({ type: 'info', title: 'Pedido de reembolso submetido.' });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, `refunds/${id}`);
+      }
+    },
+    [user, profile, exchangeConfig.sellRateAoa, createNotification, pushToast],
+  );
+
+  // --- Admin Methods ---
+  const updateExchangeConfig = useCallback(
+    async (next: Partial<ExchangeConfig>, reason: string) => {
+      if (!isAdmin || !user) return;
+      const merged: ExchangeConfig = {
+        ...exchangeConfig,
+        ...next,
+        updatedBy: user.email || user.uid,
+        lastReason: reason.trim().slice(0, 300) || 'Atualização administrativa',
+        updatedAt: serverTimestamp(),
+      };
+      try {
+        const batch = writeBatch(db);
+        batch.set(doc(db, 'config', 'exchange'), merged);
+        const tracked: (keyof ExchangeConfig)[] = [
+          'buyRateAoa',
+          'sellRateAoa',
+          'conversionFeePct',
+          'feePurchasePct',
+          'feeVisaPct',
+          'feeMastercardPct',
+          'feeBankTransferPct',
+          'feeSepaPct',
+          'btcPriceUsd',
+          'ethPriceUsd',
+          'solPriceUsd',
+          'bnbPriceUsd',
+          'trxPriceUsd',
+          'xrpPriceUsd',
+          'isActive',
+        ];
+        tracked.forEach((key) => {
+          if (next[key] !== undefined && String(next[key]) !== String(exchangeConfig[key])) {
+            const logId = makeSafeId('rh');
+            batch.set(doc(db, 'rateHistory', logId), {
+              id: logId,
+              field: String(key),
+              previousValue: String(exchangeConfig[key]),
+              newValue: String(next[key]),
+              reason: merged.lastReason,
+              changedBy: user.uid,
+              changedByEmail: (user.email || 'admin@moneypay').slice(0, 160),
+              createdAt: serverTimestamp(),
+            });
+          }
+        });
+        await batch.commit();
+        setExchangeConfig(merged);
+        await writeAuditLog('UPDATE_EXCHANGE', 'config/exchange', merged.lastReason);
+        await refreshAdminData();
+        pushToast({ type: 'success', title: 'Câmbios, taxas e limites atualizados.' });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, 'config/exchange');
+      }
+    },
+    [isAdmin, user, exchangeConfig, writeAuditLog, refreshAdminData, pushToast],
+  );
+
+  const updateNetworkConfig = useCallback(
+    async (network: NetworkConfig) => {
+      if (!hasPermission('manage_rates')) return;
+      try {
+        await setDoc(doc(db, 'networks', network.id), { ...network, updatedAt: serverTimestamp() });
+        setNetworks((prev) => prev.map((n) => (n.id === network.id ? network : n)));
+        await writeAuditLog('UPDATE_NETWORK', `networks/${network.id}`, `enabled=${network.enabled}`);
+        pushToast({ type: 'success', title: `Rede ${network.code} atualizada.` });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, `networks/${network.id}`);
+      }
+    },
+    [hasPermission, writeAuditLog, pushToast],
+  );
+
+  const updateBankDetails = useCallback(
+    async (details: BankDetailsConfig) => {
+      if (!hasPermission('manage_banks')) return;
+      try {
+        await setDoc(doc(db, 'config', 'bankDetails'), { ...details, updatedAt: serverTimestamp() });
+        setBankDetails(details);
+        await writeAuditLog('UPDATE_BANK_DETAILS', 'config/bankDetails', details.bankName);
+        pushToast({ type: 'success', title: 'Dados bancários e SEPA atualizados.' });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, 'config/bankDetails');
+      }
+    },
+    [hasPermission, writeAuditLog, pushToast],
+  );
+
+  const adminUpdateTransactionStatus = useCallback(
+    async (
+      tx: TransactionRecord,
+      nextStatus: TransactionStatus,
+      options?: { txid?: string; notes?: string },
+    ) => {
+      if (!hasPermission('manage_deposits') && !hasPermission('manage_withdrawals')) return;
+      try {
+        await runTransaction(db, async (trx) => {
+          const txRef = doc(db, 'transactions', tx.id);
+          const userRef = doc(db, 'users', tx.ownerId);
+          const userSnap = await trx.get(userRef);
+          if (!userSnap.exists()) throw new Error('Cliente não encontrado.');
+          const cur = userSnap.data() as UserProfile;
+
+          trx.update(txRef, {
+            status: nextStatus,
+            reviewedBy: (user?.email || user?.uid || 'admin').slice(0, 160),
+            ...(options?.txid !== undefined ? { txid: options.txid.slice(0, 128) } : {}),
+            ...(options?.notes !== undefined ? { notes: options.notes.slice(0, 300) } : {}),
+            updatedAt: serverTimestamp(),
+          });
+
+          const targetCurr = (tx.toCurrency || (tx.type === 'deposit' ? 'AOA' : 'USDT')).toUpperCase();
+          if (tx.type === 'deposit' || tx.type === 'buy_crypto') {
+            if (nextStatus === 'completed' && tx.status !== 'completed') {
+              const patch = buildWalletUpdate(cur, targetCurr, tx.netAmount, -tx.netAmount);
+              trx.update(userRef, { ...patch, updatedAt: serverTimestamp() });
+            } else if (
+              (nextStatus === 'rejected' || nextStatus === 'failed' || nextStatus === 'cancelled') &&
+              tx.status !== 'completed'
+            ) {
+              const patch = buildWalletUpdate(cur, targetCurr, 0, -tx.netAmount);
+              trx.update(userRef, { ...patch, updatedAt: serverTimestamp() });
+            }
+          } else if (tx.type.startsWith('withdrawal_')) {
+            const asset: WalletCurrency = tx.type.replace('withdrawal_', '').toUpperCase();
+            const amt = tx.amountFrom || tx.amountUsdt || tx.netAmount;
+            if (nextStatus === 'completed' && tx.status !== 'completed') {
+              const patch = buildWalletUpdate(cur, asset, 0, -amt);
+              trx.update(userRef, { ...patch, updatedAt: serverTimestamp() });
+            } else if (
+              (nextStatus === 'rejected' || nextStatus === 'failed' || nextStatus === 'returned' || nextStatus === 'cancelled') &&
+              tx.status !== 'completed'
+            ) {
+              const patch = buildWalletUpdate(cur, asset, amt, -amt);
+              trx.update(userRef, { ...patch, updatedAt: serverTimestamp() });
+            }
+          }
+        });
+
+        await createNotification(
+          tx.ownerId,
+          `Estado atualizado: ${tx.reference}`,
+          `A operação passou para "${nextStatus}".`,
+          tx.type.startsWith('withdrawal') ? 'withdrawal' : 'deposit',
+        );
+        await writeAuditLog('ADMIN_TX_STATUS', `transactions/${tx.id}`, `${tx.status} -> ${nextStatus}`);
+        await refreshAdminData();
+        pushToast({ type: 'success', title: `Operação ${tx.reference} atualizada.` });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `transactions/${tx.id}`);
+      }
+    },
+    [hasPermission, user, createNotification, writeAuditLog, refreshAdminData, pushToast],
+  );
+
+  const adminUpdateRefundStatus = useCallback(
+    async (refund: RefundRequest, nextStatus: RefundStatus, adminNote: string) => {
+      if (!isAdmin || !user) return;
+      try {
+        await updateDoc(doc(db, 'refunds', refund.id), {
+          status: nextStatus,
+          adminNote: adminNote.trim().slice(0, 400),
+          reviewedBy: (user.email || user.uid).slice(0, 160),
+          updatedAt: serverTimestamp(),
+        });
+        await createNotification(refund.ownerId, 'Atualização de reembolso', `${refund.id}: ${nextStatus}`, 'refund');
+        await writeAuditLog('ADMIN_REFUND', `refunds/${refund.id}`, nextStatus);
+        await refreshAdminData();
+        pushToast({ type: 'success', title: 'Reembolso atualizado.' });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `refunds/${refund.id}`);
+      }
+    },
+    [isAdmin, user, createNotification, writeAuditLog, refreshAdminData, pushToast],
+  );
+
+  const adminUpdateTicket = useCallback(
+    async (ticketId: string, status: TicketStatus, adminReply: string) => {
+      if (!isAdmin) return;
+      try {
+        await updateDoc(doc(db, 'supportTickets', ticketId), {
+          status,
+          adminReply: adminReply.trim().slice(0, 1000),
+          updatedAt: serverTimestamp(),
+        });
+        await writeAuditLog('ADMIN_TICKET', `supportTickets/${ticketId}`, status);
+        await refreshAdminData();
+        pushToast({ type: 'success', title: 'Resposta enviada.' });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `supportTickets/${ticketId}`);
+      }
+    },
+    [isAdmin, writeAuditLog, refreshAdminData, pushToast],
+  );
+
+  const adminUpdateUserKyc = useCallback(
+    async (targetUid: string, status: KycStatus) => {
+      if (!isAdmin) return;
+      try {
+        const updatePayload: Record<string, unknown> = {
+          kycStatus: status,
+          updatedAt: serverTimestamp(),
+        };
+        if (status === 'verified') {
+          updatePayload.cardStatus = 'pending_issuance';
+        }
+        await updateDoc(doc(db, 'users', targetUid), updatePayload);
+        await createNotification(
+          targetUid,
+          status === 'verified' ? 'KYC aprovado' : 'Atualização KYC',
+          status === 'verified'
+            ? 'Identidade aprovada! O teu cartão digital MONEY PAY já está disponível no painel.'
+            : `Estado do teu KYC: ${status}.`,
+          'security',
+        );
+        await writeAuditLog('ADMIN_KYC', `users/${targetUid}`, status);
+        await refreshAdminData();
+        pushToast({ type: 'success', title: `KYC atualizado: ${status}.` });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `users/${targetUid}`);
+      }
+    },
+    [isAdmin, createNotification, writeAuditLog, refreshAdminData, pushToast],
+  );
+
+  const adminUpdateUserCard = useCallback(
+    async (
+      targetUid: string,
+      cardStatus: CardStatus,
+      options?: { last4?: string; expiry?: string; issuerAuthorized?: boolean },
+    ) => {
+      if (!isAdmin) return;
+      try {
+        await updateDoc(doc(db, 'users', targetUid), {
+          cardStatus,
+          ...(options?.last4 !== undefined ? { cardLast4: options.last4.replace(/\D/g, '').slice(-4) } : {}),
+          ...(options?.expiry !== undefined ? { cardExpiry: options.expiry.slice(0, 10) } : {}),
+          ...(options?.issuerAuthorized !== undefined ? { cardIssuerAuthorized: options.issuerAuthorized } : {}),
+          updatedAt: serverTimestamp(),
+        });
+        await createNotification(targetUid, 'Atualização do cartão digital', `Estado do cartão: ${cardStatus}.`, 'card');
+        await writeAuditLog('ADMIN_CARD', `users/${targetUid}`, cardStatus);
+        await refreshAdminData();
+        pushToast({ type: 'success', title: 'Estado do cartão atualizado.' });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `users/${targetUid}`);
+      }
+    },
+    [isAdmin, createNotification, writeAuditLog, refreshAdminData, pushToast],
+  );
+
+  const adminRequestTreasuryWithdrawal = useCallback(
+    async ({
+      amountAoa,
+      bankName,
+      iban,
+      reason,
+      maxOwnFundsAvailable,
+    }: {
+      amountAoa: number;
+      bankName: string;
+      iban: string;
+      reason: string;
+      maxOwnFundsAvailable: number;
+    }): Promise<boolean> => {
+      if (!isAdmin || !user) return false;
+      if (amountAoa <= 0 || amountAoa > maxOwnFundsAvailable) {
+        pushToast({
+          type: 'error',
+          title: 'Excede fundos próprios disponíveis',
+          description: 'Nunca é permitido movimentar fundos de clientes ou reservados.',
+        });
+        return false;
+      }
+      const id = makeSafeId('tw');
+      try {
+        await setDoc(doc(db, 'treasuryWithdrawals', id), {
+          id,
+          adminUid: user.uid,
+          adminEmail: (user.email || 'admin@moneypay').slice(0, 160),
+          amountAoa,
+          bankName: bankName.trim().slice(0, 100),
+          iban: iban.trim().slice(0, 64),
+          status: 'pending',
+          reason: reason.trim().slice(0, 300),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        await writeAuditLog('TREASURY_WITHDRAWAL', `treasuryWithdrawals/${id}`, `${amountAoa} AOA`);
+        await refreshAdminData();
+        pushToast({ type: 'success', title: 'Levantamento empresarial registado.' });
+        return true;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, `treasuryWithdrawals/${id}`);
+      }
+    },
+    [isAdmin, user, writeAuditLog, refreshAdminData, pushToast],
+  );
+
+  const adminUpdateTreasuryStatus = useCallback(
+    async (withdrawalId: string, status: 'processing' | 'completed' | 'cancelled') => {
+      if (!isAdmin) return;
+      try {
+        await updateDoc(doc(db, 'treasuryWithdrawals', withdrawalId), {
+          status,
+          updatedAt: serverTimestamp(),
+        });
+        await writeAuditLog('TREASURY_STATUS', `treasuryWithdrawals/${withdrawalId}`, status);
+        await refreshAdminData();
+        pushToast({ type: 'success', title: 'Levantamento atualizado.' });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `treasuryWithdrawals/${withdrawalId}`);
+      }
+    },
+    [isAdmin, writeAuditLog, refreshAdminData, pushToast],
+  );
+
+  // --- Staff Management (Super Admin only; NEVER stores plaintext passwords in Firestore) ---
+  const createStaffMember = useCallback(
+    async ({
+      fullName,
+      email,
+      phone,
+      role,
+      permissions,
+      tempPassword,
+      status,
+    }: {
+      fullName: string;
+      email: string;
+      phone: string;
+      role: StaffRole;
+      permissions: StaffPermission[];
+      tempPassword?: string;
+      status: StaffStatus;
+    }): Promise<{ ok: boolean; note: string }> => {
+      if (!isSuperAdmin || !user) {
+        return { ok: false, note: 'Apenas o Super Administrador pode adicionar funcionários.' };
+      }
+      const cleanEmail = email.trim().toLowerCase();
+      if (!cleanEmail || !fullName.trim()) {
+        return { ok: false, note: 'Preenche o nome completo e o email.' };
+      }
+      const staffId = `stf_${cleanEmail.replace(/[^a-z0-9]/g, '_').slice(0, 60)}`;
+      let linkedUid: string | undefined;
+      let note = 'Funcionário registado. Pode iniciar sessão com Google usando este email e vincular o UID.';
+
+      // Optional: provision Firebase Auth user via secondary app so Super Admin stays signed in.
+      // Plaintext password is NEVER saved in Firestore.
+      if (tempPassword && tempPassword.length >= 6) {
+        const secApp = initializeApp(firebaseConfig, `StaffProv_${Date.now()}`);
+        const secAuth = getAuth(secApp);
+        try {
+          const cred = await createUserWithEmailAndPassword(secAuth, cleanEmail, tempPassword);
+          await updateProfile(cred.user, { displayName: fullName.trim() });
+          try {
+            await sendEmailVerification(cred.user);
+          } catch {
+            // optional verification email
+          }
+          linkedUid = cred.user.uid;
+          await firebaseSignOut(secAuth);
+          note = 'Conta de acesso criada no Firebase Auth (password nunca guardada no Firestore). Enviado email de verificação.';
+        } catch (authErr) {
+          const code = (authErr as { code?: string })?.code || '';
+          if (code === 'auth/email-already-in-use') {
+            note = 'Este email já existe no Firebase Auth. Registo criado na equipa — usa «Vincular UID» para ativar as permissões.';
+          } else if (code === 'auth/operation-not-allowed') {
+            note = 'Login por email/password não está ativo na consola Firebase. Registo criado — ativa o acesso via Google ou ativa Email/Password.';
+          } else {
+            note = 'Registo criado na equipa; não foi possível provisionar password automaticamente.';
+          }
+        } finally {
+          await deleteApp(secApp).catch(() => {});
+        }
+      }
+
+      try {
+        const payload: Record<string, unknown> = {
+          id: staffId,
+          fullName: fullName.trim().slice(0, 120),
+          email: cleanEmail.slice(0, 160),
+          phone: phone.trim().slice(0, 32),
+          role,
+          permissions,
+          status: linkedUid ? status : 'invited',
+          createdBy: (user.email || user.uid).slice(0, 160),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (linkedUid) payload.linkedUid = linkedUid;
+        await setDoc(doc(db, 'staff', staffId), payload);
+
+        if (linkedUid) {
+          await setDoc(doc(db, 'admins', linkedUid), {
+            uid: linkedUid,
+            fullName: fullName.trim().slice(0, 120),
+            email: cleanEmail.slice(0, 160),
+            phone: phone.trim().slice(0, 32),
+            role,
+            permissions,
+            active: status === 'active',
+            createdBy: (user.email || user.uid).slice(0, 160),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        await writeAuditLog('CREATE_STAFF', `staff/${staffId}`, `${cleanEmail} (${role})`);
+        await refreshAdminData();
+        pushToast({ type: 'success', title: 'Funcionário adicionado', description: note });
+        return { ok: true, note };
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, `staff/${staffId}`);
+      }
+    },
+    [isSuperAdmin, user, writeAuditLog, refreshAdminData, pushToast],
+  );
+
+  const updateStaffMember = useCallback(
+    async (
+      staffId: string,
+      patch: {
+        fullName?: string;
+        phone?: string;
+        role?: StaffRole;
+        permissions?: StaffPermission[];
+        status?: StaffStatus;
+      },
+    ) => {
+      if (!isSuperAdmin || !user) return;
+      const target = staffList.find((s) => s.id === staffId);
+      if (!target) return;
+      try {
+        await updateDoc(doc(db, 'staff', staffId), {
+          ...(patch.fullName !== undefined ? { fullName: patch.fullName.trim().slice(0, 120) } : {}),
+          ...(patch.phone !== undefined ? { phone: patch.phone.trim().slice(0, 32) } : {}),
+          ...(patch.role !== undefined ? { role: patch.role } : {}),
+          ...(patch.permissions !== undefined ? { permissions: patch.permissions } : {}),
+          ...(patch.status !== undefined ? { status: patch.status } : {}),
+          updatedAt: serverTimestamp(),
+        });
+        if (target.linkedUid && target.linkedUid !== user.uid) {
+          const adminRef = doc(db, 'admins', target.linkedUid);
+          const snap = await getDoc(adminRef);
+          if (snap.exists()) {
+            await updateDoc(adminRef, {
+              ...(patch.fullName !== undefined ? { fullName: patch.fullName.trim().slice(0, 120) } : {}),
+              ...(patch.phone !== undefined ? { phone: patch.phone.trim().slice(0, 32) } : {}),
+              ...(patch.role !== undefined ? { role: patch.role } : {}),
+              ...(patch.permissions !== undefined ? { permissions: patch.permissions } : {}),
+              ...(patch.status !== undefined ? { active: patch.status === 'active' } : {}),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+        await writeAuditLog('UPDATE_STAFF', `staff/${staffId}`, JSON.stringify({ role: patch.role, status: patch.status }));
+        await refreshAdminData();
+        pushToast({ type: 'success', title: 'Funcionário atualizado.' });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `staff/${staffId}`);
+      }
+    },
+    [isSuperAdmin, user, staffList, writeAuditLog, refreshAdminData, pushToast],
+  );
+
+  const linkStaffUid = useCallback(
+    async (staffId: string, targetUid: string) => {
+      if (!isSuperAdmin || !user) return;
+      const target = staffList.find((s) => s.id === staffId);
+      const cleanUid = targetUid.trim();
+      if (!target || !cleanUid) return;
+      try {
+        await updateDoc(doc(db, 'staff', staffId), {
+          linkedUid: cleanUid,
+          status: 'active',
+          updatedAt: serverTimestamp(),
+        });
+        await setDoc(doc(db, 'admins', cleanUid), {
+          uid: cleanUid,
+          fullName: target.fullName,
+          email: target.email,
+          phone: target.phone || '',
+          role: target.role,
+          permissions: target.permissions,
+          active: true,
+          createdBy: (user.email || user.uid).slice(0, 160),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        await writeAuditLog('LINK_STAFF_UID', `staff/${staffId}`, `uid=${cleanUid}`);
+        await refreshAdminData();
+        pushToast({ type: 'success', title: 'Acesso ativado com sucesso.' });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, `admins/${cleanUid}`);
+      }
+    },
+    [isSuperAdmin, user, staffList, writeAuditLog, refreshAdminData, pushToast],
+  );
+
+  const deleteStaffMember = useCallback(
+    async (staffId: string) => {
+      if (!isSuperAdmin || !user) return;
+      const target = staffList.find((s) => s.id === staffId);
+      if (!target) return;
+      if (target.linkedUid === user.uid || target.email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()) {
+        pushToast({ type: 'error', title: 'Não é possível remover o Super Administrador principal.' });
+        return;
+      }
+      try {
+        await deleteDoc(doc(db, 'staff', staffId));
+        if (target.linkedUid) {
+          await deleteDoc(doc(db, 'admins', target.linkedUid));
+        }
+        await writeAuditLog('DELETE_STAFF', `staff/${staffId}`, target.email);
+        await refreshAdminData();
+        pushToast({ type: 'info', title: 'Funcionário removido da equipa.' });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, `staff/${staffId}`);
+      }
+    },
+    [isSuperAdmin, user, staffList, writeAuditLog, refreshAdminData, pushToast],
+  );
+
+  const sendStaffPasswordReset = useCallback(
+    async (email: string) => {
+      try {
+        await sendPasswordResetEmail(auth, email.trim());
+        pushToast({ type: 'success', title: 'Email de redefinição enviado.', description: email });
+      } catch {
+        pushToast({ type: 'warning', title: 'Não foi possível enviar email de redefinição.' });
+      }
+    },
+    [pushToast],
+  );
+
+  // --- Integration Logs Helper ---
+  const appendIntegrationLog = useCallback(
+    async (
+      integrationId: string,
+      action: IntegrationLogRecord['action'],
+      status: IntegrationLogRecord['status'],
+      message: string,
+    ) => {
+      if (!user) return;
+      const logId = makeSafeId('ilog');
+      try {
+        await setDoc(doc(db, 'integrationLogs', logId), {
+          id: logId,
+          integrationId,
+          action,
+          status,
+          message: message.slice(0, 400),
+          actorUid: user.uid,
+          actorEmail: (user.email || 'admin@moneypay').slice(0, 160),
+          createdAt: serverTimestamp(),
+        });
+      } catch {
+        // ignore log write failure on restricted roles
+      }
+    },
+    [user],
+  );
+
+  // --- Integrations Management (NO raw API secrets ever stored in Firestore) ---
+  const saveIntegrationConfig = useCallback(
+    async (
+      id: IntegrationRecord['id'],
+      patch: Partial<
+        Pick<
+          IntegrationRecord,
+          | 'providerName'
+          | 'apiBaseUrl'
+          | 'publicKeyOrClientId'
+          | 'webhookUrl'
+          | 'secretEnvVarName'
+          | 'secretConfigured'
+          | 'environment'
+        >
+      >,
+    ) => {
+      if ((!hasPermission('manage_integrations') && !isSuperAdmin) || !user) return;
+      const existing = integrations.find((i) => i.id === id) || DEFAULT_INTEGRATIONS.find((i) => i.id === id);
+      if (!existing) return;
+
+      const apiUrl = (patch.apiBaseUrl ?? existing.apiBaseUrl).trim();
+      const whUrl = (patch.webhookUrl ?? existing.webhookUrl).trim();
+      if (apiUrl && !/^https:\/\//i.test(apiUrl)) {
+        pushToast({ type: 'error', title: 'URL inválida', description: 'O endpoint da API deve começar obrigatoriamente por https://.' });
+        return;
+      }
+      if (whUrl && !/^https:\/\//i.test(whUrl)) {
+        pushToast({ type: 'error', title: 'Webhook inválido', description: 'O URL do webhook deve começar obrigatoriamente por https://.' });
+        return;
+      }
+
+      const nextProvider = (patch.providerName ?? existing.providerName).trim().slice(0, 120);
+      const nextPubKey = (patch.publicKeyOrClientId ?? existing.publicKeyOrClientId).trim().slice(0, 180);
+      const nextSecretFlag = Boolean(patch.secretConfigured ?? existing.secretConfigured);
+      const clientIdOptional = id === 'bitgo' || id === 'chain_sol';
+      const hasBasicConfig = Boolean(nextProvider && apiUrl && (clientIdOptional || nextPubKey));
+      const nextConnectionState =
+        hasBasicConfig && nextSecretFlag
+          ? 'pending_integration'
+          : clientIdOptional && nextProvider && apiUrl
+          ? 'pending_integration'
+          : 'not_configured';
+
+      const updated: IntegrationRecord = {
+        ...existing,
+        providerName: nextProvider,
+        apiBaseUrl: apiUrl.slice(0, 260),
+        publicKeyOrClientId: nextPubKey,
+        webhookUrl: whUrl.slice(0, 260),
+        secretEnvVarName: (patch.secretEnvVarName ?? existing.secretEnvVarName).trim().slice(0, 80),
+        secretConfigured: nextSecretFlag,
+        environment: patch.environment ?? existing.environment,
+        // Never allow stale 'connected' or 'enabled' when credentials change
+        enabled: false,
+        connectionState: nextConnectionState,
+        lastError: '',
+        lastTestMessage: hasBasicConfig
+          ? clientIdOptional
+            ? 'Configuração não sensível guardada. Executa «Testar conexão» para validar credenciais, redes e webhook no servidor.'
+            : 'Configuração guardada. Executa «Testar conexão» (validação estrutural; handshake real exige backend servidor).'
+          : clientIdOptional
+          ? 'Configuração incompleta. Confirma prestador e endpoint HTTPS.'
+          : 'Configuração incompleta. Indica prestador, endpoint HTTPS e chave pública/client ID.',
+        updatedBy: (user.email || user.uid).slice(0, 160),
+        updatedAt: serverTimestamp(),
+      };
+
+      try {
+        await setDoc(doc(db, 'integrations', id), updated);
+        setIntegrations((prev) => prev.map((i) => (i.id === id ? updated : i)));
+        await appendIntegrationLog(id, 'configure', 'ok', `Prestador: ${nextProvider || 'vazio'} (${updated.environment})`);
+        await writeAuditLog('UPDATE_INTEGRATION', `integrations/${id}`, `${nextProvider} env=${updated.environment}`);
+        await refreshAdminData();
+        pushToast({ type: 'success', title: 'Configuração de integração guardada.', description: 'Nenhuma chave secreta foi armazenada na base de dados.' });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, `integrations/${id}`);
+      }
+    },
+    [hasPermission, isSuperAdmin, user, integrations, appendIntegrationLog, writeAuditLog, refreshAdminData, pushToast],
+  );
+
+  const testIntegrationConnection = useCallback(
+    async (id: IntegrationRecord['id']) => {
+      if ((!hasPermission('manage_integrations') && !isSuperAdmin) || !user) return;
+      const existing = integrations.find((i) => i.id === id);
+      if (!existing) return;
+
+      let nextState: IntegrationRecord['connectionState'] = 'pending_integration';
+      let message = '';
+      let errMsg = '';
+      let logStatus: IntegrationLogRecord['status'] = 'warning';
+
+      const isCustodyOrChain =
+        id === 'bitgo' ||
+        id === 'fireblocks' ||
+        id.startsWith('chain_');
+
+      let nextWebhookStatus = existing.webhookStatus;
+      let nextProviderName = existing.providerName;
+      let nextSecretEnvVarName = existing.secretEnvVarName;
+      let nextSecretConfigured = existing.secretConfigured;
+      let nextApiBaseUrl = existing.apiBaseUrl;
+      let nextWebhookUrl = existing.webhookUrl;
+
+      if (isCustodyOrChain) {
+        try {
+          const token = await user.getIdToken();
+          const res = await fetch('/api/custody/integrations/test', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ provider: id, environment: existing.environment }),
+          });
+          const data = (await res.json()) as {
+            ok?: boolean;
+            connectionState?: IntegrationRecord['connectionState'];
+            message?: string;
+            error?: string;
+            realApiChecked?: boolean;
+            bitgoReport?: {
+              apiBaseUrl?: string;
+              webhooks?: { normal?: { secretConfigured?: boolean; endpointPath?: string } };
+            };
+            solanaReport?: {
+              apiBaseUrl?: string;
+              webhooks?: { walletWebhookState?: 'configured' | 'not_configured' | 'error' };
+            };
+          };
+          nextState = data.connectionState || (data.ok ? 'connected' : 'not_configured');
+          message = data.message || 'Resposta recebida do servidor de custódia.';
+          errMsg = data.error || '';
+          logStatus = data.ok ? 'ok' : nextState === 'error' ? 'error' : 'warning';
+          if (id === 'bitgo' && data.bitgoReport) {
+            nextProviderName = 'BitGo';
+            nextSecretEnvVarName = 'BITGO_WEBHOOK_SECRET';
+            nextApiBaseUrl = data.bitgoReport.apiBaseUrl || 'https://app.bitgo-test.com/api/v2';
+            const whSet = Boolean(data.bitgoReport.webhooks?.normal?.secretConfigured);
+            nextSecretConfigured = whSet;
+            nextWebhookStatus = whSet ? 'active' : 'awaiting_secret';
+            if (typeof window !== 'undefined' && /^https:\/\//i.test(window.location.origin)) {
+              nextWebhookUrl = `${window.location.origin}/api/custody/webhooks/bitgo`;
+            }
+          }
+          if (id === 'chain_sol') {
+            nextProviderName = 'BitGo';
+            nextSecretEnvVarName = 'BITGO_WALLET_ID_USDT_SPL';
+            nextApiBaseUrl = data.solanaReport?.apiBaseUrl || 'https://app.bitgo-test.com/api/v2';
+            const ws = data.solanaReport?.webhooks?.walletWebhookState;
+            nextWebhookStatus = ws === 'configured' ? 'active' : ws === 'error' ? 'error' : 'not_configured';
+          }
+        } catch {
+          nextState = 'error';
+          message = 'Não foi possível contactar o servidor backend (/api/custody/integrations/test).';
+          errMsg = 'Verifique se o servidor Node/Express está ativo.';
+          logStatus = 'error';
+        }
+      } else {
+        const missing: string[] = [];
+        if (!existing.providerName.trim()) missing.push('Nome do prestador');
+        if (!existing.apiBaseUrl.trim() || !/^https:\/\//i.test(existing.apiBaseUrl.trim())) missing.push('Endpoint HTTPS válido');
+        if (!existing.publicKeyOrClientId.trim()) missing.push('Chave pública / Client ID');
+        if (!existing.secretConfigured) missing.push(`Segredo no servidor (${existing.secretEnvVarName || 'ENV'})`);
+
+        if (missing.length > 0) {
+          nextState = 'error';
+          errMsg = `Faltam requisitos: ${missing.join(', ')}.`;
+          message = 'Teste falhado: completa os requisitos antes de testar novamente.';
+          logStatus = 'error';
+        } else {
+          nextState = 'pending_integration';
+          errMsg = 'Validação real (autenticação server-side e webhook assinado) requer backend ativo com a variável de ambiente configurada.';
+          message = `Estrutura validada (${existing.providerName}). Estado mantido como Pendente de integração até handshake real no servidor.`;
+          logStatus = 'warning';
+        }
+      }
+
+      try {
+        await setDoc(
+          doc(db, 'integrations', id),
+          {
+            ...existing,
+            providerName: nextProviderName,
+            apiBaseUrl: nextApiBaseUrl,
+            webhookUrl: nextWebhookUrl,
+            secretEnvVarName: nextSecretEnvVarName,
+            secretConfigured: nextSecretConfigured,
+            ...(nextWebhookStatus ? { webhookStatus: nextWebhookStatus } : {}),
+            connectionState: nextState,
+            enabled: nextState === 'connected' ? existing.enabled : false,
+            lastError: errMsg.slice(0, 300),
+            lastTestMessage: message.slice(0, 300),
+            lastTestedAt: serverTimestamp(),
+            updatedBy: (user.email || user.uid).slice(0, 160),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true },
+        );
+        await appendIntegrationLog(id, 'test_connection', logStatus, (errMsg || message).slice(0, 360));
+        await writeAuditLog('TEST_INTEGRATION', `integrations/${id}`, `${nextState}: ${(errMsg || message).slice(0, 200)}`);
+        await refreshAdminData();
+        pushToast({
+          type: logStatus === 'ok' ? 'success' : logStatus === 'error' ? 'error' : 'warning',
+          title: logStatus === 'ok' ? 'Ligação confirmada' : logStatus === 'error' ? 'Teste falhado' : 'Aguarda ligação real',
+          description: errMsg || message,
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `integrations/${id}`);
+      }
+    },
+    [hasPermission, isSuperAdmin, user, integrations, appendIntegrationLog, writeAuditLog, refreshAdminData, pushToast],
+  );
+
+  const toggleIntegrationEnabled = useCallback(
+    async (id: IntegrationRecord['id'], enabled: boolean) => {
+      if ((!hasPermission('manage_integrations') && !isSuperAdmin) || !user) return;
+      const existing = integrations.find((i) => i.id === id);
+      if (!existing) return;
+
+      if (enabled && existing.connectionState !== 'connected') {
+        pushToast({
+          type: 'warning',
+          title: 'Não é possível ativar este serviço',
+          description: 'O serviço permanece desativado até existir integração real e teste confirmado («Ativo e ligado»).',
+        });
+        await appendIntegrationLog(id, 'error', 'warning', 'Tentativa de ativar serviço sem ligação real confirmada.');
+        return;
+      }
+
+      try {
+        await updateDoc(doc(db, 'integrations', id), {
+          enabled,
+          connectionState: enabled ? 'connected' : 'disabled',
+          updatedBy: (user.email || user.uid).slice(0, 160),
+          updatedAt: serverTimestamp(),
+        });
+        await appendIntegrationLog(id, enabled ? 'enable' : 'disable', 'ok', enabled ? 'Serviço ativado.' : 'Serviço desativado pelo administrador.');
+        await writeAuditLog('TOGGLE_INTEGRATION', `integrations/${id}`, `enabled=${enabled}`);
+        await refreshAdminData();
+        pushToast({ type: 'info', title: enabled ? 'Serviço ativado.' : 'Serviço desativado.' });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `integrations/${id}`);
+      }
+    },
+    [hasPermission, isSuperAdmin, user, integrations, appendIntegrationLog, writeAuditLog, refreshAdminData, pushToast],
+  );
+
+  // --- Blockchain Wallet Management ---
+  const saveBlockchainWallet = useCallback(
+    async (wallet: Omit<BlockchainWalletRecord, 'updatedBy' | 'updatedAt'>): Promise<boolean> => {
+      if ((!hasPermission('manage_wallets') && !hasPermission('manage_rates') && !isSuperAdmin) || !user) return false;
+      const cleanAddr = wallet.depositAddress.trim();
+      if (cleanAddr) {
+        const check = validateCryptoAddress(cleanAddr, wallet.networkCode);
+        if (!check.valid) {
+          pushToast({ type: 'error', title: 'Endereço público inválido', description: check.message });
+          return false;
+        }
+      }
+      if (wallet.enabled && !cleanAddr) {
+        pushToast({
+          type: 'error',
+          title: 'Endereço obrigatório',
+          description: 'Insere um endereço público válido antes de ativar esta carteira.',
+        });
+        return false;
+      }
+
+      const id = wallet.id.replace(/[^a-zA-Z0-9_-]/g, '_').toLowerCase();
+      const monitorStatus: BlockchainWalletRecord['monitorStatus'] = !cleanAddr
+        ? 'not_configured'
+        : wallet.monitorMode === 'manual_verification'
+        ? 'active'
+        : 'awaiting_provider';
+
+      const payload: BlockchainWalletRecord = {
+        ...wallet,
+        id,
+        depositAddress: cleanAddr,
+        memoTag: (wallet.memoTag || '').trim().slice(0, 64),
+        instructions: wallet.instructions.trim().slice(0, 400),
+        monitorStatus,
+        updatedBy: (user.email || user.uid).slice(0, 160),
+        updatedAt: serverTimestamp(),
+      };
+
+      try {
+        await setDoc(doc(db, 'blockchainWallets', id), payload);
+        setBlockchainWallets((prev) => {
+          const exists = prev.some((w) => w.id === id);
+          return exists ? prev.map((w) => (w.id === id ? payload : w)) : [...prev, payload];
+        });
+        await writeAuditLog('SAVE_BLOCKCHAIN_WALLET', `blockchainWallets/${id}`, `${wallet.asset}/${wallet.networkCode} enabled=${wallet.enabled}`);
+        await refreshAdminData();
+        pushToast({
+          type: 'success',
+          title: `Carteira ${wallet.asset} (${wallet.networkCode}) guardada.`,
+          description: cleanAddr ? 'Pronta para exibição com QR Code quando ativa.' : 'Marcada como Não configurado.',
+        });
+        return true;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, `blockchainWallets/${id}`);
+      }
+    },
+    [hasPermission, isSuperAdmin, user, writeAuditLog, refreshAdminData, pushToast],
+  );
+
+  const toggleBlockchainWallet = useCallback(
+    async (walletId: string, enabled: boolean) => {
+      if ((!hasPermission('manage_wallets') && !hasPermission('manage_rates') && !isSuperAdmin) || !user) return;
+      const target = blockchainWallets.find((w) => w.id === walletId);
+      if (!target) return;
+      if (enabled) {
+        const cleanAddr = target.depositAddress.trim();
+        if (!cleanAddr) {
+          pushToast({
+            type: 'warning',
+            title: 'Carteira não configurada',
+            description: `Insere um endereço público válido para ${target.asset} (${target.networkCode}) antes de ativar.`,
+          });
+          return;
+        }
+        const check = validateCryptoAddress(cleanAddr, target.networkCode);
+        if (!check.valid) {
+          pushToast({ type: 'error', title: 'Endereço inválido', description: check.message });
+          return;
+        }
+      }
+      await saveBlockchainWallet({ ...target, enabled });
+    },
+    [hasPermission, isSuperAdmin, user, blockchainWallets, saveBlockchainWallet, pushToast],
+  );
+
+  const deleteBlockchainWallet = useCallback(
+    async (walletId: string) => {
+      if ((!hasPermission('manage_wallets') && !isSuperAdmin) || !user) return;
+      try {
+        await deleteDoc(doc(db, 'blockchainWallets', walletId));
+        setBlockchainWallets((prev) => prev.filter((w) => w.id !== walletId));
+        await writeAuditLog('DELETE_BLOCKCHAIN_WALLET', `blockchainWallets/${walletId}`, 'Carteira removida');
+        pushToast({ type: 'info', title: 'Carteira blockchain removida.' });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, `blockchainWallets/${walletId}`);
+      }
+    },
+    [hasPermission, isSuperAdmin, user, writeAuditLog, pushToast],
+  );
+
+  // --- On-Chain Deposit Monitoring Ledger (Deduplication + Wrong Network Guard + Atomic Credit) ---
+  const recordBlockchainDepositEvent = useCallback(
+    async ({
+      txHash,
+      asset,
+      networkCode,
+      toAddress,
+      amount,
+      confirmations,
+      matchedUserEmail,
+      notes,
+    }: {
+      txHash: string;
+      asset: CryptoCode;
+      networkCode: string;
+      toAddress: string;
+      amount: number;
+      confirmations: number;
+      matchedUserEmail?: string;
+      notes?: string;
+    }): Promise<BlockchainDepositEvent | null> => {
+      if ((!hasPermission('manage_wallets') && !hasPermission('manage_deposits') && !isSuperAdmin) || !user) return null;
+      const cleanHash = txHash.trim();
+      const cleanTo = toAddress.trim();
+      if (!cleanHash || cleanHash.length < 16 || amount <= 0) {
+        pushToast({ type: 'error', title: 'Dados inválidos', description: 'Indica um TX Hash válido e montante positivo.' });
+        return null;
+      }
+
+      const duplicate = blockchainEvents.some(
+        (ev) => ev.txHash.toLowerCase() === cleanHash.toLowerCase() && ev.networkCode === networkCode,
+      );
+      const configuredWallet = blockchainWallets.find((w) => w.asset === asset && w.networkCode === networkCode);
+      const reqConf = configuredWallet?.confirmationsRequired ?? 15;
+
+      let status: BlockchainEventStatus = confirmations >= reqConf ? 'detected' : 'confirming';
+      let autoNote = notes || '';
+      if (duplicate) {
+        status = 'duplicate_blocked';
+        autoNote = 'Bloqueado automaticamente: TX Hash já registado nesta rede (prevenção de duplo crédito).';
+      } else if (
+        configuredWallet?.depositAddress &&
+        cleanTo &&
+        cleanTo.toLowerCase() !== configuredWallet.depositAddress.toLowerCase()
+      ) {
+        status = 'wrong_network';
+        autoNote = `Endereço/rede não corresponde à carteira oficial ${asset} (${networkCode}).`;
+      }
+
+      const matchedUser = matchedUserEmail
+        ? allUsers.find((u) => u.email.toLowerCase() === matchedUserEmail.trim().toLowerCase())
+        : undefined;
+      if (!matchedUser && status !== 'duplicate_blocked' && status !== 'wrong_network') {
+        status = 'unmatched';
+      }
+
+      const eventId = makeSafeId('bwevt');
+      const record: BlockchainDepositEvent = {
+        id: eventId,
+        txHash: cleanHash.slice(0, 128),
+        asset,
+        networkCode,
+        toAddress: (cleanTo || configuredWallet?.depositAddress || '').slice(0, 140),
+        amount: Number(amount.toFixed(walletDecimals(asset))),
+        confirmations: Math.max(0, Math.floor(confirmations)),
+        requiredConfirmations: reqConf,
+        ...(matchedUser ? { matchedUserId: matchedUser.uid, matchedUserEmail: matchedUser.email } : {}),
+        status,
+        notes: autoNote.slice(0, 300),
+        createdBy: (user.email || user.uid).slice(0, 160),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+
+      try {
+        await setDoc(doc(db, 'blockchainEvents', eventId), record);
+        setBlockchainEvents((prev) => [record, ...prev]);
+        await writeAuditLog('RECORD_BC_EVENT', `blockchainEvents/${eventId}`, `${asset}/${networkCode} ${amount} status=${status}`);
+        pushToast({
+          type: duplicate ? 'warning' : status === 'wrong_network' ? 'error' : 'info',
+          title: duplicate
+            ? 'Depósito duplicado bloqueado'
+            : status === 'wrong_network'
+            ? 'Alerta de rede/endereço incorreto'
+            : 'Evento blockchain registado',
+          description: `TX ${cleanHash.slice(0, 14)}… — ${asset} (${networkCode}).`,
+        });
+        return record;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, `blockchainEvents/${eventId}`);
+      }
+    },
+    [hasPermission, isSuperAdmin, user, blockchainEvents, blockchainWallets, allUsers, writeAuditLog, pushToast],
+  );
+
+  const confirmAndCreditBlockchainEvent = useCallback(
+    async (eventId: string, targetUserId?: string): Promise<boolean> => {
+      if ((!hasPermission('manage_deposits') && !hasPermission('manage_wallets') && !isSuperAdmin) || !user) return false;
+      const evt = blockchainEvents.find((e) => e.id === eventId);
+      if (!evt) return false;
+      if (evt.status === 'confirmed_credited') {
+        pushToast({ type: 'warning', title: 'Este depósito já foi creditado.' });
+        return false;
+      }
+      if (evt.status === 'duplicate_blocked' || evt.status === 'wrong_network') {
+        pushToast({ type: 'error', title: 'Bloqueado por segurança', description: 'Não é permitido creditar eventos duplicados ou de rede incorreta.' });
+        return false;
+      }
+      const uidToCredit = targetUserId || evt.matchedUserId;
+      if (!uidToCredit) {
+        pushToast({ type: 'error', title: 'Associa um cliente antes de creditar.' });
+        return false;
+      }
+
+      const txId = makeSafeId('bcdep');
+      const reference = makePaymentReference(`ONCHAIN-${evt.asset}`);
+
+      try {
+        await runTransaction(db, async (trx) => {
+          const evtRef = doc(db, 'blockchainEvents', eventId);
+          const evtSnap = await trx.get(evtRef);
+          if (!evtSnap.exists()) throw new Error('Evento não encontrado.');
+          const latestEvt = evtSnap.data() as BlockchainDepositEvent;
+          if (latestEvt.status === 'confirmed_credited') {
+            throw new Error('Já creditado anteriormente.');
+          }
+
+          const userRef = doc(db, 'users', uidToCredit);
+          const userSnap = await trx.get(userRef);
+          if (!userSnap.exists()) throw new Error('Cliente não encontrado.');
+          const cur = userSnap.data() as UserProfile;
+
+          const patch = buildWalletUpdate(cur, latestEvt.asset, latestEvt.amount, 0);
+          trx.update(userRef, { ...patch, updatedAt: serverTimestamp() });
+          trx.update(evtRef, {
+            status: 'confirmed_credited',
+            matchedUserId: uidToCredit,
+            matchedUserEmail: cur.email,
+            matchedTxId: txId,
+            confirmations: Math.max(latestEvt.confirmations, latestEvt.requiredConfirmations),
+            updatedAt: serverTimestamp(),
+          });
+          trx.set(doc(db, 'transactions', txId), {
+            id: txId,
+            ownerId: uidToCredit,
+            ownerName: cur.fullName,
+            ownerEmail: cur.email,
+            environment: 'production',
+            type: 'deposit',
+            method: `crypto_${latestEvt.networkCode.toLowerCase()}`,
+            reference,
+            fromCurrency: latestEvt.asset,
+            toCurrency: latestEvt.asset,
+            amountFrom: latestEvt.amount,
+            amountTo: latestEvt.amount,
+            amountAoa: 0,
+            amountUsdt: latestEvt.asset === 'USDT' ? latestEvt.amount : 0,
+            grossUsdt: latestEvt.asset === 'USDT' ? latestEvt.amount : 0,
+            rateApplied: getCryptoPriceInFiat(latestEvt.asset, 'USD', exchangeConfig, 'buy'),
+            feePctApplied: 0,
+            feeAoa: 0,
+            feeUsdt: 0,
+            netAmount: latestEvt.amount,
+            networkCode: latestEvt.networkCode,
+            destinationAddress: latestEvt.toAddress,
+            txid: latestEvt.txHash,
+            status: 'completed',
+            idempotencyKey: `bwevt_${eventId}`,
+            reviewedBy: (user.email || user.uid).slice(0, 160),
+            notes: `Depósito on-chain confirmado (${latestEvt.networkCode}). Sem duplo crédito.`,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+
+          const ldgId = makeSafeId('ldg');
+          trx.set(doc(db, 'ledgerEntries', ldgId), {
+            id: ldgId,
+            operationId: txId,
+            entryType: 'deposit',
+            debitAccount: `custody:hot:${latestEvt.asset}:${latestEvt.networkCode}`,
+            creditAccount: `customer:${uidToCredit}:available:${latestEvt.asset}`,
+            asset: latestEvt.asset,
+            amount: latestEvt.amount,
+            environment: 'production',
+            reference,
+            ownerId: uidToCredit,
+            description: `Crédito depósito on-chain TX ${latestEvt.txHash.slice(0, 16)} (${latestEvt.networkCode})`,
+            actorUid: user.uid,
+            actorEmail: (user.email || user.uid).slice(0, 160),
+            createdAt: serverTimestamp(),
+          });
+        });
+
+        await createNotification(
+          uidToCredit,
+          `Depósito ${evt.asset} confirmado`,
+          `${evt.amount} ${evt.asset} creditados via ${evt.networkCode} (TX ${evt.txHash.slice(0, 12)}…).`,
+          'deposit',
+        );
+        await writeAuditLog('CREDIT_BC_EVENT', `blockchainEvents/${eventId}`, `${evt.amount} ${evt.asset} -> ${uidToCredit}`);
+        await refreshAdminData();
+        pushToast({ type: 'success', title: 'Depósito confirmado e creditado', description: `${evt.amount} ${evt.asset} adicionados à carteira e ao Ledger.` });
+        return true;
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : 'Erro ao creditar.';
+        if (msg.includes('creditado') || msg.includes('encontrado')) {
+          pushToast({ type: 'warning', title: msg });
+          return false;
+        }
+        handleFirestoreError(error, OperationType.WRITE, `blockchainEvents/${eventId}`);
+      }
+    },
+    [hasPermission, isSuperAdmin, user, blockchainEvents, exchangeConfig, createNotification, writeAuditLog, refreshAdminData, pushToast],
+  );
+
+  // --- Immutable Central Ledger Helper ---
+  const recordLedgerEntry = useCallback(
+    async (entry: {
+      operationId: string;
+      entryType: LedgerEntryType;
+      debitAccount: string;
+      creditAccount: string;
+      asset: string;
+      amount: number;
+      reference: string;
+      ownerId?: string;
+      description: string;
+      envOverride?: EnvironmentMode;
+    }) => {
+      if (!user || entry.amount <= 0) return;
+      const id = makeSafeId('ldg');
+      try {
+        await setDoc(doc(db, 'ledgerEntries', id), {
+          id,
+          operationId: entry.operationId.slice(0, 128),
+          entryType: entry.entryType,
+          debitAccount: entry.debitAccount.slice(0, 120),
+          creditAccount: entry.creditAccount.slice(0, 120),
+          asset: entry.asset.toUpperCase().slice(0, 12),
+          amount: Number(entry.amount.toFixed(8)),
+          environment: entry.envOverride || environment,
+          reference: entry.reference.slice(0, 80),
+          ...(entry.ownerId ? { ownerId: entry.ownerId.slice(0, 128) } : {}),
+          description: entry.description.slice(0, 300),
+          actorUid: user.uid,
+          actorEmail: (user.email || user.uid).slice(0, 160),
+          createdAt: serverTimestamp(),
+        });
+      } catch (error) {
+        console.warn('Ledger entry write skipped:', error);
+      }
+    },
+    [user, environment],
+  );
+
+  // --- Request REAL per-customer Deposit Address via Custody Backend ---
+  const requestCustomerDepositAddress = useCallback(
+    async (
+      asset: CryptoCode,
+      networkCode: string,
+      provider?: 'bitgo' | 'fireblocks',
+    ): Promise<{ ok: boolean; address?: CustomerDepositAddress; error?: string }> => {
+      if (!user) return { ok: false, error: 'Sessão não iniciada.' };
+      const env = environment === 'production' ? 'production' : 'sandbox';
+      const existing = depositAddresses.find(
+        (d) =>
+          d.ownerId === user.uid &&
+          d.asset === asset &&
+          d.networkCode === networkCode &&
+          d.environment === env &&
+          d.status === 'active',
+      );
+      if (existing) return { ok: true, address: existing };
+
+      try {
+        const token = await user.getIdToken();
+        const res = await fetch('/api/custody/addresses/request', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ asset, networkCode, environment: env, provider }),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          address?: string;
+          memoTag?: string;
+          provider?: 'bitgo' | 'fireblocks';
+          providerAddressId?: string;
+          error?: string;
+        };
+
+        if (!res.ok || !data.ok || !data.address) {
+          return {
+            ok: false,
+            error: data.error || 'Fornecedor de custódia indisponível. Nenhum endereço fictício foi gerado.',
+          };
+        }
+
+        const netInfo = networks.find((n) => n.code === networkCode);
+        const docId = `${user.uid.slice(0, 16)}_${asset.toLowerCase()}_${networkCode.toLowerCase()}_${env}`;
+        const saved: CustomerDepositAddress = {
+          id: docId,
+          ownerId: user.uid,
+          asset,
+          networkCode,
+          networkName: netInfo?.name || networkCode,
+          provider: data.provider || 'bitgo',
+          environment: env,
+          address: data.address,
+          memoTag: data.memoTag || '',
+          providerAddressId: data.providerAddressId || '',
+          status: 'active',
+        };
+        await setDoc(doc(db, 'depositAddresses', docId), {
+          ...saved,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        setDepositAddresses((prev) => [saved, ...prev.filter((x) => x.id !== docId)]);
+        return { ok: true, address: saved };
+      } catch {
+        return {
+          ok: false,
+          error: 'Não foi possível contactar o servidor de custódia. Nenhum endereço fictício foi gerado.',
+        };
+      }
+    },
+    [user, environment, depositAddresses, networks],
+  );
+
+  // --- Load current user's depositAddresses & blockedAddresses ---
+  useEffect(() => {
+    if (!authReady || !uid || !emailVerified) {
+      setDepositAddresses([]);
+      return;
+    }
+    const qAddr = query(collection(db, 'depositAddresses'), where('ownerId', '==', uid), limit(40));
+    const unsub = onSnapshot(
+      qAddr,
+      (snap) => {
+        setDepositAddresses(snap.docs.map((d) => d.data() as CustomerDepositAddress));
+      },
+      (err) => console.warn('depositAddresses listener skipped:', err),
+    );
+    void getDocs(query(collection(db, 'blockedAddresses'), limit(100)))
+      .then((snap) => setBlockedAddresses(snap.docs.map((d) => d.data() as BlockedAddressRecord)))
+      .catch(() => {});
+    return () => unsub();
+  }, [authReady, uid, emailVerified]);
+
+  // --- Hot / Warm / Cold Custody Vaults Management ---
+  const saveCustodyWalletVault = useCallback(
+    async (vault: Omit<CustodyWalletVault, 'updatedBy' | 'updatedAt'>): Promise<boolean> => {
+      if ((!hasPermission('manage_custody') && !isSuperAdmin) || !user) return false;
+      const safeId = vault.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+      try {
+        await setDoc(
+          doc(db, 'custodyWallets', safeId),
+          {
+            ...vault,
+            id: safeId,
+            active: Boolean(vault.active && vault.publicAddress.trim() && vault.externalWalletId.trim()),
+            updatedBy: (user.email || user.uid).slice(0, 160),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true },
+        );
+        await writeAuditLog('SAVE_CUSTODY_VAULT', `custodyWallets/${safeId}`, `${vault.tier.toUpperCase()} ${vault.asset} (${vault.networkCode})`);
+        await refreshAdminData();
+        pushToast({ type: 'success', title: 'Cofre de custódia guardado.' });
+        return true;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, `custodyWallets/${safeId}`);
+      }
+    },
+    [hasPermission, isSuperAdmin, user, writeAuditLog, refreshAdminData, pushToast],
+  );
+
+  const requestCustodyTransfer = useCallback(
+    async ({
+      fromVaultId,
+      toVaultId,
+      amount,
+      reason,
+    }: {
+      fromVaultId: string;
+      toVaultId: string;
+      amount: number;
+      reason: string;
+    }): Promise<boolean> => {
+      if ((!hasPermission('manage_custody') && !isSuperAdmin) || !user) return false;
+      const fromV = custodyWallets.find((v) => v.id === fromVaultId);
+      const toV = custodyWallets.find((v) => v.id === toVaultId);
+      if (!fromV || !toV || fromV.id === toV.id || amount <= 0) {
+        pushToast({ type: 'error', title: 'Parâmetros de transferência inválidos.' });
+        return false;
+      }
+      if (fromV.asset !== toV.asset) {
+        pushToast({ type: 'error', title: 'Os cofres de origem e destino têm de usar o mesmo ativo.' });
+        return false;
+      }
+      const reqApprovals = Math.max(fromV.requiredApprovals, toV.requiredApprovals, 1);
+      const id = makeSafeId('ctrf');
+      const actorEmail = (user.email || user.uid).slice(0, 160);
+      const providerReady = fromV.active && toV.active && Boolean(fromV.externalWalletId && toV.externalWalletId);
+
+      try {
+        await setDoc(doc(db, 'custodyTransfers', id), {
+          id,
+          fromVaultId: fromV.id,
+          fromTier: fromV.tier,
+          toVaultId: toV.id,
+          toTier: toV.tier,
+          asset: fromV.asset,
+          networkCode: fromV.networkCode,
+          amount,
+          reason: reason.trim().slice(0, 300),
+          environment: fromV.environment,
+          status: providerReady ? 'pending_approval' : 'blocked_no_provider',
+          requestedByUid: user.uid,
+          requestedByEmail: actorEmail,
+          approvalsCount: 0,
+          requiredApprovals: reqApprovals,
+          approvedByEmails: [],
+          notes: providerReady
+            ? `Aguarda ${reqApprovals} aprovação(ões) para transmissão.`
+            : 'Bloqueada: configure e ligue ambos os cofres ao fornecedor de custódia real (BitGo / Fireblocks).',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        await writeAuditLog('REQ_CUSTODY_TRANSFER', `custodyTransfers/${id}`, `${fromV.tier}->${toV.tier} ${amount} ${fromV.asset}`);
+        await refreshAdminData();
+        pushToast({
+          type: providerReady ? 'info' : 'warning',
+          title: providerReady ? 'Pedido de movimentação registado' : 'Movimentação bloqueada (sem custódia ativa)',
+          description: providerReady ? `Exige ${reqApprovals} aprovações.` : 'Nenhuma transferência real foi enviada.',
+        });
+        return true;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, `custodyTransfers/${id}`);
+      }
+    },
+    [hasPermission, isSuperAdmin, user, custodyWallets, writeAuditLog, refreshAdminData, pushToast],
+  );
+
+  const decideCustodyTransfer = useCallback(
+    async (transferId: string, decision: 'approve' | 'reject') => {
+      if ((!hasPermission('manage_custody') && !isSuperAdmin) || !user) return;
+      const existing = custodyTransfers.find((t) => t.id === transferId);
+      if (!existing) return;
+      const actorEmail = (user.email || user.uid).slice(0, 160);
+      try {
+        if (decision === 'reject') {
+          await updateDoc(doc(db, 'custodyTransfers', transferId), {
+            status: 'rejected',
+            notes: `Recusada por ${actorEmail}.`,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          if (existing.approvedByEmails.includes(actorEmail)) {
+            pushToast({ type: 'warning', title: 'Já aprovas-te esta movimentação.' });
+            return;
+          }
+          const nextApprovals = [...existing.approvedByEmails, actorEmail];
+          const nextCount = nextApprovals.length;
+          const reached = nextCount >= existing.requiredApprovals;
+          await updateDoc(doc(db, 'custodyTransfers', transferId), {
+            approvedByEmails: nextApprovals,
+            approvalsCount: nextCount,
+            status: reached ? 'approved' : 'pending_approval',
+            notes: reached
+              ? 'Aprovada internamente; aguarda assinatura MPC/HSM no fornecedor de custódia.'
+              : `${nextCount}/${existing.requiredApprovals} aprovações registadas.`,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await writeAuditLog('DECIDE_CUSTODY_TRANSFER', `custodyTransfers/${transferId}`, decision);
+        await refreshAdminData();
+        pushToast({ type: 'success', title: decision === 'approve' ? 'Aprovação registada.' : 'Pedido recusado.' });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `custodyTransfers/${transferId}`);
+      }
+    },
+    [hasPermission, isSuperAdmin, user, custodyTransfers, writeAuditLog, refreshAdminData, pushToast],
+  );
+
+  // --- Antifraud Blocked Addresses ---
+  const addBlockedAddress = useCallback(
+    async ({ address, networkCode, reason }: { address: string; networkCode: string; reason: string }): Promise<boolean> => {
+      if ((!hasPermission('manage_custody') && !hasPermission('manage_withdrawals') && !isSuperAdmin) || !user) return false;
+      const clean = address.trim();
+      if (clean.length < 10) {
+        pushToast({ type: 'error', title: 'Endereço demasiado curto.' });
+        return false;
+      }
+      const id = makeSafeId('blk');
+      try {
+        await setDoc(doc(db, 'blockedAddresses', id), {
+          id,
+          address: clean.slice(0, 140),
+          networkCode: networkCode.trim().toUpperCase().slice(0, 20),
+          reason: reason.trim().slice(0, 240) || 'Bloqueado pela equipa de segurança',
+          addedByEmail: (user.email || user.uid).slice(0, 160),
+          createdAt: serverTimestamp(),
+        });
+        await writeAuditLog('BLOCK_ADDRESS', `blockedAddresses/${id}`, `${networkCode}: ${clean.slice(0, 24)}`);
+        await refreshAdminData();
+        pushToast({ type: 'success', title: 'Endereço adicionado à lista bloqueada.' });
+        return true;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, `blockedAddresses/${id}`);
+      }
+    },
+    [hasPermission, isSuperAdmin, user, writeAuditLog, refreshAdminData, pushToast],
+  );
+
+  const removeBlockedAddress = useCallback(
+    async (id: string) => {
+      if ((!hasPermission('manage_custody') && !hasPermission('manage_withdrawals') && !isSuperAdmin) || !user) return;
+      try {
+        await deleteDoc(doc(db, 'blockedAddresses', id));
+        await writeAuditLog('UNBLOCK_ADDRESS', `blockedAddresses/${id}`, 'Removido da lista');
+        await refreshAdminData();
+        pushToast({ type: 'info', title: 'Endereço removido da lista bloqueada.' });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, `blockedAddresses/${id}`);
+      }
+    },
+    [hasPermission, isSuperAdmin, user, writeAuditLog, refreshAdminData, pushToast],
+  );
+
+  // --- Mercado P2P Operations ---
+  const getP2PAuthHeader = useCallback(async (): Promise<Record<string, string>> => {
+    if (!user) return {};
+    try {
+      const token = await user.getIdToken();
+      return { Authorization: `Bearer ${token}` };
+    } catch {
+      return {};
+    }
+  }, [user]);
+
+  const fetchP2POffers = useCallback(
+    async (filters?: { type?: 'buy' | 'sell'; asset?: string; bank?: string }) => {
+      try {
+        const params = new URLSearchParams();
+        if (filters?.type) params.set('type', filters.type);
+        if (filters?.asset) params.set('asset', filters.asset);
+        if (filters?.bank) params.set('bank', filters.bank);
+        const res = await fetch(`/api/p2p/offers?${params.toString()}`);
+        const data = await res.json();
+        if (data.ok && Array.isArray(data.offers)) {
+          setP2POffers(data.offers);
+          return data.offers;
+        }
+        return [];
+      } catch {
+        return [];
+      }
+    },
+    [],
+  );
+
+  const fetchUserP2POrders = useCallback(async () => {
+    if (!user) return [];
+    try {
+      const authHeader = await getP2PAuthHeader();
+      const res = await fetch('/api/p2p/orders', { headers: authHeader });
+      const data = await res.json();
+      if (data.ok && Array.isArray(data.orders)) {
+        setUserP2POrders(data.orders);
+        return data.orders;
+      }
+      return [];
+    } catch {
+      return [];
+    }
+  }, [user, getP2PAuthHeader]);
+
+  const createP2POffer = useCallback(
+    async (data: {
+      type: 'buy' | 'sell';
+      asset: 'USDT' | 'USD' | 'BTC';
+      priceAoa: number;
+      totalAmount: number;
+      minAoa: number;
+      maxAoa: number;
+      paymentMethods: P2PPaymentMethodItem[];
+      paymentTimeLimitMin?: number;
+      terms?: string;
+    }) => {
+      if (!user) return { ok: false, error: 'Inicie sessão para criar anúncios.' };
+      try {
+        const authHeader = await getP2PAuthHeader();
+        const res = await fetch('/api/p2p/offers', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...authHeader },
+          body: JSON.stringify({
+            ...data,
+            creatorName: profile?.fullName || user.email?.split('@')[0] || 'Comerciante P2P',
+            environment,
+          }),
+        });
+        const json = await res.json();
+        if (json.ok && json.offer) {
+          setP2POffers((prev) => [json.offer, ...prev]);
+          pushToast({
+            type: 'success',
+            title: 'Anúncio P2P Criado',
+            description: 'O seu anúncio está ativo no livro de ordens.',
+          });
+          return { ok: true, offer: json.offer };
+        }
+        return { ok: false, error: json.error || 'Falha ao criar anúncio.' };
+      } catch (e: any) {
+        return { ok: false, error: e.message || 'Erro de rede.' };
+      }
+    },
+    [user, profile, environment, getP2PAuthHeader, pushToast],
+  );
+
+  const updateP2POfferStatus = useCallback(
+    async (offerId: string, status: 'active' | 'paused' | 'cancelled') => {
+      if (!user) return { ok: false, error: 'Sessão necessária.' };
+      try {
+        const authHeader = await getP2PAuthHeader();
+        const res = await fetch(`/api/p2p/offers/${offerId}/status`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', ...authHeader },
+          body: JSON.stringify({ status }),
+        });
+        const json = await res.json();
+        if (json.ok) {
+          await fetchP2POffers();
+          pushToast({ type: 'info', title: 'Estado do anúncio atualizado.' });
+          return { ok: true };
+        }
+        return { ok: false, error: json.error };
+      } catch (e: any) {
+        return { ok: false, error: e.message };
+      }
+    },
+    [user, getP2PAuthHeader, fetchP2POffers, pushToast],
+  );
+
+  const openP2POrder = useCallback(
+    async (params: {
+      offerId: string;
+      orderType: 'buy' | 'sell';
+      amountCrypto?: number;
+      amountAoa?: number;
+      paymentMethodIndex?: number;
+      takerPaymentMethod?: P2PPaymentMethodItem;
+    }) => {
+      if (!user) return { ok: false, error: 'Inicie sessão para negociar.' };
+      try {
+        const authHeader = await getP2PAuthHeader();
+        const res = await fetch('/api/p2p/orders', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...authHeader },
+          body: JSON.stringify({
+            ...params,
+            takerName: profile?.fullName || user.email?.split('@')[0] || 'Utilizador P2P',
+            idempotencyKey: `p2p_ord_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          }),
+        });
+        const json = await res.json();
+        if (json.ok && json.order) {
+          setUserP2POrders((prev) => [json.order, ...prev.filter((o) => o.id !== json.order.id)]);
+          pushToast({
+            type: 'success',
+            title: 'Ordem P2P Aberta!',
+            description: 'Garantia bloqueada no Escrow. O temporizador de 20 minutos foi iniciado.',
+          });
+          return { ok: true, order: json.order };
+        }
+        return { ok: false, error: json.error || 'Falha ao abrir ordem.' };
+      } catch (e: any) {
+        return { ok: false, error: e.message || 'Erro de comunicação.' };
+      }
+    },
+    [user, profile, getP2PAuthHeader, pushToast],
+  );
+
+  const getP2POrder = useCallback(
+    async (orderId: string) => {
+      if (!user) return null;
+      try {
+        const authHeader = await getP2PAuthHeader();
+        const res = await fetch(`/api/p2p/orders/${orderId}`, {
+          headers: authHeader,
+        });
+        const json = await res.json();
+        if (json.ok && json.order) {
+          return json.order as P2POrder;
+        }
+        return null;
+      } catch {
+        return null;
+      }
+    },
+    [user, getP2PAuthHeader],
+  );
+
+  const markP2POrderPaid = useCallback(
+    async (orderId: string, proofRef?: string, proofUrl?: string) => {
+      if (!user) return { ok: false, error: 'Sessão necessária.' };
+      try {
+        const authHeader = await getP2PAuthHeader();
+        const res = await fetch(`/api/p2p/orders/${orderId}/paid`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...authHeader },
+          body: JSON.stringify({ paymentProofRef: proofRef, paymentProofUrl: proofUrl }),
+        });
+        const json = await res.json();
+        if (json.ok && json.order) {
+          setUserP2POrders((prev) => prev.map((o) => (o.id === orderId ? json.order : o)));
+          pushToast({
+            type: 'success',
+            title: 'Pagamento Notificado',
+            description: 'O vendedor foi notificado para conferir o extrato bancário e libertar o Escrow.',
+          });
+          return { ok: true, order: json.order };
+        }
+        return { ok: false, error: json.error };
+      } catch (e: any) {
+        return { ok: false, error: e.message };
+      }
+    },
+    [user, getP2PAuthHeader, pushToast],
+  );
+
+  const releaseP2POrderEscrow = useCallback(
+    async (orderId: string) => {
+      if (!user) return { ok: false, error: 'Sessão necessária.' };
+      try {
+        const authHeader = await getP2PAuthHeader();
+        const res = await fetch(`/api/p2p/orders/${orderId}/release`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...authHeader },
+        });
+        const json = await res.json();
+        if (json.ok && json.order) {
+          setUserP2POrders((prev) => prev.map((o) => (o.id === orderId ? json.order : o)));
+          pushToast({
+            type: 'success',
+            title: 'Fundos Libertados do Escrow!',
+            description: 'Criptomoedas creditadas na carteira do comprador no Ledger com sucesso.',
+          });
+          return { ok: true, order: json.order };
+        }
+        return { ok: false, error: json.error };
+      } catch (e: any) {
+        return { ok: false, error: e.message };
+      }
+    },
+    [user, getP2PAuthHeader, pushToast],
+  );
+
+  const cancelP2POrder = useCallback(
+    async (orderId: string, reason?: string) => {
+      if (!user) return { ok: false, error: 'Sessão necessária.' };
+      try {
+        const authHeader = await getP2PAuthHeader();
+        const res = await fetch(`/api/p2p/orders/${orderId}/cancel`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...authHeader },
+          body: JSON.stringify({ reason }),
+        });
+        const json = await res.json();
+        if (json.ok && json.order) {
+          setUserP2POrders((prev) => prev.map((o) => (o.id === orderId ? json.order : o)));
+          pushToast({
+            type: 'info',
+            title: 'Ordem Cancelada',
+            description: 'A ordem foi cancelada e os fundos de garantia reembolsados ao vendedor.',
+          });
+          return { ok: true, order: json.order };
+        }
+        return { ok: false, error: json.error };
+      } catch (e: any) {
+        return { ok: false, error: e.message };
+      }
+    },
+    [user, getP2PAuthHeader, pushToast],
+  );
+
+  const disputeP2POrder = useCallback(
+    async (orderId: string, reason: string) => {
+      if (!user) return { ok: false, error: 'Sessão necessária.' };
+      try {
+        const authHeader = await getP2PAuthHeader();
+        const res = await fetch(`/api/p2p/orders/${orderId}/dispute`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...authHeader },
+          body: JSON.stringify({ reason }),
+        });
+        const json = await res.json();
+        if (json.ok && json.order) {
+          setUserP2POrders((prev) => prev.map((o) => (o.id === orderId ? json.order : o)));
+          pushToast({
+            type: 'warning',
+            title: 'Disputa Aberta',
+            description: 'Um mediador de conformidade da MONEY PAY foi acionado para análise.',
+          });
+          return { ok: true, order: json.order };
+        }
+        return { ok: false, error: json.error };
+      } catch (e: any) {
+        return { ok: false, error: e.message };
+      }
+    },
+    [user, getP2PAuthHeader, pushToast],
+  );
+
+  const resolveP2PDispute = useCallback(
+    async (orderId: string, resolution: 'released_to_buyer' | 'refunded_to_seller', reason: string) => {
+      if (!user) return { ok: false, error: 'Sessão necessária.' };
+      try {
+        const authHeader = await getP2PAuthHeader();
+        const res = await fetch(`/api/p2p/orders/${orderId}/resolve-dispute`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...authHeader },
+          body: JSON.stringify({ resolution, reason }),
+        });
+        const json = await res.json();
+        if (json.ok && json.order) {
+          setUserP2POrders((prev) => prev.map((o) => (o.id === orderId ? json.order : o)));
+          pushToast({
+            type: 'success',
+            title: 'Disputa Resolvida',
+            description: 'Decisão de conformidade aplicada com sucesso.',
+          });
+          return { ok: true, order: json.order };
+        }
+        return { ok: false, error: json.error };
+      } catch (e: any) {
+        return { ok: false, error: e.message };
+      }
+    },
+    [user, getP2PAuthHeader, pushToast],
+  );
+
+  const fetchP2POrderMessages = useCallback(
+    async (orderId: string) => {
+      if (!user) return [];
+      try {
+        const authHeader = await getP2PAuthHeader();
+        const res = await fetch(`/api/p2p/orders/${orderId}/messages`, {
+          headers: authHeader,
+        });
+        const json = await res.json();
+        if (json.ok && Array.isArray(json.messages)) {
+          return json.messages as P2PMessage[];
+        }
+        return [];
+      } catch {
+        return [];
+      }
+    },
+    [user, getP2PAuthHeader],
+  );
+
+  const sendP2POrderMessage = useCallback(
+    async (orderId: string, text: string, attachmentUrl?: string, isProof?: boolean) => {
+      if (!user) return { ok: false, error: 'Sessão necessária.' };
+      try {
+        const authHeader = await getP2PAuthHeader();
+        const res = await fetch(`/api/p2p/orders/${orderId}/messages`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...authHeader },
+          body: JSON.stringify({
+            text,
+            attachmentUrl,
+            isProof,
+            senderName: profile?.fullName || user.email?.split('@')[0] || 'Utilizador',
+          }),
+        });
+        const json = await res.json();
+        if (json.ok && json.message) {
+          return { ok: true, message: json.message };
+        }
+        return { ok: false, error: json.error };
+      } catch (e: any) {
+        return { ok: false, error: e.message };
+      }
+    },
+    [user, profile, getP2PAuthHeader],
+  );
+
+  const value = useMemo<AppContextValue>(
+    () => ({
+      authReady, user, profile, isAdmin, isSuperAdmin, isActiveStaff, staffRole, staffPermissions, hasPermission,
+      staffList, theme, toggleTheme, lang, setLang, t,
+      environment, setEnvironment, exchangeConfig, networks, integrations, integrationLogs,
+      blockchainWallets, blockchainEvents, custodyWallets, custodyTransfers, depositAddresses,
+      ledgerEntries, blockedAddresses, bankDetails,
+      transactions, allTransactions, savedWallets, sessions, notifications,
+      refunds, allRefunds, tickets, allTickets, allUsers, rateHistory,
+      treasuryWithdrawals, auditLogs, toasts, pushToast, dismissToast,
+      signInWithGoogle, signInWithEmail, registerWithEmail, resetPassword, logout,
+      createDeposit, registerCryptoDepositIntent, buyCryptoOrder, sellCryptoOrder, executeUniversalConvert,
+      sendCryptoWithdrawal, requestEurSepaWithdrawal, updateCardAction,
+      addSavedWallet, removeSavedWallet, revokeSession, updateAccountProfile, submitKyc,
+      markNotificationRead, markAllNotificationsRead, createSupportTicket, requestRefundForTx,
+      refreshAdminData, updateExchangeConfig, updateNetworkConfig, updateBankDetails,
+      adminUpdateTransactionStatus, adminUpdateRefundStatus, adminUpdateTicket,
+      adminUpdateUserKyc, adminUpdateUserCard, adminRequestTreasuryWithdrawal,
+      adminUpdateTreasuryStatus, createStaffMember, updateStaffMember, linkStaffUid,
+      deleteStaffMember, sendStaffPasswordReset,
+      saveIntegrationConfig, testIntegrationConnection, toggleIntegrationEnabled,
+      saveBlockchainWallet, toggleBlockchainWallet, deleteBlockchainWallet,
+      recordBlockchainDepositEvent, confirmAndCreditBlockchainEvent,
+      requestCustomerDepositAddress, saveCustodyWalletVault, requestCustodyTransfer,
+      decideCustodyTransfer, addBlockedAddress, removeBlockedAddress, recordLedgerEntry,
+      p2pOffers, userP2POrders, fetchP2POffers, fetchUserP2POrders, createP2POffer,
+      updateP2POfferStatus, openP2POrder, getP2POrder, markP2POrderPaid, releaseP2POrderEscrow,
+      cancelP2POrder, disputeP2POrder, resolveP2PDispute, fetchP2POrderMessages, sendP2POrderMessage,
+      seedInitialConfigIfMissing,
+    }),
+    [
+      authReady, user, profile, isAdmin, isSuperAdmin, isActiveStaff, staffRole, staffPermissions, hasPermission,
+      staffList, theme, toggleTheme, lang, setLang, t,
+      environment, setEnvironment, exchangeConfig, networks, integrations, integrationLogs,
+      blockchainWallets, blockchainEvents, custodyWallets, custodyTransfers, depositAddresses,
+      ledgerEntries, blockedAddresses, bankDetails,
+      transactions, allTransactions, savedWallets, sessions, notifications,
+      refunds, allRefunds, tickets, allTickets, allUsers, rateHistory,
+      treasuryWithdrawals, auditLogs, toasts, pushToast, dismissToast,
+      signInWithGoogle, signInWithEmail, registerWithEmail, resetPassword, logout,
+      createDeposit, registerCryptoDepositIntent, buyCryptoOrder, sellCryptoOrder, executeUniversalConvert,
+      sendCryptoWithdrawal, requestEurSepaWithdrawal, updateCardAction,
+      addSavedWallet, removeSavedWallet, revokeSession, updateAccountProfile, submitKyc,
+      markNotificationRead, markAllNotificationsRead, createSupportTicket, requestRefundForTx,
+      refreshAdminData, updateExchangeConfig, updateNetworkConfig, updateBankDetails,
+      adminUpdateTransactionStatus, adminUpdateRefundStatus, adminUpdateTicket,
+      adminUpdateUserKyc, adminUpdateUserCard, adminRequestTreasuryWithdrawal,
+      adminUpdateTreasuryStatus, createStaffMember, updateStaffMember, linkStaffUid,
+      deleteStaffMember, sendStaffPasswordReset,
+      saveIntegrationConfig, testIntegrationConnection, toggleIntegrationEnabled,
+      saveBlockchainWallet, toggleBlockchainWallet, deleteBlockchainWallet,
+      recordBlockchainDepositEvent, confirmAndCreditBlockchainEvent,
+      requestCustomerDepositAddress, saveCustodyWalletVault, requestCustodyTransfer,
+      decideCustodyTransfer, addBlockedAddress, removeBlockedAddress, recordLedgerEntry,
+      p2pOffers, userP2POrders, fetchP2POffers, fetchUserP2POrders, createP2POffer,
+      updateP2POfferStatus, openP2POrder, getP2POrder, markP2POrderPaid, releaseP2POrderEscrow,
+      cancelP2POrder, disputeP2POrder, resolveP2PDispute, fetchP2POrderMessages, sendP2POrderMessage,
+      seedInitialConfigIfMissing,
+    ],
+  );
+
+  return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
+};
+
+export function useApp(): AppContextValue {
+  const ctx = useContext(AppContext);
+  if (!ctx) throw new Error('useApp must be used inside AppProvider');
+  return ctx;
+}

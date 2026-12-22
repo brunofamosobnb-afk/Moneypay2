@@ -1,0 +1,202 @@
+import React, { useMemo, useState } from 'react';
+import { ArrowLeftRight, Repeat, ShieldAlert } from 'lucide-react';
+import { getWalletBalance, useApp } from '../../contexts/AppContext';
+import { AppView, CryptoCode, WalletCurrency } from '../../types';
+import { FEATURED_FIAT_CODES } from '../../lib/constants';
+import { formatCrypto, formatFiat, getCrossRate } from '../../lib/format';
+
+interface ConverterViewProps {
+  onNavigate: (view: AppView) => void;
+}
+
+const ALL_WALLETS: WalletCurrency[] = [...FEATURED_FIAT_CODES, 'USDT', 'USDC', 'ETH'];
+const isCrypto = (c: WalletCurrency) => c === 'USDT' || c === 'USDC' || c === 'ETH';
+
+export const ConverterView: React.FC<ConverterViewProps> = ({ onNavigate }) => {
+  const { profile, exchangeConfig, environment, executeUniversalConvert } = useApp();
+  const [fromCurrency, setFromCurrency] = useState<WalletCurrency>('AOA');
+  const [toCurrency, setToCurrency] = useState<WalletCurrency>('USDT');
+  const [amountInput, setAmountInput] = useState('10000');
+  const [busy, setBusy] = useState(false);
+
+  const pairRate = useMemo(
+    () => getCrossRate(fromCurrency, toCurrency, exchangeConfig),
+    [fromCurrency, toCurrency, exchangeConfig],
+  );
+
+  const amountFrom = Math.max(0, Number(amountInput.replace(/,/g, '.')) || 0);
+  const availFrom = getWalletBalance(profile, fromCurrency);
+  const grossTo = amountFrom * pairRate;
+  const feePct = exchangeConfig.conversionFeePct;
+  const toDigits = toCurrency === 'ETH' ? 6 : 2;
+  const netTo = Number((grossTo * (1 - feePct / 100)).toFixed(toDigits));
+  const insufficient = amountFrom > availFrom;
+
+  const swapPair = () => {
+    const prevFrom = fromCurrency;
+    setFromCurrency(toCurrency);
+    setToCurrency(prevFrom);
+  };
+
+  const formatAmt = (amt: number, curr: WalletCurrency) =>
+    isCrypto(curr) ? formatCrypto(amt, curr as CryptoCode) : formatFiat(amt, curr);
+
+  const handleConvert = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (fromCurrency === toCurrency || amountFrom <= 0 || insufficient || environment !== 'demo') return;
+    setBusy(true);
+    try {
+      const tx = await executeUniversalConvert({
+        fromCurrency,
+        toCurrency,
+        amountFrom,
+        lockedRate: pairRate,
+      });
+      if (tx) {
+        onNavigate('wallets');
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="max-w-3xl mx-auto space-y-6">
+      <div>
+        <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#0A192F] dark:text-white">
+          Conversor universal multi-ativo
+        </h1>
+        <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
+          Converte entre AOA, EUR, USD, GBP, BRL, MZN, ZAR, CAD, CHF, CNY, JPY, USDT, USDC e ETH com transparência de taxa e cotação.
+        </p>
+      </div>
+
+      {environment === 'production' && (
+        <div className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 p-4 flex items-start gap-3 text-xs text-amber-900 dark:text-amber-200">
+          <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
+          <span>Conversões reais aguardam liquidez institucional ativa no Modo Produção.</span>
+        </div>
+      )}
+
+      <form onSubmit={(e) => void handleConvert(e)} className="rounded-2xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-6 lg:p-8 space-y-4 shadow-sm">
+        <div className="rounded-xl bg-slate-50 dark:bg-[#07111F] border border-slate-200 dark:border-slate-800 p-5">
+          <div className="flex items-center justify-between text-xs text-slate-500 mb-2">
+            <span className="font-semibold uppercase tracking-wide">De</span>
+            <button
+              type="button"
+              onClick={() => setAmountInput(String(availFrom))}
+              className="font-mono text-emerald-700 dark:text-emerald-400 hover:underline tabular-nums"
+            >
+              Disponível: {formatAmt(availFrom, fromCurrency)}
+            </button>
+          </div>
+          <div className="flex items-center gap-3">
+            <input
+              type="number"
+              step="any"
+              min="0"
+              required
+              value={amountInput}
+              onChange={(e) => setAmountInput(e.target.value)}
+              className="w-full bg-transparent font-mono text-3xl font-semibold text-[#0A192F] dark:text-white tabular-nums focus:outline-none min-w-0"
+            />
+            <select
+              value={fromCurrency}
+              onChange={(e) => {
+                const next = e.target.value as WalletCurrency;
+                if (next === toCurrency) setToCurrency(fromCurrency);
+                setFromCurrency(next);
+              }}
+              className="px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0A192F] font-mono text-sm font-bold"
+            >
+              {ALL_WALLETS.map((c) => (
+                <option key={c} value={c}>{c}</option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="flex justify-center -my-2 relative z-10">
+          <button
+            type="button"
+            onClick={swapPair}
+            aria-label="Inverter moedas"
+            className="w-10 h-10 rounded-full bg-[#0A192F] dark:bg-emerald-600 text-white flex items-center justify-center border-4 border-white dark:border-[#0A192F] hover:scale-105 transition"
+          >
+            <Repeat className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="rounded-xl bg-slate-50 dark:bg-[#07111F] border border-slate-200 dark:border-slate-800 p-5">
+          <div className="flex items-center justify-between text-xs text-slate-500 mb-2">
+            <span className="font-semibold uppercase tracking-wide">Para (líquido estimado)</span>
+            <span className="font-mono tabular-nums">
+              1 {fromCurrency} = {pairRate.toFixed(pairRate < 0.01 ? 6 : 4)} {toCurrency}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-3">
+            <span className="font-mono text-3xl font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums truncate">
+              {netTo.toFixed(toDigits)}
+            </span>
+            <select
+              value={toCurrency}
+              onChange={(e) => {
+                const next = e.target.value as WalletCurrency;
+                if (next === fromCurrency) setFromCurrency(toCurrency);
+                setToCurrency(next);
+              }}
+              className="px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0A192F] font-mono text-sm font-bold"
+            >
+              {ALL_WALLETS.map((c) => (
+                <option key={c} value={c}>{c}</option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-2 text-xs">
+          <div className="flex justify-between">
+            <span className="text-slate-500">Valor bruto</span>
+            <span className="font-mono tabular-nums">{formatAmt(grossTo, toCurrency)}</span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-slate-500">Comissão ({feePct}%)</span>
+            <span className="font-mono tabular-nums">− {formatAmt(grossTo - netTo, toCurrency)}</span>
+          </div>
+          <div className="flex justify-between font-bold text-sm pt-2 border-t border-slate-100 dark:border-slate-800">
+            <span>Líquido a creditar</span>
+            <span className="font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+              {formatAmt(netTo, toCurrency)}
+            </span>
+          </div>
+        </div>
+
+        {insufficient && environment === 'demo' && (
+          <div className="flex items-center justify-between gap-3 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 p-3 text-xs text-amber-800 dark:text-amber-200">
+            <span>Saldo {fromCurrency} insuficiente para este montante.</span>
+            <button
+              type="button"
+              onClick={() => onNavigate('deposit')}
+              className="font-semibold underline shrink-0"
+            >
+              Adicionar fundos
+            </button>
+          </div>
+        )}
+
+        <button
+          type="submit"
+          disabled={busy || !exchangeConfig.isActive || insufficient || environment === 'production' || amountFrom <= 0}
+          className="w-full py-3.5 rounded-lg bg-[#0A192F] dark:bg-emerald-600 text-white text-sm font-semibold hover:opacity-90 transition disabled:opacity-50 inline-flex items-center justify-center gap-2"
+        >
+          <ArrowLeftRight className="w-4 h-4" />
+          {busy
+            ? 'A converter...'
+            : environment === 'production'
+            ? 'Indisponível em Produção'
+            : `Converter ${fromCurrency} → ${toCurrency}`}
+        </button>
+      </form>
+    </div>
+  );
+};

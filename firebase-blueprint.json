@@ -1,0 +1,301 @@
+{
+  "entities": {
+    "ExchangeConfig": {
+      "title": "ExchangeConfig",
+      "description": "Global multi-currency exchange rates, fixed 3% purchase fee, margins, fees, and per-asset limits managed by Admin/Super Admin.",
+      "type": "object",
+      "properties": {
+        "buyRateAoa": { "type": "number" },
+        "sellRateAoa": { "type": "number" },
+        "marginType": { "type": "string", "enum": ["fixed", "percent"] },
+        "fixedMarginAoa": { "type": "number" },
+        "percentMargin": { "type": "number" },
+        "conversionFeePct": { "type": "number" },
+        "feePurchasePct": { "type": "number" },
+        "operationalCostAoa": { "type": "number" },
+        "feeVisaPct": { "type": "number" },
+        "feeMastercardPct": { "type": "number" },
+        "feeBankTransferPct": { "type": "number" },
+        "feeSepaPct": { "type": "number" },
+        "feeApplePayPct": { "type": "number" },
+        "usdcPriceUsd": { "type": "number" },
+        "btcPriceUsd": { "type": "number" },
+        "ethPriceUsd": { "type": "number" },
+        "solPriceUsd": { "type": "number" },
+        "bnbPriceUsd": { "type": "number" },
+        "trxPriceUsd": { "type": "number" },
+        "xrpPriceUsd": { "type": "number" },
+        "eurPerUsd": { "type": "number" },
+        "gbpPerUsd": { "type": "number" },
+        "minDepositAoa": { "type": "number" },
+        "maxDepositAoa": { "type": "number" },
+        "minPurchaseEur": { "type": "number" },
+        "maxPurchaseEur": { "type": "number" },
+        "minPurchaseUsd": { "type": "number" },
+        "maxPurchaseUsd": { "type": "number" },
+        "minConversionAoa": { "type": "number" },
+        "maxConversionAoa": { "type": "number" },
+        "minWithdrawUsdt": { "type": "number" },
+        "maxWithdrawUsdt": { "type": "number" },
+        "minWithdrawUsdc": { "type": "number" },
+        "maxWithdrawUsdc": { "type": "number" },
+        "minWithdrawEur": { "type": "number" },
+        "maxWithdrawEur": { "type": "number" },
+        "quoteLockSeconds": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "scheduledRate": { "type": "number" },
+        "scheduledAt": { "type": "string", "maxLength": 64 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "lastReason": { "type": "string", "maxLength": 300 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "buyRateAoa", "sellRateAoa", "marginType", "fixedMarginAoa", "percentMargin",
+        "conversionFeePct", "operationalCostAoa", "feeVisaPct", "feeMastercardPct",
+        "feeBankTransferPct", "minDepositAoa", "maxDepositAoa", "minConversionAoa",
+        "maxConversionAoa", "quoteLockSeconds", "isActive", "updatedBy", "lastReason", "updatedAt"
+      ]
+    },
+    "Integration": {
+      "title": "Integration",
+      "description": "External provider integration metadata (never stores raw API secrets, private keys, or CVVs).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "enum": ["payments", "banking", "cards", "crypto", "compliance", "custody", "blockchain"] },
+        "description": { "type": "string", "maxLength": 320 },
+        "providerName": { "type": "string", "maxLength": 80 },
+        "apiBaseUrl": { "type": "string", "maxLength": 240 },
+        "publicKeyOrClientId": { "type": "string", "maxLength": 160 },
+        "webhookUrl": { "type": "string", "maxLength": 240 },
+        "webhookStatus": { "type": "string", "enum": ["not_configured", "awaiting_secret", "active", "error"] },
+        "supportedNetworks": { "type": "array" },
+        "secretEnvVarName": { "type": "string", "maxLength": 80 },
+        "secretConfigured": { "type": "boolean" },
+        "environment": { "type": "string", "enum": ["sandbox", "production"] },
+        "enabled": { "type": "boolean" },
+        "connectionState": { "type": "string", "enum": ["not_configured", "pending_integration", "connected", "error", "disabled"] },
+        "lastTestedAt": { "type": "string", "format": "date-time" },
+        "lastSyncAt": { "type": "string", "format": "date-time" },
+        "lastTestMessage": { "type": "string", "maxLength": 300 },
+        "lastError": { "type": "string", "maxLength": 300 },
+        "updatedBy": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "category", "description", "secretEnvVarName", "secretConfigured", "environment", "enabled", "connectionState", "updatedBy", "updatedAt"]
+    },
+    "BlockchainWallet": {
+      "title": "BlockchainWallet",
+      "description": "Public deposit wallet configuration per crypto and blockchain network (empty until configured with real custody address).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "asset": { "type": "string", "enum": ["USDT", "USDC", "BTC", "ETH", "SOL", "BNB", "TRX", "XRP"] },
+        "networkCode": { "type": "string", "maxLength": 20 },
+        "networkName": { "type": "string", "maxLength": 64 },
+        "depositAddress": { "type": "string", "maxLength": 140 },
+        "memoTag": { "type": "string", "maxLength": 64 },
+        "minDeposit": { "type": "number" },
+        "confirmationsRequired": { "type": "number" },
+        "networkFee": { "type": "number" },
+        "enabled": { "type": "boolean" },
+        "monitorMode": { "type": "string", "enum": ["manual_verification", "custody_webhook", "rpc_indexer"] },
+        "monitorStatus": { "type": "string", "enum": ["not_configured", "awaiting_provider", "active", "error"] },
+        "instructions": { "type": "string", "maxLength": 400 },
+        "updatedBy": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "asset", "networkCode", "networkName", "depositAddress", "minDeposit", "confirmationsRequired", "networkFee", "enabled", "monitorMode", "monitorStatus", "instructions", "updatedBy", "updatedAt"]
+    },
+    "BlockchainDepositEvent": {
+      "title": "BlockchainDepositEvent",
+      "description": "On-chain deposit detection and anti-duplication ledger keyed by txHash + networkCode.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "txHash": { "type": "string", "maxLength": 140 },
+        "asset": { "type": "string", "enum": ["USDT", "USDC", "BTC", "ETH", "SOL", "BNB", "TRX", "XRP"] },
+        "networkCode": { "type": "string", "maxLength": 20 },
+        "toAddress": { "type": "string", "maxLength": 140 },
+        "amount": { "type": "number" },
+        "confirmations": { "type": "number" },
+        "requiredConfirmations": { "type": "number" },
+        "matchedUserId": { "type": "string", "maxLength": 128 },
+        "matchedUserEmail": { "type": "string", "maxLength": 160 },
+        "matchedTxId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["detected", "confirming", "confirmed_credited", "wrong_network", "duplicate_blocked", "unmatched"] },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdBy": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "txHash", "asset", "networkCode", "toAddress", "amount", "confirmations", "requiredConfirmations", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "NetworkConfig": {
+      "title": "NetworkConfig",
+      "description": "Blockchain network configuration for multi-crypto deposits and withdrawals.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 64 },
+        "code": { "type": "string", "maxLength": 16 },
+        "standard": { "type": "string", "maxLength": 16 },
+        "feeUsdt": { "type": "number" },
+        "feeUsdc": { "type": "number" },
+        "feeEth": { "type": "number" },
+        "depositAddress": { "type": "string", "maxLength": 140 },
+        "supportedAssets": { "type": "array" },
+        "estimatedTime": { "type": "string", "maxLength": 40 },
+        "addressHint": { "type": "string", "maxLength": 80 },
+        "enabled": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "code", "standard", "feeUsdt", "estimatedTime", "addressHint", "enabled", "updatedAt"]
+    },
+    "BankDetailsConfig": {
+      "title": "BankDetailsConfig",
+      "description": "Provider-supplied bank transfer and SEPA configuration.",
+      "type": "object",
+      "properties": {
+        "bankName": { "type": "string", "maxLength": 120 },
+        "accountHolder": { "type": "string", "maxLength": 140 },
+        "iban": { "type": "string", "maxLength": 64 },
+        "accountNumber": { "type": "string", "maxLength": 64 },
+        "swift": { "type": "string", "maxLength": 32 },
+        "sepaBankName": { "type": "string", "maxLength": 120 },
+        "sepaAccountHolder": { "type": "string", "maxLength": 140 },
+        "sepaIban": { "type": "string", "maxLength": 64 },
+        "sepaBic": { "type": "string", "maxLength": 32 },
+        "sepaConfigured": { "type": "boolean" },
+        "instructions": { "type": "string", "maxLength": 500 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["bankName", "accountHolder", "instructions", "updatedAt"]
+    },
+    "AdminMember": {
+      "title": "AdminMember",
+      "description": "Authoritative RBAC record for admins and employees (never stores passwords).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "role": { "type": "string", "enum": ["super_admin", "admin", "ops_admin", "finance_manager", "support_agent", "auditor", "kyc_verifier"] },
+        "permissions": { "type": "array" },
+        "active": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "role", "createdAt"]
+    },
+    "StaffInvite": {
+      "title": "StaffInvite",
+      "description": "Employee directory and permission record managed by Super Admin (never stores plaintext passwords).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "linkedUid": { "type": "string", "maxLength": 128 },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "role": { "type": "string", "enum": ["super_admin", "admin", "finance_manager", "support_agent", "auditor", "kyc_verifier"] },
+        "permissions": { "type": "array" },
+        "status": { "type": "string", "enum": ["active", "blocked", "invited"] },
+        "createdBy": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "fullName", "email", "role", "permissions", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "CustodyWalletVault": {
+      "title": "CustodyWalletVault",
+      "description": "Hot, Warm, and Cold custody vault policy configuration (never stores private keys or seeds).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 120 },
+        "tier": { "type": "string", "enum": ["hot", "warm", "cold"] },
+        "provider": { "type": "string", "enum": ["bitgo", "fireblocks", "none"] },
+        "asset": { "type": "string", "enum": ["USDT", "USDC", "BTC", "ETH", "SOL", "BNB", "TRX", "XRP"] },
+        "networkCode": { "type": "string", "maxLength": 20 },
+        "environment": { "type": "string", "enum": ["sandbox", "production"] },
+        "externalWalletId": { "type": "string", "maxLength": 120 },
+        "publicAddress": { "type": "string", "maxLength": 140 },
+        "operationalLimit": { "type": "number" },
+        "alertThresholdMin": { "type": "number" },
+        "alertThresholdMax": { "type": "number" },
+        "requiredApprovals": { "type": "number" },
+        "transferPolicy": { "type": "string", "maxLength": 400 },
+        "autoReplenishEnabled": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "updatedBy": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "tier", "provider", "asset", "networkCode", "environment", "operationalLimit", "requiredApprovals", "transferPolicy", "active", "updatedBy", "updatedAt"]
+    },
+    "CustodyTransferRequest": {
+      "title": "CustodyTransferRequest",
+      "description": "Approval-gated liquidity transfer request between Hot, Warm, and Cold vaults.",
+      "type": "object",
+      "required": ["id", "fromVaultId", "fromTier", "toVaultId", "toTier", "asset", "networkCode", "amount", "reason", "environment", "status", "requestedByUid", "requestedByEmail", "approvalsCount", "requiredApprovals", "approvedByEmails", "createdAt", "updatedAt"]
+    },
+    "CustomerDepositAddress": {
+      "title": "CustomerDepositAddress",
+      "description": "Per-customer real deposit address issued by an institutional custody provider.",
+      "type": "object",
+      "required": ["id", "ownerId", "asset", "networkCode", "networkName", "provider", "environment", "address", "status", "createdAt", "updatedAt"]
+    },
+    "LedgerEntry": {
+      "title": "LedgerEntry",
+      "description": "Immutable double-entry financial ledger line (debit/credit balanced, never edited or deleted).",
+      "type": "object",
+      "required": ["id", "operationId", "entryType", "debitAccount", "creditAccount", "asset", "amount", "environment", "reference", "description", "actorUid", "actorEmail", "createdAt"]
+    },
+    "BlockedAddress": {
+      "title": "BlockedAddress",
+      "description": "Antifraud and sanctions blocklist for crypto withdrawal destinations.",
+      "type": "object",
+      "required": ["id", "address", "networkCode", "reason", "addedByEmail", "createdAt"]
+    },
+    "P2POffer": {
+      "title": "P2POffer",
+      "description": "Peer-to-peer trading ad with exchange rate in AOA, limits, and local Angola bank rails.",
+      "type": "object",
+      "required": ["id", "creatorId", "type", "asset", "priceAoa", "totalAmount", "availableAmount", "minAoa", "maxAoa", "status", "createdAt"]
+    },
+    "P2POrder": {
+      "title": "P2POrder",
+      "description": "P2P order with double-entry escrow hold, 20-min countdown, proof upload, and release lifecycle.",
+      "type": "object",
+      "required": ["id", "offerId", "orderType", "asset", "cryptoAmount", "priceAoa", "fiatAmountAoa", "buyerId", "sellerId", "status", "expiresAt", "idempotencyKey", "createdAt"]
+    },
+    "P2PMessage": {
+      "title": "P2PMessage",
+      "description": "Real-time communication message or payment proof in a P2P order.",
+      "type": "object",
+      "required": ["id", "orderId", "senderId", "senderName", "text", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/config/exchange": { "schema": { "$ref": "#/entities/ExchangeConfig" }, "description": "Singleton exchange configuration." },
+    "/config/bankDetails": { "schema": { "$ref": "#/entities/BankDetailsConfig" }, "description": "Provider bank transfer and SEPA details." },
+    "/integrations/{integrationId}": { "schema": { "$ref": "#/entities/Integration" }, "description": "External service integration configuration (no secrets stored)." },
+    "/integrationLogs/{logId}": { "schema": { "type": "object" }, "description": "Immutable history log of integration configuration changes and connection tests." },
+    "/blockchainWallets/{walletId}": { "schema": { "$ref": "#/entities/BlockchainWallet" }, "description": "Public deposit wallet configurations per crypto and network." },
+    "/blockchainEvents/{eventId}": { "schema": { "$ref": "#/entities/BlockchainDepositEvent" }, "description": "On-chain deposit detection and anti-duplication ledger." },
+    "/custodyWallets/{walletId}": { "schema": { "$ref": "#/entities/CustodyWalletVault" }, "description": "Hot, Warm, and Cold custody vaults and security policies." },
+    "/custodyTransfers/{transferId}": { "schema": { "$ref": "#/entities/CustodyTransferRequest" }, "description": "Approval-gated transfers between custody tiers." },
+    "/depositAddresses/{addressId}": { "schema": { "$ref": "#/entities/CustomerDepositAddress" }, "description": "Individual customer deposit addresses provisioned by custody provider." },
+    "/ledgerEntries/{entryId}": { "schema": { "$ref": "#/entities/LedgerEntry" }, "description": "Immutable central double-entry financial ledger." },
+    "/blockedAddresses/{docId}": { "schema": { "$ref": "#/entities/BlockedAddress" }, "description": "Antifraud blocklist of prohibited withdrawal addresses." },
+    "/networks/{networkId}": { "schema": { "$ref": "#/entities/NetworkConfig" }, "description": "Blockchain network definitions and fees." },
+    "/admins/{uid}": { "schema": { "$ref": "#/entities/AdminMember" }, "description": "Authoritative RBAC allowlist for admins and staff." },
+    "/staff/{staffId}": { "schema": { "$ref": "#/entities/StaffInvite" }, "description": "Employee directory and permission templates." },
+    "/p2p_offers/{offerId}": { "schema": { "$ref": "#/entities/P2POffer" }, "description": "Public and verified P2P trading offers." },
+    "/p2p_orders/{orderId}": { "schema": { "$ref": "#/entities/P2POrder" }, "description": "P2P escrow orders." },
+    "/p2p_messages/{messageId}": { "schema": { "$ref": "#/entities/P2PMessage" }, "description": "P2P order chat and payment proof messages." }
+  }
+}
