@@ -53235,10 +53235,10 @@ var AppProvider = ({ children }) => {
 				const profileRef = Ye(db, "users", firebaseUser.uid);
 				if (!(await getDoc(profileRef)).exists()) await setDoc(profileRef, {
 					uid: firebaseUser.uid,
-					fullName: (firebaseUser.displayName || firebaseUser.email?.split("@")[0] || "Cliente MONEY PAY").slice(0, 120),
-					email: (firebaseUser.email || "").slice(0, 160),
+					fullName: (firebaseUser.displayName?.trim() || firebaseUser.email?.split("@")[0]?.trim() || "Cliente MONEY PAY").slice(0, 120),
+					email: (firebaseUser.email || "").trim().slice(0, 160),
 					phone: "",
-					preferredLang: lang,
+					preferredLang: lang === "en" ? "en" : "pt",
 					kycStatus: "unverified",
 					cardStatus: "not_issued",
 					twoFactorEnabled: false,
@@ -54516,37 +54516,107 @@ var AppProvider = ({ children }) => {
 				kycSelfieConfirmed: Boolean(selfieConfirmed),
 				updatedAt: serverTimestamp()
 			};
+			let currentOp = `getDoc(users/${user.uid})`;
+			let sentKeys = [];
+			let docDiagnostic = "";
 			try {
 				const existingSnap = await withTimeout(getDoc(userRef), 15e3, "Tempo esgotado (15s) ao verificar o perfil no Firestore.");
-				if (!existingSnap.exists()) await withTimeout(setDoc(userRef, {
-					uid: user.uid,
-					email: (user.email || "").trim().slice(0, 160),
-					phone: (profile?.phone || "").trim().slice(0, 32),
-					preferredLang: safeLang,
-					cardStatus: "not_issued",
-					twoFactorEnabled: Boolean(profile?.twoFactorEnabled),
-					phoneVerified: Boolean(profile?.phoneVerified),
-					emailVerified: Boolean(user.emailVerified),
-					role: bootstrapped ? "super_admin" : "customer",
-					balanceAoa: 0,
-					reservedAoa: 0,
-					balanceEur: 0,
-					reservedEur: 0,
-					balanceUsd: 0,
-					reservedUsd: 0,
-					balanceGbp: 0,
-					reservedGbp: 0,
-					balanceUsdt: 0,
-					reservedUsdt: 0,
-					balanceUsdc: 0,
-					reservedUsdc: 0,
-					balanceEth: 0,
-					reservedEth: 0,
-					createdAt: serverTimestamp(),
-					...kycPayload
-				}), 2e4, "Tempo esgotado (20s) ao criar o perfil KYC no Firestore.");
-				else {
+				if (!existingSnap.exists()) {
+					const createPayload = {
+						uid: user.uid,
+						email: (user.email || "").trim().slice(0, 160),
+						phone: (profile?.phone || "").trim().slice(0, 32),
+						preferredLang: safeLang,
+						cardStatus: "not_issued",
+						twoFactorEnabled: Boolean(profile?.twoFactorEnabled),
+						phoneVerified: Boolean(profile?.phoneVerified),
+						emailVerified: Boolean(user.emailVerified),
+						role: bootstrapped ? "super_admin" : "customer",
+						balanceAoa: 0,
+						reservedAoa: 0,
+						balanceEur: 0,
+						reservedEur: 0,
+						balanceUsd: 0,
+						reservedUsd: 0,
+						balanceGbp: 0,
+						reservedGbp: 0,
+						balanceUsdt: 0,
+						reservedUsdt: 0,
+						balanceUsdc: 0,
+						reservedUsdc: 0,
+						balanceEth: 0,
+						reservedEth: 0,
+						createdAt: serverTimestamp(),
+						...kycPayload
+					};
+					currentOp = `setDoc(users/${user.uid})`;
+					sentKeys = Object.keys(createPayload);
+					await withTimeout(setDoc(userRef, createPayload), 2e4, "Tempo esgotado (20s) ao criar o perfil KYC no Firestore.");
+				} else {
 					const existingData = existingSnap.data();
+					const missingRequired = [
+						"uid",
+						"fullName",
+						"email",
+						"phone",
+						"preferredLang",
+						"kycStatus",
+						"twoFactorEnabled",
+						"phoneVerified",
+						"emailVerified",
+						"role",
+						"balanceAoa",
+						"reservedAoa",
+						"balanceUsdt",
+						"reservedUsdt",
+						"createdAt",
+						"updatedAt"
+					].filter((k) => !(k in existingData));
+					const allowedProfileKeys = /* @__PURE__ */ new Set([
+						"uid",
+						"fullName",
+						"email",
+						"phone",
+						"dateOfBirth",
+						"country",
+						"preferredLang",
+						"kycStatus",
+						"kycDocumentType",
+						"kycDocumentNumber",
+						"kycDocumentFileName",
+						"kycFrontUrl",
+						"kycBackUrl",
+						"kycSelfieUrl",
+						"kycSelfieConfirmed",
+						"cardStatus",
+						"cardLast4",
+						"cardExpiry",
+						"cardIssuerAuthorized",
+						"twoFactorEnabled",
+						"phoneVerified",
+						"emailVerified",
+						"role",
+						"balanceAoa",
+						"reservedAoa",
+						"balanceEur",
+						"reservedEur",
+						"balanceUsd",
+						"reservedUsd",
+						"balanceGbp",
+						"reservedGbp",
+						"balanceUsdt",
+						"reservedUsdt",
+						"balanceUsdc",
+						"reservedUsdc",
+						"balanceEth",
+						"reservedEth",
+						"extraBalances",
+						"extraReserved",
+						"createdAt",
+						"updatedAt"
+					]);
+					const extraKeys = Object.keys(existingData).filter((k) => !allowedProfileKeys.has(k));
+					if (missingRequired.length > 0 || extraKeys.length > 0) docDiagnostic = ` [Doc existente: em falta=(${missingRequired.join(", ") || "nenhum"}), extras=(${extraKeys.join(", ") || "nenhum"})]`;
 					const updatePayload = { ...kycPayload };
 					if (bootstrapped) {
 						if (typeof existingData.uid !== "string") updatePayload.uid = user.uid;
@@ -54562,22 +54632,51 @@ var AppProvider = ({ children }) => {
 						if (typeof existingData.balanceUsdt !== "number") updatePayload.balanceUsdt = 0;
 						if (typeof existingData.reservedUsdt !== "number") updatePayload.reservedUsdt = 0;
 					}
+					currentOp = `updateDoc(users/${user.uid})`;
+					sentKeys = Object.keys(updatePayload);
 					await withTimeout(updateDoc(userRef, updatePayload), 2e4, "Tempo esgotado (20s) ao gravar os dados no Firestore. Verifica a ligação e se a base Firestore está ativa no projeto Firebase.");
+				}
+				const notifId = makeSafeId("ntf");
+				const notifPayload = {
+					id: notifId,
+					ownerId: user.uid,
+					title: "KYC submetido para análise".slice(0, 100),
+					message: "A equipa de conformidade irá analisar a tua identidade e fotografias.".slice(0, 320),
+					category: "security",
+					read: false,
+					createdAt: serverTimestamp()
+				};
+				currentOp = `setDoc(notifications/${notifId})`;
+				sentKeys = Object.keys(notifPayload);
+				try {
+					await withTimeout(setDoc(Ye(db, "notifications", notifId), notifPayload), 1e4, "Tempo esgotado ao registar notificação.");
+				} catch (notifErr) {
+					const notifCode = typeof notifErr === "object" && notifErr !== null && "code" in notifErr ? String(notifErr.code) : "";
+					console.warn("Notification write warning after KYC save:", {
+						op: currentOp,
+						code: notifCode,
+						error: notifErr
+					});
 				}
 			} catch (fsErr) {
 				const fsCode = typeof fsErr === "object" && fsErr !== null && "code" in fsErr ? String(fsErr.code) : "";
 				if (fsCode === "permission-denied") {
 					console.error("KYC Firestore permission-denied:", {
+						op: currentOp,
+						sentKeys,
 						uid: user.uid,
 						email: user.email,
 						emailVerified: user.emailVerified,
+						docDiagnostic,
 						error: fsErr
 					});
-					throw new Error("Permissão negada pelo Firestore ao gravar o KYC. Confirma que as regras de firestore.rules atualizadas (linha 840 com kycFrontUrl/kycBackUrl/kycSelfieUrl) estão publicadas no projeto brunofamoso-cd74b e que o documento do utilizador não tem campos inválidos.");
-				} else if (fsCode === "unavailable") throw new Error("Não foi possível ligar ao Firestore. Verifica a tua ligação à internet e tenta novamente.");
-				else throw fsErr;
+					throw new Error(`Permissão negada em ${currentOp} (chaves: ${sentKeys.join(", ")}).${docDiagnostic} Confirma se o firestore.rules atualizado (incluindo kycFrontUrl, kycBackUrl e kycSelfieUrl na linha 840) está publicado no Firebase.`);
+				} else if (fsCode === "unavailable") throw new Error(`Não foi possível ligar ao Firestore durante ${currentOp}. Verifica a tua ligação à internet e tenta novamente.`);
+				else {
+					const errText = fsErr instanceof Error ? fsErr.message : String(fsErr);
+					throw new Error(`Falha em ${currentOp}: ${errText}`);
+				}
 			}
-			createNotification(user.uid, "KYC submetido para análise", "A equipa de conformidade irá analisar a tua identidade e fotografias.", "security");
 			pushToast({
 				type: "success",
 				title: "KYC submetido com sucesso."
@@ -54595,7 +54694,6 @@ var AppProvider = ({ children }) => {
 		user,
 		profile,
 		lang,
-		createNotification,
 		pushToast
 	]);
 	const markNotificationRead = import_react$1.useCallback(async (notifId) => {
