@@ -71,17 +71,11 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// Read Firebase projectId strictly from public applet config (no secrets)
-let firebaseProjectId = '';
-try {
-  const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
-  if (fs.existsSync(cfgPath)) {
-    const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { projectId?: string };
-    firebaseProjectId = raw.projectId || '';
-  }
-} catch {
-  firebaseProjectId = '';
-}
+// Read Firebase projectId from env override (if provided) or default to brunofamoso-cd74b
+const firebaseProjectId =
+  process.env.FIREBASE_PROJECT_ID?.trim() ||
+  process.env.VITE_FIREBASE_PROJECT_ID?.trim() ||
+  'brunofamoso-cd74b';
 
 interface RawBodyRequest extends Request {
   rawBody?: Buffer;

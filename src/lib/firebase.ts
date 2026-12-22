@@ -1,12 +1,44 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
-import firebaseConfig from '../../firebase-applet-config.json';
 import { OperationType } from '../types';
+
+const defaultFirebaseConfig = {
+  apiKey: 'AIzaSyALLreZ4JeKrY8H2LuvIIgNtkhZahXsai0',
+  authDomain: 'brunofamoso-cd74b.firebaseapp.com',
+  projectId: 'brunofamoso-cd74b',
+  storageBucket: 'brunofamoso-cd74b.firebasestorage.app',
+  messagingSenderId: '418811455677',
+  appId: '1:418811455677:web:0ba8a54c894bd3d68d6fd4',
+  measurementId: 'G-CEG47LF9KY',
+};
+
+const envProjectId = import.meta.env.VITE_FIREBASE_PROJECT_ID?.trim();
+const envApiKey = import.meta.env.VITE_FIREBASE_API_KEY?.trim();
+const useCustomEnvConfig = Boolean(envProjectId && envApiKey);
+
+const firebaseConfig = useCustomEnvConfig
+  ? {
+      apiKey: envApiKey!,
+      authDomain:
+        import.meta.env.VITE_FIREBASE_AUTH_DOMAIN?.trim() || `${envProjectId}.firebaseapp.com`,
+      projectId: envProjectId!,
+      storageBucket:
+        import.meta.env.VITE_FIREBASE_STORAGE_BUCKET?.trim() ||
+        `${envProjectId}.firebasestorage.app`,
+      messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID?.trim() || '',
+      appId: import.meta.env.VITE_FIREBASE_APP_ID?.trim() || '',
+      measurementId: import.meta.env.VITE_FIREBASE_MEASUREMENT_ID?.trim() || '',
+    }
+  : defaultFirebaseConfig;
+
+const firestoreDatabaseId = import.meta.env.VITE_FIREBASE_DATABASE_ID?.trim() || '';
 
 const app = initializeApp(firebaseConfig);
 export { firebaseConfig };
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const db = firestoreDatabaseId
+  ? getFirestore(app, firestoreDatabaseId)
+  : getFirestore(app);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
