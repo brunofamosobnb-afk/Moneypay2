@@ -5,6 +5,7 @@ import {
   Bot,
   CheckCircle2,
   ChevronDown,
+  Headphones,
   HelpCircle,
   LifeBuoy,
   Loader2,
@@ -16,7 +17,8 @@ import {
   User,
 } from 'lucide-react';
 import { useApp } from '../../contexts/AppContext';
-import { auth, db } from '../../lib/firebase';
+import { db } from '../../lib/firebase';
+import { askSupportAI } from '../../lib/aiClient';
 import { SupportChatMessage, SupportTicket, TicketCategory } from '../../types';
 import { FAQ_ITEMS } from '../../lib/constants';
 import { formatDateTime, statusLabelPt } from '../../lib/format';
@@ -260,39 +262,20 @@ export const SupportView: React.FC = () => {
     setAiLoading(true);
 
     try {
-      const idToken = await auth.currentUser?.getIdToken();
-      if (!idToken) {
-        setAiError('Sessão inválida. Inicie sessão novamente para usar o Assistente IA.');
-        return;
-      }
-
-      const res = await fetch('/api/ai/support', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
+      const data = await askSupportAI({
+        message: clean,
+        history: nextTurns
+          .filter((m) => m.id !== 'ai-welcome')
+          .slice(-8)
+          .map((m) => ({ role: m.role, text: m.text })),
+        userContext: {
+          displayName: profile?.fullName,
+          kycStatus: profile?.kycStatus,
+          cardStatus: profile?.cardStatus,
         },
-        body: JSON.stringify({
-          message: clean,
-          history: nextTurns
-            .filter((m) => m.id !== 'ai-welcome')
-            .slice(-8)
-            .map((m) => ({ role: m.role, text: m.text })),
-          userContext: {
-            displayName: profile?.fullName,
-            kycStatus: profile?.kycStatus,
-            cardStatus: profile?.cardStatus,
-          },
-        }),
       });
 
-      const data = (await res.json().catch(() => ({}))) as {
-        ok?: boolean;
-        reply?: string;
-        error?: string;
-      };
-
-      if (!res.ok || !data.ok || !data.reply) {
+      if (!data.ok || !data.reply) {
         setAiError(data.error || 'Não foi possível responder agora. Pode abrir um ticket com o suporte humano.');
         return;
       }
@@ -322,45 +305,34 @@ export const SupportView: React.FC = () => {
 
   return (
     <div className="space-y-5">
-      {/* Top 2-Tab Switcher: Assistente IA 24/7 vs Atendimento Humano */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="inline-flex flex-wrap gap-1.5 p-1 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0A192F]">
+      {/* Top 2-Tab Bar — prominently visible above tickets and chat */}
+      <div className="rounded-2xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-2 shadow-xs">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
           <button
             type="button"
             onClick={() => setSupportTab('ai')}
-            className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition whitespace-nowrap ${
+            className={`inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl text-sm font-bold transition whitespace-nowrap ${
               supportTab === 'ai'
-                ? 'bg-[#0A192F] text-white dark:bg-emerald-600'
-                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                ? 'bg-emerald-600 text-white shadow-sm'
+                : 'bg-slate-50 dark:bg-[#07111F] text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
             }`}
           >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>Assistente IA MONEY PAY (24/7)</span>
+            <Sparkles className="w-4 h-4 shrink-0" />
+            <span>Assistente IA 24/7</span>
           </button>
           <button
             type="button"
             onClick={openHumanSupport}
-            className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition whitespace-nowrap ${
+            className={`inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl text-sm font-bold transition whitespace-nowrap ${
               supportTab === 'human'
-                ? 'bg-[#0A192F] text-white dark:bg-emerald-600'
-                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                ? 'bg-[#0A192F] dark:bg-emerald-600 text-white shadow-sm'
+                : 'bg-slate-50 dark:bg-[#07111F] text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
             }`}
           >
-            <LifeBuoy className="w-3.5 h-3.5" />
-            <span>Atendimento Humano (Ticket Admin)</span>
+            <Headphones className="w-4 h-4 shrink-0" />
+            <span>Atendimento Humano (Tickets)</span>
           </button>
         </div>
-
-        {supportTab === 'ai' && (
-          <button
-            type="button"
-            onClick={openHumanSupport}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-xs transition whitespace-nowrap"
-          >
-            <LifeBuoy className="w-3.5 h-3.5" />
-            <span>Falar com Especialista Humano</span>
-          </button>
-        )}
       </div>
 
       {supportTab === 'ai' ? (

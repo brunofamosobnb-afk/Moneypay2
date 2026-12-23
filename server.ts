@@ -1376,6 +1376,65 @@ app.post('/api/ai/support', requireFirebaseAuth, async (req: Request, res: Respo
   });
 });
 
+// POST /api/chat - Unified AI route matching Vercel serverless /api/chat
+app.post('/api/chat', requireFirebaseAuth, async (req: Request, res: Response) => {
+  const authUser = (req as Request & { authUser?: { uid: string; email?: string } }).authUser;
+  const uid = authUser?.uid || getClientIp(req);
+  const rl = checkRateLimit(`ai_chat:${uid}`, 30, 60_000);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSec));
+    res.status(429).json({ ok: false, error: 'Limite de pedidos à IA atingido. Aguarde um minuto.' });
+    return;
+  }
+
+  const b = (req.body || {}) as {
+    mode?: 'support' | 'admin-copilot';
+    message?: string;
+    history?: AiChatTurn[];
+    userContext?: { displayName?: string; kycStatus?: string; cardStatus?: string };
+    context?: AdminCopilotContext;
+  };
+
+  if (b.mode === 'admin-copilot') {
+    const email = (authUser?.email || '').trim().toLowerCase();
+    if (email !== 'brunofamosobnb@gmail.com') {
+      res.status(403).json({
+        ok: false,
+        error: 'Acesso restrito exclusivamente ao Super Administrador.',
+      });
+      return;
+    }
+    if (!b.context || typeof b.context !== 'object') {
+      res.status(400).json({ ok: false, error: 'Contexto do painel Admin em falta.' });
+      return;
+    }
+    const result = await runAdminCopilot({
+      message: String(b.message || ''),
+      history: Array.isArray(b.history) ? b.history : [],
+      context: b.context,
+    });
+    res.status(result.httpStatus).json({
+      ok: result.ok,
+      reply: result.reply,
+      proposal: result.proposal ?? null,
+      error: result.error,
+    });
+    return;
+  }
+
+  const result = await runSupportAssistant({
+    message: String(b.message || ''),
+    history: Array.isArray(b.history) ? b.history : [],
+    userContext: b.userContext,
+  });
+
+  res.status(result.httpStatus).json({
+    ok: result.ok,
+    reply: result.reply,
+    error: result.error,
+  });
+});
+
 // POST /api/ai/admin-copilot - Super Admin exclusive AI Copilot with structured JSON proposals
 app.post('/api/ai/admin-copilot', requireFirebaseAuth, async (req: Request, res: Response) => {
   const authUser = (req as Request & { authUser?: { uid: string; email?: string } }).authUser;

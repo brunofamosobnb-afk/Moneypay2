@@ -11,7 +11,7 @@ import {
   User,
   X,
 } from 'lucide-react';
-import { auth } from '../lib/firebase';
+import { askAdminCopilotAI } from '../lib/aiClient';
 import {
   ExchangeConfig,
   PlatformEarnConfig,
@@ -134,65 +134,45 @@ export const AdminCopilotPanel: React.FC<AdminCopilotPanelProps> = ({
     setLoading(true);
 
     try {
-      const idToken = await auth.currentUser?.getIdToken();
-      if (!idToken) {
-        setError('Sessão Firebase inválida. Faça login novamente como Super Admin.');
-        return;
-      }
-
-      const res = await fetch('/api/ai/admin-copilot', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({
-          message: clean,
-          history: nextHistory
-            .filter((m) => m.id !== 'welcome')
-            .slice(-6)
-            .map((m) => ({ role: m.role, text: m.text })),
-          context: {
-            metrics,
-            currentSettings: {
-              exchange: {
-                sellRateAoa: exchangeConfig.sellRateAoa,
-                buyRateAoa: exchangeConfig.buyRateAoa,
-                conversionFeePct: exchangeConfig.conversionFeePct,
-                feeSepaPct: exchangeConfig.feeSepaPct ?? 0.5,
-                feeVisaPct: exchangeConfig.feeVisaPct,
-                feeMastercardPct: exchangeConfig.feeMastercardPct,
-              },
-              rates: {
-                spreadPercent: platformRates.spreadPercent ?? 1.2,
-              },
-              earn: {
-                usdtFlexibleApy: platformEarn.usdtFlexibleApy,
-                usdtLocked30dApy: platformEarn.usdtLocked30dApy,
-                usdcFlexibleApy: platformEarn.usdcFlexibleApy,
-                usdcLocked30dApy: platformEarn.usdcLocked30dApy,
-                loanInterestAprPct: platformEarn.loanInterestAprPct,
-              },
-              fees: {
-                withdrawFeeTrc20: platformFees.withdrawFeeTrc20,
-                withdrawFeeBep20: platformFees.withdrawFeeBep20,
-                withdrawFeeErc20: platformFees.withdrawFeeErc20,
-                withdrawFeeSolana: platformFees.withdrawFeeSolana,
-                withdrawFeeFiatPercent: platformFees.withdrawFeeFiatPercent,
-              },
+      const data = await askAdminCopilotAI({
+        message: clean,
+        history: nextHistory
+          .filter((m) => m.id !== 'welcome')
+          .slice(-6)
+          .map((m) => ({ role: m.role, text: m.text })),
+        context: {
+          metrics,
+          currentSettings: {
+            exchange: {
+              sellRateAoa: exchangeConfig.sellRateAoa,
+              buyRateAoa: exchangeConfig.buyRateAoa,
+              conversionFeePct: exchangeConfig.conversionFeePct,
+              feeSepaPct: exchangeConfig.feeSepaPct ?? 0.5,
+              feeVisaPct: exchangeConfig.feeVisaPct,
+              feeMastercardPct: exchangeConfig.feeMastercardPct,
+            },
+            rates: {
+              spreadPercent: platformRates.spreadPercent ?? 1.2,
+            },
+            earn: {
+              usdtFlexibleApy: platformEarn.usdtFlexibleApy,
+              usdtLocked30dApy: platformEarn.usdtLocked30dApy,
+              usdcFlexibleApy: platformEarn.usdcFlexibleApy,
+              usdcLocked30dApy: platformEarn.usdcLocked30dApy,
+              loanInterestAprPct: platformEarn.loanInterestAprPct,
+            },
+            fees: {
+              withdrawFeeTrc20: platformFees.withdrawFeeTrc20,
+              withdrawFeeBep20: platformFees.withdrawFeeBep20,
+              withdrawFeeErc20: platformFees.withdrawFeeErc20,
+              withdrawFeeSolana: platformFees.withdrawFeeSolana,
+              withdrawFeeFiatPercent: platformFees.withdrawFeeFiatPercent,
             },
           },
-        }),
+        },
       });
 
-      const data = (await res.json().catch(() => ({}))) as {
-        ok?: boolean;
-        reply?: string;
-        proposal?: AdminCopilotProposal | null;
-        error?: string;
-      };
-
-      if (!res.ok || !data.ok || !data.reply) {
+      if (!data.ok || !data.reply) {
         setError(data.error || 'Não foi possível obter resposta do Copiloto IA.');
         return;
       }
