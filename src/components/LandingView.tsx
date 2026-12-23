@@ -580,8 +580,8 @@ export const LandingView: React.FC<LandingViewProps> = ({ onOpenAuth }) => {
                 Anexo AML / CFT
               </a>
             </nav>
-            <a href="mailto:compliance@moneypay.ao" className="hover:text-emerald-600 dark:hover:text-emerald-400 transition">
-              compliance@moneypay.ao
+            <a href="mailto:support@moneypay.eu" className="hover:text-emerald-600 dark:hover:text-emerald-400 transition">
+              support@moneypay.eu
             </a>
           </div>
         </div>

@@ -24,6 +24,7 @@ import {
   Send,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Unlock,
   User,
@@ -33,6 +34,7 @@ import {
 } from 'lucide-react';
 import { getWalletBalance, useApp } from '../../contexts/AppContext';
 import { db } from '../../lib/firebase';
+import { AdminCopilotPanel } from '../AdminCopilotPanel';
 import {
   BankDetailsConfig,
   CardStatus,
@@ -83,7 +85,8 @@ type AdminTab =
   | 'p2p_disputes'
   | 'lifestyle_orders'
   | 'platform_settings'
-  | 'staff';
+  | 'staff'
+  | 'copilot';
 
 export const AdminView: React.FC = () => {
   const {
@@ -595,6 +598,11 @@ export const AdminView: React.FC = () => {
       label: 'Gestão de Funcionários',
       allowed: isSuperAdmin || hasPermission('manage_staff'),
     },
+    {
+      id: 'copilot',
+      label: 'Copiloto IA Admin',
+      allowed: isSuperAdmin,
+    },
   ];
   const visibleTabs = tabs.filter((t) => t.allowed);
   const activeTab: AdminTab = visibleTabs.some((t) => t.id === tab)
@@ -755,10 +763,53 @@ export const AdminView: React.FC = () => {
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
+            {t.id === 'copilot' && <Sparkles className="w-3.5 h-3.5 inline-block mr-1 -mt-0.5" />}
             {t.label}
           </button>
         ))}
       </div>
+
+      {/* COPILOTO IA ADMIN (exclusivo super_admin) */}
+      {activeTab === 'copilot' && isSuperAdmin && (
+        <AdminCopilotPanel
+          metrics={{
+            totalUsers: allUsers.length,
+            pendingKyc: allUsers.filter((u) => u.kycStatus === 'pending').length,
+            pendingDeposits: allTransactions.filter(
+              (tx) =>
+                tx.type === 'deposit' &&
+                (tx.status === 'pending' || tx.status === 'processing' || tx.status === 'under_review'),
+            ).length,
+            pendingWithdrawals: allTransactions.filter(
+              (tx) =>
+                tx.type.startsWith('withdrawal_') &&
+                (tx.status === 'pending' || tx.status === 'processing' || tx.status === 'under_review'),
+            ).length,
+            disputedP2P: disputedP2PCount,
+            openTickets: allTickets.filter((tk) => tk.status !== 'resolved' && tk.status !== 'closed').length,
+            pendingLifestyle: pendingLifestyleCount,
+          }}
+          exchangeConfig={exchangeConfig}
+          platformRates={platformRates}
+          platformEarn={platformEarn}
+          platformFees={platformFees}
+          onApplyExchangeConfig={async (next, reason) => {
+            await updateExchangeConfig(next, reason);
+          }}
+          onApplyCardSpread={async (spreadPercent) => {
+            setCardSpreadInput(spreadPercent);
+            await updatePlatformRates(spreadPercent, true);
+          }}
+          onApplyEarnConfig={async (next) => {
+            setEarnForm(next);
+            return await savePlatformEarnConfig(next);
+          }}
+          onApplyFeesConfig={async (next) => {
+            setFeesForm(next);
+            return await savePlatformFeesConfig(next);
+          }}
+        />
+      )}
 
       {/* SUMMARY */}
       {activeTab === 'summary' && (

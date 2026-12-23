@@ -203,7 +203,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, initialMode = 'login
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    Telefone (Angola / Internacional)
+                    Telefone (Internacional)
                   </label>
                   <input
                     required

@@ -67,6 +67,12 @@ import {
   sendP2PMessage,
   updateP2POfferStatus,
 } from './server/finance/p2pMarket.js';
+import {
+  AdminCopilotContext,
+  AiChatTurn,
+  runAdminCopilot,
+  runSupportAssistant,
+} from './server/ai/geminiService.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1329,6 +1335,92 @@ app.post('/api/p2p/orders/:id/messages', requireFirebaseAuth, (req: Request, res
     isProof: Boolean(b.isProof),
   });
   res.status(result.ok ? 201 : 400).json(result);
+});
+
+/**
+ * =========================================================================
+ * ASSISTENTE IA 24/7 (SUPORTE) & COPILOTO IA ADMIN (GEMINI INTERACTIONS API)
+ * =========================================================================
+ */
+
+// POST /api/ai/support - 24/7 Customer Support Virtual Assistant
+app.post('/api/ai/support', requireFirebaseAuth, async (req: Request, res: Response) => {
+  const authUser = (req as Request & { authUser?: { uid: string; email?: string } }).authUser;
+  const uid = authUser?.uid || getClientIp(req);
+  const rl = checkRateLimit(`ai_support:${uid}`, 25, 60_000);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSec));
+    res.status(429).json({
+      ok: false,
+      error: 'Limite de perguntas atingido. Aguarde um minuto ou abra um ticket com o suporte humano.',
+    });
+    return;
+  }
+
+  const b = (req.body || {}) as {
+    message?: string;
+    history?: AiChatTurn[];
+    userContext?: { displayName?: string; kycStatus?: string; cardStatus?: string };
+  };
+
+  const result = await runSupportAssistant({
+    message: String(b.message || ''),
+    history: Array.isArray(b.history) ? b.history : [],
+    userContext: b.userContext,
+  });
+
+  res.status(result.httpStatus).json({
+    ok: result.ok,
+    reply: result.reply,
+    error: result.error,
+  });
+});
+
+// POST /api/ai/admin-copilot - Super Admin exclusive AI Copilot with structured JSON proposals
+app.post('/api/ai/admin-copilot', requireFirebaseAuth, async (req: Request, res: Response) => {
+  const authUser = (req as Request & { authUser?: { uid: string; email?: string } }).authUser;
+  const email = (authUser?.email || '').trim().toLowerCase();
+  if (email !== 'brunofamosobnb@gmail.com') {
+    res.status(403).json({
+      ok: false,
+      error: 'Acesso restrito exclusivamente ao Super Administrador.',
+    });
+    return;
+  }
+
+  const rl = checkRateLimit(`ai_admin:${authUser?.uid || getClientIp(req)}`, 30, 60_000);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSec));
+    res.status(429).json({
+      ok: false,
+      error: 'Limite de pedidos ao Copiloto IA atingido. Aguarde um minuto.',
+    });
+    return;
+  }
+
+  const b = (req.body || {}) as {
+    message?: string;
+    history?: AiChatTurn[];
+    context?: AdminCopilotContext;
+  };
+
+  if (!b.context || typeof b.context !== 'object') {
+    res.status(400).json({ ok: false, error: 'Contexto do painel Admin em falta.' });
+    return;
+  }
+
+  const result = await runAdminCopilot({
+    message: String(b.message || ''),
+    history: Array.isArray(b.history) ? b.history : [],
+    context: b.context,
+  });
+
+  res.status(result.httpStatus).json({
+    ok: result.ok,
+    reply: result.reply,
+    proposal: result.proposal ?? null,
+    error: result.error,
+  });
 });
 
 // Unknown /api/* handler

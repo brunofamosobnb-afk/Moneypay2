@@ -78,15 +78,15 @@ export const LEGAL_DOCUMENTS: Record<LegalDocId, LegalDocDefinition> = {
     shortLabel: 'Termos e Condições de Uso',
     title: 'Termos e Condições de Uso',
     subtitle:
-      'Condições oficiais de utilização da plataforma digital MONEY PAY, câmbio multimoeda, cartões, criptoativos e Mercado P2P.',
+      'Condições gerais europeias e internacionais de utilização da plataforma MONEY PAY, câmbio multimoeda, cartões, criptoativos e Mercado P2P.',
     updatedAt: 'Dezembro de 2026',
     icon: FileText,
     intro:
-      'Estes Termos e Condições de Uso regem o acesso e a utilização da plataforma MONEY PAY ("Plataforma"). Ao criar conta, iniciar sessão ou utilizar qualquer funcionalidade, o Utilizador declara ter lido, compreendido e aceite integralmente as presentes cláusulas, bem como a Política de Privacidade & KYC/AML.',
+      'Estes Termos e Condições de Uso regem o acesso e a utilização internacional da plataforma digital MONEY PAY ("Plataforma"). Ao criar conta, iniciar sessão ou utilizar qualquer funcionalidade, o Utilizador declara ter lido, compreendido e aceite integralmente as presentes cláusulas, bem como a Política de Privacidade & KYC/AML.',
     sections: [
       {
         title: 'Natureza do Serviço',
-        body: 'A MONEY PAY é uma plataforma tecnológica digital de gestão multimoeda (AOA, USD, EUR, USDT, USDC e BTC), câmbio, liquidação de pagamentos, emissão e gestão de cartões virtuais e físicos, transferências internas (MONEY PAY Pay) e intermediação P2P com mecanismo de escrow automatizado. A disponibilidade de determinados produtos, redes ou limites pode variar consoante a jurisdição, o nível de verificação KYC e os parceiros financeiros licenciados.',
+        body: 'A MONEY PAY é uma plataforma tecnológica digital de gestão multimoeda (EUR, USD, AOA, USDT, USDC e BTC), câmbio, liquidação de pagamentos, emissão e gestão de cartões virtuais e físicos, transferências internas (MONEY PAY Pay) e intermediação P2P com mecanismo de escrow automatizado. A disponibilidade de determinados produtos, redes ou limites pode variar consoante a jurisdição, o nível de verificação KYC e os parceiros financeiros licenciados na União Europeia e internacionalmente.',
       },
       {
         title: 'Elegibilidade, Conta e Segurança',
@@ -94,7 +94,7 @@ export const LEGAL_DOCUMENTS: Record<LegalDocId, LegalDocDefinition> = {
       },
       {
         title: 'Verificação de Identidade (KYC) e Análise AML',
-        body: 'O acesso completo a depósitos, carregamento por cartão Visa/Mastercard/PayPal, transferências, levantamentos, emissão de cartão e publicação no Mercado P2P está sujeito à aprovação prévia do processo KYC/AML. Os documentos submetidos (frente, verso e selfie com documento) são analisados pela equipa de conformidade num prazo estimado de até 24 horas úteis, podendo ser solicitados documentos adicionais em caso de ilegibilidade ou análise reforçada.',
+        body: 'O acesso completo a depósitos, carregamento por cartão Visa/Mastercard/PayPal, transferências, levantamentos, emissão de cartão e publicação no Mercado P2P está sujeito à aprovação prévia do processo KYC/AML, alinhado com as Diretivas Europeias de Prevenção ao Branqueamento de Capitais (AMLD). Os documentos submetidos (frente, verso e selfie com documento) são analisados pela equipa de conformidade num prazo estimado de até 24 horas.',
       },
       {
         title: 'Regras de Transações Cripto e Irreversibilidade',
@@ -102,7 +102,7 @@ export const LEGAL_DOCUMENTS: Record<LegalDocId, LegalDocDefinition> = {
       },
       {
         title: 'Mercado P2P com Escrow e Resolução de Disputas',
-        body: 'No Mercado P2P da MONEY PAY, o valor em criptoativos do vendedor é automaticamente bloqueado em escrow (saldo bloqueado) no momento da abertura da ordem. O comprador deve efetuar o pagamento fiduciário fora da plataforma (ex.: Multicaixa Express, Transferência Bancária AOA, SEPA EUR ou Wise) dentro do prazo indicado no cronómetro e marcar a ordem como paga. O vendedor só deve libertar o cripto após confirmar o crédito efetivo e irreversível na sua conta bancária. Em caso de divergência ou comprovativo inválido, qualquer das partes pode abrir disputa através do Suporte; a equipa de moderação analisará os registos do chat da ordem e comprovativos oficiais antes de determinar a libertação ou devolução do valor retido em escrow.',
+        body: 'No Mercado P2P da MONEY PAY, o valor em criptoativos do vendedor é automaticamente bloqueado em escrow (saldo bloqueado) no momento da abertura da ordem. O comprador deve efetuar o pagamento fiduciário fora da plataforma (ex.: SEPA EUR, Wise ou métodos bancários disponíveis) dentro do prazo indicado no cronómetro e marcar a ordem como paga. O vendedor só deve libertar o cripto após confirmar o crédito efetivo e irreversível na sua conta. Em caso de divergência ou comprovativo inválido, qualquer das partes pode abrir disputa através do Suporte; a equipa de moderação analisará os registos do chat da ordem e comprovativos oficiais antes de determinar a libertação ou devolução do valor retido em escrow.',
       },
       {
         title: 'Taxas, Câmbio e Limites Operacionais',
@@ -110,11 +110,11 @@ export const LEGAL_DOCUMENTS: Record<LegalDocId, LegalDocDefinition> = {
       },
       {
         title: 'Atividades Proibidas e Suspensão Preventiva',
-        body: 'É expressamente proibido utilizar a MONEY PAY para branqueamento de capitais, financiamento ao terrorismo, fraude financeira, burla, evasão de sanções internacionais, comércio de bens ilícitos ou ataques informáticos. A deteção de indícios fundados pode resultar no bloqueio preventivo imediato da conta, retenção cautelar de operações suspeitas e comunicação às autoridades competentes.',
+        body: 'É expressamente proibido utilizar a MONEY PAY para branqueamento de capitais, financiamento ao terrorismo, fraude financeira, burla, evasão de sanções internacionais, comércio de bens ilícitos ou ataques informáticos. A deteção de indícios fundados pode resultar no bloqueio preventivo imediato da conta, retenção cautelar de operações suspeitas e comunicação às autoridades competentes da União Europeia.',
       },
       {
         title: 'Limitação de Responsabilidade e Lei Aplicável',
-        body: 'A MONEY PAY não responde por falhas externas de redes blockchain congestionadas, indisponibilidade de bancos terceiros, variações de mercado ou perdas decorrentes de erro do Utilizador. Estes Termos são regidos pelas leis da República de Angola, elegendo-se o foro competente da comarca de Benguela / Luanda para dirimir eventuais litígios, sem prejuízo de normas imperativas aplicáveis ao utilizador.',
+        body: 'A MONEY PAY não responde por falhas externas de redes blockchain congestionadas, indisponibilidade de bancos terceiros, variações de mercado ou perdas decorrentes de erro do Utilizador. Estes Termos são regidos pelo quadro jurídico Europeu e Internacional aplicável, elegendo-se o foro competente de Lisboa / União Europeia para dirimir eventuais litígios, sem prejuízo dos direitos imperativos do consumidor na sua jurisdição de residência.',
       },
     ],
   },
@@ -124,15 +124,15 @@ export const LEGAL_DOCUMENTS: Record<LegalDocId, LegalDocDefinition> = {
     shortLabel: 'Política de Privacidade & KYC/AML',
     title: 'Política de Privacidade & KYC/AML',
     subtitle:
-      'Proteção de dados pessoais, tratamento encriptado de documentos KYC, conformidade AML/CFT e direitos do titular.',
+      'Proteção de dados pessoais ao abrigo do RGPD (Regulamento (UE) 2016/679), documentos KYC encriptados e conformidade europeia AMLD.',
     updatedAt: 'Dezembro de 2026',
     icon: ShieldCheck,
     intro:
-      'A MONEY PAY trata os dados pessoais dos seus utilizadores em estrita conformidade com a Lei de Proteção de Dados Pessoais de Angola (Lei n.º 22/11), a Lei de Prevenção e Combate ao Branqueamento de Capitais (Lei n.º 5/20) e padrões internacionais de segurança da informação e recomendações do GAFI/FATF.',
+      'A MONEY PAY trata os dados pessoais dos seus utilizadores em estrita conformidade com o Regulamento Geral sobre a Proteção de Dados — RGPD (Regulamento (UE) 2016/679), com as Diretivas Europeias de Prevenção ao Branqueamento de Capitais (AMLD) e com os padrões internacionais de segurança da informação e recomendações do GAFI/FATF.',
     sections: [
       {
         title: 'Dados Pessoais e Documentos Recolhidos',
-        body: 'Recolhemos apenas os dados necessários para prestar e proteger o serviço: identificação civil (nome completo, data de nascimento, nacionalidade, país de residência, tipo e número de documento BI/Passaporte), contactos (email e telefone), registos biométricos/documentais para KYC (frente, verso e selfie com documento), histórico de transações no ledger imutável, endereços blockchain e metadados não sensíveis de cartão (bandeira e últimos 4 dígitos — nunca armazenamos PAN completo ou CVV em texto simples).',
+        body: 'Recolhemos apenas os dados necessários para prestar e proteger o serviço: identificação civil (nome completo, data de nascimento, nacionalidade, país de residência, tipo e número de documento de identificação ou Passaporte), contactos (email e telefone), registos biométricos/documentais para KYC (frente, verso e selfie com documento), histórico de transações no ledger imutável, endereços blockchain e metadados não sensíveis de cartão (bandeira e últimos 4 dígitos — nunca armazenamos PAN completo ou CVV em texto simples).',
       },
       {
         title: 'Encriptação e Segurança de Documentos KYC',
@@ -140,20 +140,20 @@ export const LEGAL_DOCUMENTS: Record<LegalDocId, LegalDocDefinition> = {
       },
       {
         title: 'Processo KYC e Prazo de Análise (até 24 horas)',
-        body: 'A validação documental e de prova de vida é efetuada para confirmar a identidade do titular, prevenir fraude documental e cumprir exigências regulamentares antes da ativação integral da carteira, cartão e Mercado P2P. A análise é normalmente concluída num prazo de até 24 horas após a submissão de imagens legíveis e completas.',
+        body: 'A validação documental e de prova de vida é efetuada para confirmar a identidade do titular, prevenir fraude documental e cumprir exigências das diretivas europeias AMLD antes da ativação integral da carteira, cartão e Mercado P2P. A análise é normalmente concluída num prazo de até 24 horas após a submissão de imagens legíveis e completas.',
       },
       {
-        title: 'Prevenção ao Branqueamento de Capitais (AML / CFT & KYT)',
-        body: 'A MONEY PAY aplica uma política de Tolerância Zero contra o branqueamento de capitais e o financiamento ao terrorismo. Efetuamos rastreio contínuo contra listas internacionais de sanções (OFAC, ONU, UE), verificação de Pessoas Politicamente Expostas (PEP) e monitorização transacional automatizada (KYT) em transferências fiduciárias, cripto e ordens P2P.',
+        title: 'Prevenção ao Branqueamento de Capitais (AMLD & KYT)',
+        body: 'A MONEY PAY aplica uma política de Tolerância Zero contra o branqueamento de capitais e o financiamento ao terrorismo, alinhada com as diretivas europeias AMLD. Efetuamos rastreio contínuo contra listas internacionais de sanções (UE, OFAC, ONU), verificação de Pessoas Politicamente Expostas (PEP) e monitorização transacional automatizada (KYT) em transferências fiduciárias, cripto e ordens P2P.',
       },
       {
-        title: 'Finalidade e Partilha Controlada',
-        body: 'Os dados pessoais nunca são vendidos a terceiros. A partilha ocorre exclusivamente quando indispensável para a execução de operações financeiras, verificação de identidade, processamento de pagamentos junto de parceiros licenciados (PSPs), infraestrutura cloud/armazenamento seguro ou cumprimento de ordem judicial e obrigações legais perante a Unidade de Informação Financeira (UIF) e demais autoridades.',
+        title: 'Finalidade, Base Legal e Partilha Controlada',
+        body: 'Os dados pessoais nunca são vendidos a terceiros. O tratamento baseia-se na execução do contrato, cumprimento de obrigações legais europeias e interesse legítimo de prevenção à fraude (Art.º 6.º do RGPD). A partilha ocorre exclusivamente com parceiros licenciados de KYC, processadores de pagamento (PSPs), infraestrutura cloud/armazenamento seguro ou autoridades regulatórias competentes mediante obrigação legal.',
       },
       {
-        title: 'Retenção Legal e Direitos do Titular',
-        body: 'Nos termos da legislação AML/CFT, os registos de identificação, documentos KYC e histórico transacional são conservados pelo período legal mínimo de 5 a 7 anos após o encerramento da conta. O Utilizador pode solicitar acesso, retificação ou esclarecimentos sobre os seus dados através do encarregado de proteção de dados:',
-        contactEmail: 'compliance@moneypay.ao',
+        title: 'Retenção Legal e Direitos RGPD do Titular',
+        body: 'Nos termos das diretivas europeias AMLD, os registos de identificação, documentos KYC e histórico transacional são conservados pelo período legal mínimo de 5 anos após o encerramento da conta. O Utilizador pode exercer os seus direitos de acesso, retificação, portabilidade, limitação ou oposição (nos limites da lei) contactando a nossa equipa de suporte e proteção de dados:',
+        contactEmail: 'support@moneypay.eu',
       },
     ],
   },
@@ -161,12 +161,12 @@ export const LEGAL_DOCUMENTS: Record<LegalDocId, LegalDocDefinition> = {
     id: 'aml',
     route: '/aml',
     shortLabel: 'Anexo AML / CFT',
-    title: 'Anexo de Prevenção ao Branqueamento de Capitais (AML / CFT)',
-    subtitle: 'Política de Tolerância Zero alinhada com a Lei n.º 5/20 de Angola e recomendações GAFI/FATF.',
+    title: 'Anexo de Prevenção ao Branqueamento de Capitais (AMLD / CFT)',
+    subtitle: 'Política de Tolerância Zero alinhada com as diretivas europeias AMLD e recomendações GAFI/FATF.',
     updatedAt: 'Dezembro de 2026',
     icon: Scale,
     intro:
-      'Este anexo complementa a Política de Privacidade & KYC/AML da MONEY PAY, detalhando os controlos de conformidade aplicados a todas as operações multimoeda, cartões, transferências blockchain e ordens P2P.',
+      'Este anexo complementa a Política de Privacidade & KYC/AML da MONEY PAY, detalhando os controlos de conformidade europeia e internacional aplicados a todas as operações multimoeda, cartões, transferências blockchain e ordens P2P.',
     sections: [
       {
         title: 'Conheça o Seu Cliente (KYC)',
@@ -174,16 +174,16 @@ export const LEGAL_DOCUMENTS: Record<LegalDocId, LegalDocDefinition> = {
       },
       {
         title: 'Rastreio de Sanções e PEP',
-        body: 'Verificação contínua contra listas internacionais de sanções (OFAC, ONU, UE) e bases de Pessoas Politicamente Expostas (PEP).',
+        body: 'Verificação contínua contra listas internacionais de sanções (UE, OFAC, ONU) e bases de Pessoas Politicamente Expostas (PEP).',
       },
       {
         title: 'Monitorização Transacional (KYT) e P2P',
-        body: 'Monitorização automatizada de operações suspeitas, incluindo tentativas de fraude com comprovativos falsos no Mercado P2P ou interações com endereços blockchain sancionados, com bloqueio preventivo e comunicação obrigatória às autoridades competentes (UIF).',
+        body: 'Monitorização automatizada de operações suspeitas, incluindo tentativas de fraude com comprovativos falsos no Mercado P2P ou interações com endereços blockchain sancionados, com bloqueio preventivo e comunicação obrigatória às Unidades de Informação Financeira (FIU) competentes na União Europeia.',
       },
       {
-        title: 'Contacto de Compliance',
-        body: 'Para comunicações oficiais, pedidos de auditoria ou esclarecimentos de conformidade regulatória, contacte a equipa dedicada:',
-        contactEmail: 'compliance@moneypay.ao',
+        title: 'Contacto de Suporte e Compliance',
+        body: 'Para comunicações oficiais, pedidos de exercício de direitos RGPD ou esclarecimentos de conformidade regulatória, contacte a equipa dedicada:',
+        contactEmail: 'support@moneypay.eu',
       },
     ],
   },
@@ -241,7 +241,7 @@ export const LegalDocModal: React.FC<LegalDocModalProps> = ({
                 {doc.title}
               </h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Atualizado em {doc.updatedAt}
+                Atualizado em {doc.updatedAt} · União Europeia / Internacional
               </p>
             </div>
           </div>
@@ -312,7 +312,7 @@ export const LegalDocModal: React.FC<LegalDocModalProps> = ({
 
         <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#07111F] flex items-center justify-between gap-3 shrink-0">
           <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-            © {new Date().getFullYear()} MONEY PAY · compliance@moneypay.ao
+            © {new Date().getFullYear()} MONEY PAY · support@moneypay.eu
           </span>
           <button
             type="button"
@@ -360,7 +360,7 @@ export const LegalDocumentsView: React.FC<LegalDocumentsViewProps> = ({
             </a>
             <span className="hidden sm:inline-block h-5 w-px bg-slate-200 dark:bg-slate-800" />
             <span className="hidden sm:inline-block text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
-              Portal Legal & Conformidade
+              Portal Legal Europeu &amp; Conformidade
             </span>
           </div>
 
@@ -414,7 +414,7 @@ export const LegalDocumentsView: React.FC<LegalDocumentsViewProps> = ({
             })}
           </div>
           <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Acesso público aberto · Sem início de sessão
+            RGPD (UE) 2016/679 · Acesso público
           </span>
         </div>
 
@@ -427,7 +427,7 @@ export const LegalDocumentsView: React.FC<LegalDocumentsViewProps> = ({
               </div>
               <div className="space-y-1.5 min-w-0">
                 <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
-                  Última atualização: {doc.updatedAt}
+                  Última atualização: {doc.updatedAt} · Lisboa / União Europeia
                 </p>
                 <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#0A192F] dark:text-white leading-tight">
                   {doc.title}
@@ -475,12 +475,12 @@ export const LegalDocumentsView: React.FC<LegalDocumentsViewProps> = ({
 
             <div className="pt-6 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
               <span>
-                Dúvidas sobre conformidade ou proteção de dados:{' '}
+                Suporte, proteção de dados RGPD ou conformidade:{' '}
                 <a
-                  href="mailto:compliance@moneypay.ao"
+                  href="mailto:support@moneypay.eu"
                   className="font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
                 >
-                  compliance@moneypay.ao
+                  support@moneypay.eu
                 </a>
               </span>
               <span className="font-mono">{doc.route}</span>
@@ -508,7 +508,7 @@ export const LegalDocumentsView: React.FC<LegalDocumentsViewProps> = ({
               </a>
             ))}
           </div>
-          <span>© {new Date().getFullYear()} MONEY PAY</span>
+          <span>© {new Date().getFullYear()} MONEY PAY · União Europeia</span>
         </div>
       </footer>
     </div>
