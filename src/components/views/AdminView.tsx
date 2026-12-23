@@ -1,5 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { collection, onSnapshot, orderBy, query } from 'firebase/firestore';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  updateDoc,
+} from 'firebase/firestore';
 import {
   Bar,
   BarChart,
@@ -46,6 +56,7 @@ import {
   PlatformFeesConfig,
   PlatformWalletsConfig,
   RefundStatus,
+  StaffDirectoryMember,
   StaffMemberRecord,
   StaffPermission,
   StaffRole,
@@ -218,10 +229,13 @@ export const AdminView: React.FC = () => {
   const [staffFormPerms, setStaffFormPerms] = useState<StaffPermission[]>(
     STAFF_ROLES.find((r) => r.id === 'support_agent')?.defaultPermissions || [],
   );
-  const [staffTempPassword, setStaffTempPassword] = useState('');
   const [staffFormStatus, setStaffFormStatus] = useState<StaffStatus>('active');
   const [staffFeedback, setStaffFeedback] = useState<{ ok: boolean; note: string } | null>(null);
   const [staffSubmitting, setStaffSubmitting] = useState(false);
+  const [staffMembers, setStaffMembers] = useState<StaffDirectoryMember[]>([]);
+  const [staffMembersError, setStaffMembersError] = useState<string | null>(null);
+  const [togglingMemberId, setTogglingMemberId] = useState<string | null>(null);
+  const [confirmDeleteMemberId, setConfirmDeleteMemberId] = useState<string | null>(null);
   const [editingStaffId, setEditingStaffId] = useState<string | null>(null);
   const [editStaffRole, setEditStaffRole] = useState<StaffRole>('support_agent');
   const [editStaffPerms, setEditStaffPerms] = useState<StaffPermission[]>([]);
@@ -310,6 +324,53 @@ export const AdminView: React.FC = () => {
   useEffect(() => {
     setEarnForm(platformEarn);
   }, [platformEarn]);
+
+  const canManageStaffList = isSuperAdmin || hasPermission('manage_staff');
+
+  useEffect(() => {
+    if (!canManageStaffList) {
+      setStaffMembers([]);
+      return;
+    }
+    setStaffMembersError(null);
+    const q = query(collection(db, 'staffMembers'), limit(100));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs.map((d) => {
+          const data = d.data() as Partial<StaffDirectoryMember>;
+          return {
+            id: d.id,
+            name: String(data.name || ''),
+            email: String(data.email || ''),
+            phone: data.phone ? String(data.phone) : undefined,
+            role: (data.role || 'support_agent') as StaffRole,
+            permissions: Array.isArray(data.permissions) ? data.permissions : [],
+            active: data.active === true,
+            createdBy: String(data.createdBy || ''),
+            createdAt: data.createdAt,
+            updatedAt: data.updatedAt,
+          };
+        });
+        list.sort((a, b) => {
+          const toMs = (v: unknown) => {
+            if (!v) return 0;
+            if (typeof v === 'object' && 'toMillis' in v && typeof (v as { toMillis: () => number }).toMillis === 'function') {
+              return (v as { toMillis: () => number }).toMillis();
+            }
+            return 0;
+          };
+          return toMs(b.createdAt) - toMs(a.createdAt);
+        });
+        setStaffMembers(list);
+      },
+      (err) => {
+        const code = (err as { code?: string })?.code ? ` (${(err as { code?: string }).code})` : '';
+        setStaffMembersError(`Erro ao ler staffMembers${code}: ${err.message}`);
+      },
+    );
+    return () => unsub();
+  }, [canManageStaffList]);
 
   // Segregated Treasury & Multi-Currency Metrics
   const metrics = useMemo(() => {
@@ -622,11 +683,10 @@ export const AdminView: React.FC = () => {
     try {
       const res = await createStaffMember({
         fullName: staffFullName.trim(),
-        email: staffEmail.trim(),
+        email: staffEmail.trim().toLowerCase(),
         phone: staffPhone.trim(),
         role: staffFormRole,
         permissions: staffFormPerms,
-        tempPassword: staffTempPassword.trim() || undefined,
         status: staffFormStatus,
       });
       setStaffFeedback(res);
@@ -634,10 +694,49 @@ export const AdminView: React.FC = () => {
         setStaffFullName('');
         setStaffEmail('');
         setStaffPhone('');
-        setStaffTempPassword('');
+        setStaffFormStatus('active');
       }
     } finally {
       setStaffSubmitting(false);
+    }
+  };
+
+  const handleToggleStaffMember = async (member: StaffDirectoryMember) => {
+    if (!isSuperAdmin) return;
+    setTogglingMemberId(member.id);
+    setStaffFeedback(null);
+    try {
+      await updateDoc(doc(db, 'staffMembers', member.id), {
+        active: !member.active,
+        updatedAt: serverTimestamp(),
+      });
+      setStaffFeedback({
+        ok: true,
+        note: `Funcionário ${member.name} (${member.email}) ${!member.active ? 'ativado' : 'desativado'} com sucesso.`,
+      });
+    } catch (err) {
+      const code = (err as { code?: string })?.code ? ` (${(err as { code?: string }).code})` : '';
+      const msg = err instanceof Error ? err.message : String(err);
+      setStaffFeedback({ ok: false, note: `Erro Firestore${code}: ${msg}` });
+    } finally {
+      setTogglingMemberId(null);
+    }
+  };
+
+  const handleDeleteStaffMember = async (member: StaffDirectoryMember) => {
+    if (!isSuperAdmin) return;
+    setStaffFeedback(null);
+    try {
+      await deleteDoc(doc(db, 'staffMembers', member.id));
+      setConfirmDeleteMemberId(null);
+      setStaffFeedback({
+        ok: true,
+        note: `Funcionário ${member.name} (${member.email}) removido de staffMembers.`,
+      });
+    } catch (err) {
+      const code = (err as { code?: string })?.code ? ` (${(err as { code?: string }).code})` : '';
+      const msg = err instanceof Error ? err.message : String(err);
+      setStaffFeedback({ ok: false, note: `Erro Firestore${code}: ${msg}` });
     }
   };
 
@@ -772,6 +871,8 @@ export const AdminView: React.FC = () => {
       {/* COPILOTO IA ADMIN (exclusivo super_admin) */}
       {activeTab === 'copilot' && isSuperAdmin && (
         <AdminCopilotPanel
+          isSuperAdmin={isSuperAdmin}
+          userEmail={user?.email || ''}
           metrics={{
             totalUsers: allUsers.length,
             pendingKyc: allUsers.filter((u) => u.kycStatus === 'pending').length,
@@ -793,20 +894,17 @@ export const AdminView: React.FC = () => {
           platformRates={platformRates}
           platformEarn={platformEarn}
           platformFees={platformFees}
-          onApplyExchangeConfig={async (next, reason) => {
-            await updateExchangeConfig(next, reason);
-          }}
-          onApplyCardSpread={async (spreadPercent) => {
-            setCardSpreadInput(spreadPercent);
-            await updatePlatformRates(spreadPercent, true);
-          }}
-          onApplyEarnConfig={async (next) => {
-            setEarnForm(next);
-            return await savePlatformEarnConfig(next);
-          }}
-          onApplyFeesConfig={async (next) => {
-            setFeesForm(next);
-            return await savePlatformFeesConfig(next);
+          onApplied={async (applied) => {
+            if (applied.spreadPercent !== undefined) {
+              setCardSpreadInput(applied.spreadPercent);
+            }
+            if (applied.earn) {
+              setEarnForm(applied.earn);
+            }
+            if (applied.fees) {
+              setFeesForm(applied.fees);
+            }
+            await refreshAdminData();
           }}
         />
       )}
@@ -2182,19 +2280,12 @@ export const AdminView: React.FC = () => {
                       {STAFF_ROLES.find((r) => r.id === staffFormRole)?.description}
                     </p>
                   </div>
-                  <div>
-                    <label className="block text-slate-500 mb-1">Palavra-passe temporária (opcional)</label>
-                    <input
-                      type="password"
-                      autoComplete="new-password"
-                      minLength={6}
-                      value={staffTempPassword}
-                      onChange={(e) => setStaffTempPassword(e.target.value)}
-                      placeholder="Mínimo 6 caracteres"
-                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0A192F]"
-                    />
-                    <p className="text-[11px] text-slate-500 mt-1">
-                      Usada apenas para provisionar a conta no Firebase Auth; nunca é guardada no Firestore.
+                  <div className="rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/60 dark:bg-emerald-950/20 p-3 flex flex-col justify-center">
+                    <p className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-300">
+                      Sessão do Super Admin protegida
+                    </p>
+                    <p className="text-[11px] text-emerald-700/90 dark:text-emerald-400/90 mt-0.5">
+                      O funcionário é gravado diretamente em <span className="font-mono">staffMembers</span> sem criar conta Auth aqui. Quando entrar com este email, as permissões serão ativadas automaticamente.
                     </p>
                   </div>
                 </div>
@@ -2243,14 +2334,118 @@ export const AdminView: React.FC = () => {
               </form>
             )}
 
-            {/* Staff List */}
-            {staffList.length === 0 ? (
-              <p className="text-xs text-slate-500 py-6 text-center">
-                Ainda não existem funcionários registados além do Super Administrador principal.
-              </p>
-            ) : (
-              <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                {staffList.map((member) => {
+            {/* Real-time staffMembers list */}
+            <div className="space-y-2 pt-2">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-display text-sm font-semibold text-[#0A192F] dark:text-white">
+                  Membros registados (<span className="font-mono">{staffMembers.length}</span>)
+                </h3>
+                <span className="text-[11px] text-slate-500">Atualização em tempo real · staffMembers</span>
+              </div>
+
+              {staffMembersError && (
+                <div className="rounded-lg p-3 text-xs border bg-red-50 dark:bg-red-950/30 border-red-200 dark:border-red-900 text-red-700 dark:text-red-300">
+                  {staffMembersError}
+                </div>
+              )}
+
+              {staffMembers.length === 0 ? (
+                <p className="text-xs text-slate-500 py-6 text-center rounded-lg border border-dashed border-slate-200 dark:border-slate-800">
+                  Ainda não existem funcionários registados em <span className="font-mono">staffMembers</span>.
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 px-4">
+                  {staffMembers.map((member) => {
+                    const isProtectedRoot = member.email.toLowerCase() === 'brunofamosobnb@gmail.com';
+                    return (
+                      <div key={member.id} className="py-4 flex flex-wrap items-start justify-between gap-3 text-xs">
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="text-sm font-semibold text-[#0A192F] dark:text-white">
+                              {member.name}
+                            </p>
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                                member.active
+                                  ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300'
+                                  : 'bg-red-100 dark:bg-red-950 text-red-700 dark:text-red-300'
+                              }`}
+                            >
+                              {member.active ? 'Ativo' : 'Inativo'}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                              {roleLabelPt(member.role)}
+                            </span>
+                          </div>
+                          <p className="text-slate-500 break-all">
+                            {member.email} {member.phone ? `· ${member.phone}` : ''}
+                          </p>
+                          <p className="text-[11px] text-slate-500">
+                            Permissões: <span className="font-mono font-semibold">{member.permissions.length}</span>
+                            {member.createdBy ? ` · Registado por ${member.createdBy}` : ''}
+                          </p>
+                        </div>
+
+                        {isSuperAdmin && !isProtectedRoot && (
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              disabled={togglingMemberId === member.id}
+                              onClick={() => void handleToggleStaffMember(member)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 font-medium hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
+                            >
+                              {member.active ? (
+                                <>
+                                  <Lock className="w-3 h-3 text-amber-600" /> Desativar
+                                </>
+                              ) : (
+                                <>
+                                  <Unlock className="w-3 h-3 text-emerald-600" /> Ativar
+                                </>
+                              )}
+                            </button>
+
+                            {confirmDeleteMemberId === member.id ? (
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeleteStaffMember(member)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-red-600 text-white font-semibold"
+                                >
+                                  Confirmar
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteMemberId(null)}
+                                  className="px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700"
+                                >
+                                  Não
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteMemberId(member.id)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-200 dark:border-red-900 text-red-600 font-medium hover:bg-red-50 dark:hover:bg-red-950/30"
+                              >
+                                <Trash2 className="w-3 h-3" /> Remover
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Legacy staff List (only shown if legacy records exist) */}
+            {staffList.length > 0 && (
+              <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                <p className="text-[11px] font-semibold text-slate-500">Registos anteriores (staff)</p>
+                <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {staffList.map((member) => {
                   const isSelf = Boolean(user && (member.linkedUid === user.uid || member.email.toLowerCase() === (user.email || '').toLowerCase()));
                   const isProtectedRoot = member.email.toLowerCase() === 'brunofamosobnb@gmail.com';
                   const isEditing = editingStaffId === member.id;
@@ -2471,6 +2666,7 @@ export const AdminView: React.FC = () => {
                     </div>
                   );
                 })}
+                </div>
               </div>
             )}
           </div>

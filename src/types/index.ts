@@ -295,6 +295,19 @@ export interface AdminMemberRecord {
   updatedAt?: unknown;
 }
 
+export interface StaffDirectoryMember {
+  id: string;
+  name: string;
+  email: string;
+  phone?: string;
+  role: StaffRole;
+  permissions: StaffPermission[];
+  active: boolean;
+  createdBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
 export type TransactionType =
   | 'deposit'
   | 'buy_crypto'

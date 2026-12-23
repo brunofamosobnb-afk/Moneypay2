@@ -534,6 +534,20 @@ service cloud.firestore {
       && data.updatedAt == request.time;
     }
 
+    function isValidStaffMember(data) {
+      return data.keys().hasAll(['name', 'email', 'role', 'permissions', 'active', 'createdAt', 'createdBy'])
+      && data.keys().hasOnly(['name', 'email', 'phone', 'role', 'permissions', 'active', 'createdAt', 'createdBy', 'updatedAt'])
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+      && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+      && isOptString(data, 'phone', 32)
+      && data.role in ['super_admin', 'admin', 'finance_manager', 'support_agent', 'auditor', 'kyc_verifier']
+      && data.permissions is list && data.permissions.size() <= 25
+      && data.active is bool
+      && data.createdBy is string && data.createdBy.size() >= 3 && data.createdBy.size() <= 160
+      && data.createdAt is timestamp
+      && (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
     function isValidUserProfile(data) {
       return data.keys().hasAll([
         'uid', 'fullName', 'email', 'phone', 'preferredLang', 'kycStatus',
@@ -1027,6 +1041,14 @@ service cloud.firestore {
       allow list: if isSuperAdmin() || hasPermission('manage_staff') || (isVerified() && resource.data.email == request.auth.token.email);
       allow create, update: if isSuperAdmin() && isValidId(staffId) && incoming().id == staffId && isValidStaffInvite(incoming());
       allow delete: if isSuperAdmin() && isValidId(staffId);
+    }
+
+    // --- Real-Time Staff Members Directory (Super Admin writes only; zero passwords stored) ---
+    match /staffMembers/{memberId} {
+      allow get: if isValidId(memberId) && (isSuperAdmin() || hasPermission('manage_staff') || (isVerified() && existing().email == request.auth.token.email.lower()));
+      allow list: if isSuperAdmin() || hasPermission('manage_staff') || (isVerified() && resource.data.email == request.auth.token.email.lower());
+      allow create, update: if isSuperAdmin() && isValidId(memberId) && isValidStaffMember(incoming());
+      allow delete: if isSuperAdmin() && isValidId(memberId);
     }
 
     // --- MONEY PAY Pay Public Lookup Directory (Minimal masked identity only) ---

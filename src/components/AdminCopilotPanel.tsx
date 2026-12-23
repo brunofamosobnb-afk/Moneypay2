@@ -11,7 +11,10 @@ import {
   User,
   X,
 } from 'lucide-react';
+import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { askAdminCopilotAI } from '../lib/aiClient';
+import { DEFAULT_EXCHANGE_CONFIG } from '../lib/constants';
+import { auth, BOOTSTRAPPED_ADMIN_EMAIL, db } from '../lib/firebase';
 import {
   ExchangeConfig,
   PlatformEarnConfig,
@@ -58,6 +61,8 @@ interface CopilotMessage {
 }
 
 interface AdminCopilotPanelProps {
+  isSuperAdmin: boolean;
+  userEmail: string;
   metrics: {
     totalUsers: number;
     pendingKyc: number;
@@ -71,10 +76,12 @@ interface AdminCopilotPanelProps {
   platformRates: PlatformRatesConfig;
   platformEarn: PlatformEarnConfig;
   platformFees: PlatformFeesConfig;
-  onApplyExchangeConfig: (next: Partial<ExchangeConfig>, reason: string) => Promise<void>;
-  onApplyCardSpread: (spreadPercent: number) => Promise<void>;
-  onApplyEarnConfig: (next: PlatformEarnConfig) => Promise<boolean>;
-  onApplyFeesConfig: (next: PlatformFeesConfig) => Promise<boolean>;
+  onApplied?: (applied: {
+    exchange?: Partial<ExchangeConfig>;
+    spreadPercent?: number;
+    earn?: PlatformEarnConfig;
+    fees?: PlatformFeesConfig;
+  }) => Promise<void> | void;
 }
 
 const QUICK_PROMPTS = [
@@ -88,16 +95,147 @@ function nowTime(): string {
   return new Date().toLocaleTimeString('pt-PT', { hour: '2-digit', minute: '2-digit' });
 }
 
+function toFiniteNumber(value: unknown, fallback: number, min = 0, max = Number.MAX_SAFE_INTEGER): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(max, Math.max(min, num));
+}
+
+function buildExchangeConfigPayload(
+  current: ExchangeConfig,
+  updates: Partial<ExchangeConfig>,
+  updatedBy: string,
+  reason: string,
+): Record<string, unknown> {
+  const base = { ...DEFAULT_EXCHANGE_CONFIG, ...current, ...updates };
+  const minDepositAoa = toFiniteNumber(base.minDepositAoa, DEFAULT_EXCHANGE_CONFIG.minDepositAoa, 0);
+  const maxDepositAoa = Math.max(
+    minDepositAoa,
+    toFiniteNumber(base.maxDepositAoa, DEFAULT_EXCHANGE_CONFIG.maxDepositAoa, 0),
+  );
+  const minConversionAoa = toFiniteNumber(
+    base.minConversionAoa,
+    DEFAULT_EXCHANGE_CONFIG.minConversionAoa,
+    0,
+  );
+  const maxConversionAoa = Math.max(
+    minConversionAoa,
+    toFiniteNumber(base.maxConversionAoa, DEFAULT_EXCHANGE_CONFIG.maxConversionAoa, 0),
+  );
+
+  const payload: Record<string, unknown> = {
+    buyRateAoa: toFiniteNumber(base.buyRateAoa, DEFAULT_EXCHANGE_CONFIG.buyRateAoa, 0.01, 1000000),
+    sellRateAoa: toFiniteNumber(base.sellRateAoa, DEFAULT_EXCHANGE_CONFIG.sellRateAoa, 0.01, 1000000),
+    marginType: base.marginType === 'percent' ? 'percent' : 'fixed',
+    fixedMarginAoa: toFiniteNumber(base.fixedMarginAoa, DEFAULT_EXCHANGE_CONFIG.fixedMarginAoa, 0, 500000),
+    percentMargin: toFiniteNumber(base.percentMargin, DEFAULT_EXCHANGE_CONFIG.percentMargin, 0, 100),
+    conversionFeePct: toFiniteNumber(base.conversionFeePct, DEFAULT_EXCHANGE_CONFIG.conversionFeePct, 0, 50),
+    operationalCostAoa: toFiniteNumber(
+      base.operationalCostAoa,
+      DEFAULT_EXCHANGE_CONFIG.operationalCostAoa,
+      0,
+      1000000,
+    ),
+    feeVisaPct: toFiniteNumber(base.feeVisaPct, DEFAULT_EXCHANGE_CONFIG.feeVisaPct, 0, 30),
+    feeMastercardPct: toFiniteNumber(base.feeMastercardPct, DEFAULT_EXCHANGE_CONFIG.feeMastercardPct, 0, 30),
+    feeBankTransferPct: toFiniteNumber(
+      base.feeBankTransferPct,
+      DEFAULT_EXCHANGE_CONFIG.feeBankTransferPct,
+      0,
+      30,
+    ),
+    minDepositAoa,
+    maxDepositAoa,
+    minConversionAoa,
+    maxConversionAoa,
+    quoteLockSeconds: toFiniteNumber(
+      base.quoteLockSeconds,
+      DEFAULT_EXCHANGE_CONFIG.quoteLockSeconds,
+      10,
+      600,
+    ),
+    isActive: typeof base.isActive === 'boolean' ? base.isActive : true,
+    updatedBy: updatedBy.trim().slice(0, 128) || BOOTSTRAPPED_ADMIN_EMAIL,
+    lastReason: reason.trim().slice(0, 300) || 'Atualização via Copiloto IA Admin',
+    updatedAt: serverTimestamp(),
+  };
+
+  const optionalNumericKeys: (keyof ExchangeConfig)[] = [
+    'feePurchasePct',
+    'feeSepaPct',
+    'feeApplePayPct',
+    'usdcPriceUsd',
+    'btcPriceUsd',
+    'ethPriceUsd',
+    'solPriceUsd',
+    'bnbPriceUsd',
+    'trxPriceUsd',
+    'xrpPriceUsd',
+    'eurPerUsd',
+    'gbpPerUsd',
+    'minPurchaseEur',
+    'maxPurchaseEur',
+    'minPurchaseUsd',
+    'maxPurchaseUsd',
+    'minWithdrawUsdt',
+    'maxWithdrawUsdt',
+    'minWithdrawUsdc',
+    'maxWithdrawUsdc',
+    'minWithdrawEur',
+    'maxWithdrawEur',
+    'scheduledRate',
+  ];
+
+  optionalNumericKeys.forEach((key) => {
+    const val = base[key];
+    if (val !== undefined && val !== null && Number.isFinite(Number(val)) && Number(val) >= 0) {
+      payload[key] = Number(val);
+    }
+  });
+
+  if (typeof base.scheduledAt === 'string' && base.scheduledAt.trim().length > 0) {
+    payload.scheduledAt = base.scheduledAt.trim().slice(0, 64);
+  }
+
+  return payload;
+}
+
+function formatFirebaseError(err: unknown): string {
+  const maybeErr = err as { code?: unknown; message?: unknown } | null;
+  const code = typeof maybeErr?.code === 'string' && maybeErr.code.trim() ? maybeErr.code.trim() : '';
+  const rawMessage = err instanceof Error ? err.message : String(err ?? 'Erro desconhecido');
+
+  if (code) {
+    return `Erro Firestore (${code}): ${rawMessage}`;
+  }
+
+  try {
+    const parsed = JSON.parse(rawMessage) as {
+      error?: string;
+      code?: string;
+      path?: string;
+    };
+    if (parsed && (parsed.error || parsed.code)) {
+      const pCode = parsed.code ? ` (${parsed.code})` : '';
+      const pPath = parsed.path ? ` em ${parsed.path}` : '';
+      return `Erro Firestore${pCode}${pPath}: ${parsed.error || rawMessage}`;
+    }
+  } catch {
+    // not JSON
+  }
+
+  return `Erro Firestore: ${rawMessage}`;
+}
+
 export const AdminCopilotPanel: React.FC<AdminCopilotPanelProps> = ({
+  isSuperAdmin,
+  userEmail,
   metrics,
   exchangeConfig,
   platformRates,
   platformEarn,
   platformFees,
-  onApplyExchangeConfig,
-  onApplyCardSpread,
-  onApplyEarnConfig,
-  onApplyFeesConfig,
+  onApplied,
 }) => {
   const [messages, setMessages] = useState<CopilotMessage[]>([
     {
@@ -346,36 +484,114 @@ export const AdminCopilotPanel: React.FC<AdminCopilotPanelProps> = ({
   };
 
   const handleConfirmProposal = async (msgId: string, proposal: AdminCopilotProposal) => {
+    const activeUser = auth.currentUser;
+    const activeEmail = (activeUser?.email || userEmail || '').trim().toLowerCase();
+
+    if (!activeUser || !isSuperAdmin || activeEmail !== BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()) {
+      setError(
+        `Acesso negado (permission-denied): apenas o super_admin (${BOOTSTRAPPED_ADMIN_EMAIL}) pode gravar em config/exchange e platformSettings/rates.`,
+      );
+      return;
+    }
+
     setApplyingId(msgId);
     setError(null);
+    const reason = `Copiloto IA Admin: ${proposal.summary}`.slice(0, 300);
+    const applied: {
+      exchange?: Partial<ExchangeConfig>;
+      spreadPercent?: number;
+      earn?: PlatformEarnConfig;
+      fees?: PlatformFeesConfig;
+    } = {};
+
     try {
       if (proposal.exchangeUpdates && Object.keys(proposal.exchangeUpdates).length > 0) {
-        await onApplyExchangeConfig(
+        const exchangePayload = buildExchangeConfigPayload(
+          exchangeConfig,
           proposal.exchangeUpdates,
-          `Copiloto IA Admin: ${proposal.summary}`,
+          activeEmail,
+          reason,
         );
+        await setDoc(doc(db, 'config', 'exchange'), exchangePayload, { merge: true });
+        applied.exchange = proposal.exchangeUpdates;
       }
+
       if (proposal.ratesUpdates?.spreadPercent !== undefined) {
-        await onApplyCardSpread(proposal.ratesUpdates.spreadPercent);
+        const safeSpread = toFiniteNumber(proposal.ratesUpdates.spreadPercent, 1.2, 0, 20);
+        await setDoc(
+          doc(db, 'platformSettings', 'rates'),
+          {
+            spreadPercent: safeSpread,
+            active: true,
+            updatedBy: activeEmail.slice(0, 128),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true },
+        );
+        applied.spreadPercent = safeSpread;
       }
+
       if (proposal.earnUpdates && Object.keys(proposal.earnUpdates).length > 0) {
-        await onApplyEarnConfig({
+        const nextEarn: PlatformEarnConfig = {
           ...platformEarn,
           ...proposal.earnUpdates,
-        });
+        };
+        await setDoc(
+          doc(db, 'platformSettings', 'earn'),
+          {
+            usdtFlexibleApy: toFiniteNumber(nextEarn.usdtFlexibleApy, platformEarn.usdtFlexibleApy, 0, 100),
+            usdtLocked30dApy: toFiniteNumber(nextEarn.usdtLocked30dApy, platformEarn.usdtLocked30dApy, 0, 100),
+            usdcFlexibleApy: toFiniteNumber(nextEarn.usdcFlexibleApy, platformEarn.usdcFlexibleApy, 0, 100),
+            usdcLocked30dApy: toFiniteNumber(nextEarn.usdcLocked30dApy, platformEarn.usdcLocked30dApy, 0, 100),
+            minSubscribeAmount: toFiniteNumber(nextEarn.minSubscribeAmount, platformEarn.minSubscribeAmount, 0),
+            loanMinLtvPct: toFiniteNumber(nextEarn.loanMinLtvPct, platformEarn.loanMinLtvPct, 0, 95),
+            loanMaxLtvPct: toFiniteNumber(nextEarn.loanMaxLtvPct, platformEarn.loanMaxLtvPct, 0, 95),
+            loanInterestAprPct: toFiniteNumber(nextEarn.loanInterestAprPct, platformEarn.loanInterestAprPct, 0, 100),
+            id: 'earn',
+            updatedBy: activeEmail.slice(0, 160),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true },
+        );
+        applied.earn = nextEarn;
       }
+
       if (proposal.feesUpdates && Object.keys(proposal.feesUpdates).length > 0) {
-        await onApplyFeesConfig({
+        const nextFees: PlatformFeesConfig = {
           ...platformFees,
           ...proposal.feesUpdates,
-        });
+        };
+        await setDoc(
+          doc(db, 'platformSettings', 'fees'),
+          {
+            id: 'fees',
+            withdrawFeeTrc20: toFiniteNumber(nextFees.withdrawFeeTrc20, platformFees.withdrawFeeTrc20, 0),
+            withdrawFeeBep20: toFiniteNumber(nextFees.withdrawFeeBep20, platformFees.withdrawFeeBep20, 0),
+            withdrawFeeErc20: toFiniteNumber(nextFees.withdrawFeeErc20, platformFees.withdrawFeeErc20, 0),
+            withdrawFeeSolana: toFiniteNumber(nextFees.withdrawFeeSolana, platformFees.withdrawFeeSolana, 0),
+            withdrawFeeFiatPercent: toFiniteNumber(
+              nextFees.withdrawFeeFiatPercent,
+              platformFees.withdrawFeeFiatPercent,
+              0,
+              25,
+            ),
+            updatedBy: activeEmail.slice(0, 160),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true },
+        );
+        applied.fees = nextFees;
       }
 
       setMessages((prev) =>
         prev.map((m) => (m.id === msgId ? { ...m, proposalStatus: 'applied' } : m)),
       );
-    } catch {
-      setError('Falha ao gravar as alterações no Firestore. Verifique as permissões.');
+
+      if (onApplied) {
+        await onApplied(applied);
+      }
+    } catch (err: unknown) {
+      setError(formatFirebaseError(err));
     } finally {
       setApplyingId(null);
     }

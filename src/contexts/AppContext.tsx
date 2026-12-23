@@ -1,9 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { deleteApp, initializeApp } from 'firebase/app';
 import {
   User,
   createUserWithEmailAndPassword,
-  getAuth,
   onAuthStateChanged,
   sendEmailVerification,
   sendPasswordResetEmail,
@@ -939,10 +937,55 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             setStaffRole(active ? role : null);
             setStaffPermissions(active ? perms : []);
           } else {
-            setIsSuperAdmin(false);
-            setIsActiveStaff(false);
-            setStaffRole(null);
-            setStaffPermissions([]);
+            const cleanEmail = (firebaseUser.email || '').trim().toLowerCase();
+            let matchedStaffMember = false;
+            if (cleanEmail) {
+              try {
+                const staffMemberSnap = await getDocs(
+                  query(
+                    collection(db, 'staffMembers'),
+                    where('email', '==', cleanEmail),
+                    limit(1),
+                  ),
+                );
+                if (!staffMemberSnap.empty) {
+                  const member = staffMemberSnap.docs[0].data() as {
+                    role?: StaffRole;
+                    permissions?: StaffPermission[];
+                    active?: boolean;
+                  };
+                  const active = member.active === true;
+                  const role: StaffRole =
+                    member.role === 'super_admin' ||
+                    member.role === 'admin' ||
+                    member.role === 'finance_manager' ||
+                    member.role === 'support_agent' ||
+                    member.role === 'auditor' ||
+                    member.role === 'kyc_verifier'
+                      ? member.role
+                      : 'support_agent';
+                  const perms =
+                    role === 'super_admin'
+                      ? ALL_PERMS
+                      : Array.isArray(member.permissions) && member.permissions.length > 0
+                      ? member.permissions
+                      : STAFF_ROLES.find((r) => r.id === role)?.defaultPermissions || [];
+                  setIsSuperAdmin(active && role === 'super_admin');
+                  setIsActiveStaff(active);
+                  setStaffRole(active ? role : null);
+                  setStaffPermissions(active ? perms : []);
+                  matchedStaffMember = true;
+                }
+              } catch {
+                // staffMembers lookup unavailable or denied
+              }
+            }
+            if (!matchedStaffMember) {
+              setIsSuperAdmin(false);
+              setIsActiveStaff(false);
+              setStaffRole(null);
+              setStaffPermissions([]);
+            }
           }
         } catch {
           setIsSuperAdmin(false);
@@ -4115,15 +4158,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     async (next: Partial<ExchangeConfig>, reason: string) => {
       if (!isAdmin || !user) return;
       const merged: ExchangeConfig = {
+        ...DEFAULT_EXCHANGE_CONFIG,
         ...exchangeConfig,
         ...next,
-        updatedBy: user.email || user.uid,
+        updatedBy: (user.email || user.uid).slice(0, 128),
         lastReason: reason.trim().slice(0, 300) || 'Atualização administrativa',
         updatedAt: serverTimestamp(),
       };
       try {
-        const batch = writeBatch(db);
-        batch.set(doc(db, 'config', 'exchange'), merged);
+        await setDoc(doc(db, 'config', 'exchange'), merged, { merge: true });
         const tracked: (keyof ExchangeConfig)[] = [
           'buyRateAoa',
           'sellRateAoa',
@@ -4141,10 +4184,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           'xrpPriceUsd',
           'isActive',
         ];
+        const historyBatch = writeBatch(db);
+        let hasHistory = false;
         tracked.forEach((key) => {
           if (next[key] !== undefined && String(next[key]) !== String(exchangeConfig[key])) {
             const logId = makeSafeId('rh');
-            batch.set(doc(db, 'rateHistory', logId), {
+            historyBatch.set(doc(db, 'rateHistory', logId), {
               id: logId,
               field: String(key),
               previousValue: String(exchangeConfig[key]),
@@ -4154,9 +4199,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               changedByEmail: (user.email || 'admin@moneypay').slice(0, 160),
               createdAt: serverTimestamp(),
             });
+            hasHistory = true;
           }
         });
-        await batch.commit();
+        if (hasHistory) {
+          await historyBatch.commit();
+        }
         setExchangeConfig(merged);
         await writeAuditLog('UPDATE_EXCHANGE', 'config/exchange', merged.lastReason);
         await refreshAdminData();
@@ -4489,7 +4537,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       phone,
       role,
       permissions,
-      tempPassword,
       status,
     }: {
       fullName: string;
@@ -4500,87 +4547,48 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       tempPassword?: string;
       status: StaffStatus;
     }): Promise<{ ok: boolean; note: string }> => {
-      if (!isSuperAdmin || !user) {
+      const currentUser = auth.currentUser || user;
+      if (!isSuperAdmin || !currentUser) {
         return { ok: false, note: 'Apenas o Super Administrador pode adicionar funcionários.' };
       }
-      const cleanEmail = email.trim().toLowerCase();
-      if (!cleanEmail || !fullName.trim()) {
+      const cleanName = fullName.trim().slice(0, 120);
+      const cleanEmail = email.trim().toLowerCase().slice(0, 160);
+      const cleanPhone = phone.trim().slice(0, 32);
+      if (!cleanEmail || !cleanName) {
         return { ok: false, note: 'Preenche o nome completo e o email.' };
       }
-      const staffId = `stf_${cleanEmail.replace(/[^a-z0-9]/g, '_').slice(0, 60)}`;
-      let linkedUid: string | undefined;
-      let note = 'Funcionário registado. Pode iniciar sessão com Google usando este email e vincular o UID.';
-
-      // Optional: provision Firebase Auth user via secondary app so Super Admin stays signed in.
-      // Plaintext password is NEVER saved in Firestore.
-      if (tempPassword && tempPassword.length >= 6) {
-        const secApp = initializeApp(firebaseConfig, `StaffProv_${Date.now()}`);
-        const secAuth = getAuth(secApp);
-        try {
-          const cred = await createUserWithEmailAndPassword(secAuth, cleanEmail, tempPassword);
-          await updateProfile(cred.user, { displayName: fullName.trim() });
-          try {
-            await sendEmailVerification(cred.user);
-          } catch {
-            // optional verification email
-          }
-          linkedUid = cred.user.uid;
-          await firebaseSignOut(secAuth);
-          note = 'Conta de acesso criada no Firebase Auth (password nunca guardada no Firestore). Enviado email de verificação.';
-        } catch (authErr) {
-          const code = (authErr as { code?: string })?.code || '';
-          if (code === 'auth/email-already-in-use') {
-            note = 'Este email já existe no Firebase Auth. Registo criado na equipa — usa «Vincular UID» para ativar as permissões.';
-          } else if (code === 'auth/operation-not-allowed') {
-            note = 'Login por email/password não está ativo na consola Firebase. Registo criado — ativa o acesso via Google ou ativa Email/Password.';
-          } else {
-            note = 'Registo criado na equipa; não foi possível provisionar password automaticamente.';
-          }
-        } finally {
-          await deleteApp(secApp).catch(() => {});
-        }
-      }
+      const memberId = `stf_${cleanEmail.replace(/[^a-z0-9]/g, '_').slice(0, 80)}`;
+      const isActive = status !== 'blocked';
 
       try {
         const payload: Record<string, unknown> = {
-          id: staffId,
-          fullName: fullName.trim().slice(0, 120),
-          email: cleanEmail.slice(0, 160),
-          phone: phone.trim().slice(0, 32),
+          name: cleanName,
+          email: cleanEmail,
           role,
           permissions,
-          status: linkedUid ? status : 'invited',
-          createdBy: (user.email || user.uid).slice(0, 160),
+          active: isActive,
           createdAt: serverTimestamp(),
+          createdBy: (currentUser.email || currentUser.uid).slice(0, 160),
           updatedAt: serverTimestamp(),
         };
-        if (linkedUid) payload.linkedUid = linkedUid;
-        await setDoc(doc(db, 'staff', staffId), payload);
-
-        if (linkedUid) {
-          await setDoc(doc(db, 'admins', linkedUid), {
-            uid: linkedUid,
-            fullName: fullName.trim().slice(0, 120),
-            email: cleanEmail.slice(0, 160),
-            phone: phone.trim().slice(0, 32),
-            role,
-            permissions,
-            active: status === 'active',
-            createdBy: (user.email || user.uid).slice(0, 160),
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
+        if (cleanPhone) {
+          payload.phone = cleanPhone;
         }
-
-        await writeAuditLog('CREATE_STAFF', `staff/${staffId}`, `${cleanEmail} (${role})`);
-        await refreshAdminData();
-        pushToast({ type: 'success', title: 'Funcionário adicionado', description: note });
+        await setDoc(doc(db, 'staffMembers', memberId), payload, { merge: true });
+        await writeAuditLog('CREATE_STAFF', `staffMembers/${memberId}`, `${cleanEmail} (${role})`);
+        const note = `Funcionário ${cleanName} (${cleanEmail}) registado com sucesso em staffMembers. As permissões serão aplicadas automaticamente no login.`;
+        pushToast({ type: 'success', title: 'Funcionário registado com sucesso', description: cleanEmail });
         return { ok: true, note };
       } catch (error) {
-        handleFirestoreError(error, OperationType.WRITE, `staff/${staffId}`);
+        const maybeErr = error as { code?: string; message?: string };
+        const code = maybeErr?.code ? ` (${maybeErr.code})` : '';
+        const msg = error instanceof Error ? error.message : String(error);
+        const note = `Erro Firestore${code}: ${msg}`;
+        pushToast({ type: 'error', title: 'Erro ao registar funcionário', description: note });
+        return { ok: false, note };
       }
     },
-    [isSuperAdmin, user, writeAuditLog, refreshAdminData, pushToast],
+    [isSuperAdmin, user, writeAuditLog, pushToast],
   );
 
   const updateStaffMember = useCallback(

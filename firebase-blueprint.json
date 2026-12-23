@@ -277,6 +277,23 @@
       "description": "Real-time communication message or payment proof in a P2P order.",
       "type": "object",
       "required": ["id", "orderId", "senderId", "senderName", "text", "createdAt"]
+    },
+    "StaffMember": {
+      "title": "StaffMember",
+      "description": "Active team member allowlist keyed by email with granular RBAC permissions (zero passwords stored).",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "role": { "type": "string", "enum": ["super_admin", "admin", "finance_manager", "support_agent", "auditor", "kyc_verifier"] },
+        "permissions": { "type": "array", "maxItems": 25 },
+        "active": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "email", "role", "permissions", "active", "createdBy", "createdAt"]
     }
   },
   "firestore": {
@@ -294,6 +311,7 @@
     "/networks/{networkId}": { "schema": { "$ref": "#/entities/NetworkConfig" }, "description": "Blockchain network definitions and fees." },
     "/admins/{uid}": { "schema": { "$ref": "#/entities/AdminMember" }, "description": "Authoritative RBAC allowlist for admins and staff." },
     "/staff/{staffId}": { "schema": { "$ref": "#/entities/StaffInvite" }, "description": "Employee directory and permission templates." },
+    "/staffMembers/{memberId}": { "schema": { "$ref": "#/entities/StaffMember" }, "description": "Real-time team directory and email-based RBAC permissions." },
     "/p2p_offers/{offerId}": { "schema": { "$ref": "#/entities/P2POffer" }, "description": "Public and verified P2P trading offers." },
     "/p2p_orders/{orderId}": { "schema": { "$ref": "#/entities/P2POrder" }, "description": "P2P escrow orders." },
     "/p2p_messages/{messageId}": { "schema": { "$ref": "#/entities/P2PMessage" }, "description": "P2P order chat and payment proof messages." }
