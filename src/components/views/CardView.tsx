@@ -275,22 +275,22 @@ export const CardView: React.FC<CardViewProps> = ({ onNavigate }) => {
       {/* Header & Card Type Selector */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#0A192F] dark:text-white">
+          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
             Cartão Cripto MONEY PAY
           </h1>
-          <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
+          <p className="text-sm text-zinc-400 mt-1">
             Gaste diretamente do seu saldo cripto e fiduciário com liquidação instantânea em rede Visa.
           </p>
         </div>
 
-        <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 self-start">
+        <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#141414] border border-[#262626] self-start">
           <button
             type="button"
             onClick={() => setCardKind('virtual')}
-            className={`px-3.5 py-1.5 rounded-md text-xs font-semibold transition whitespace-nowrap ${
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition whitespace-nowrap ${
               cardKind === 'virtual'
-                ? 'bg-white dark:bg-[#0A192F] text-[#0A192F] dark:text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-400 hover:text-[#0A192F] dark:hover:text-white'
+                ? 'bg-[#222222] text-white shadow-xs'
+                : 'text-zinc-400 hover:text-white'
             }`}
           >
             Cartão Virtual
@@ -298,10 +298,10 @@ export const CardView: React.FC<CardViewProps> = ({ onNavigate }) => {
           <button
             type="button"
             onClick={() => setCardKind('physical')}
-            className={`px-3.5 py-1.5 rounded-md text-xs font-semibold transition whitespace-nowrap ${
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition whitespace-nowrap ${
               cardKind === 'physical'
-                ? 'bg-white dark:bg-[#0A192F] text-[#0A192F] dark:text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-400 hover:text-[#0A192F] dark:hover:text-white'
+                ? 'bg-[#222222] text-white shadow-xs'
+                : 'text-zinc-400 hover:text-white'
             }`}
           >
             Cartão Físico Metal
@@ -318,20 +318,20 @@ export const CardView: React.FC<CardViewProps> = ({ onNavigate }) => {
 
       {/* KYC Gate */}
       {!kycVerified ? (
-        <div className="rounded-2xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="rounded-2xl border border-zinc-800 bg-[#141414] p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="space-y-1">
-            <h2 className="font-display text-base font-bold text-amber-900 dark:text-amber-200 flex items-center gap-2">
-              <ShieldCheck className="w-5 h-5" />
+            <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
+              <ShieldCheck className="w-5 h-5 text-zinc-400" />
               Verificação KYC necessária para emissão e pagamentos
             </h2>
-            <p className="text-sm text-amber-800/90 dark:text-amber-300/90">
+            <p className="text-sm text-zinc-400">
               Estado atual do KYC: <strong>{statusLabelPt(profile?.kycStatus || 'unverified')}</strong> · O cartão cripto é desbloqueado imediatamente após aprovação da sua identidade.
             </p>
           </div>
           <button
             type="button"
             onClick={() => onNavigate('security')}
-            className="px-5 py-2.5 rounded-xl bg-[#0A192F] dark:bg-emerald-500 text-white dark:text-[#07111F] text-sm font-semibold shrink-0 hover:opacity-90 transition whitespace-nowrap"
+            className="px-5 py-2.5 rounded-xl bg-white hover:bg-zinc-200 text-black text-sm font-bold shrink-0 transition whitespace-nowrap"
           >
             Completar KYC
           </button>
@@ -367,7 +367,7 @@ export const CardView: React.FC<CardViewProps> = ({ onNavigate }) => {
                         setConfirmRevealOpen(true);
                       }
                     }}
-                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0A192F] text-xs font-semibold text-[#0A192F] dark:text-white hover:border-emerald-500 transition whitespace-nowrap"
+                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-[#2A2A2A] bg-[#161616] text-xs font-semibold text-white hover:bg-[#202020] transition whitespace-nowrap"
                   >
                     {revealSensitive ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                     {revealSensitive ? 'Ocultar dados' : 'Mostrar número e CVV'}
@@ -378,7 +378,7 @@ export const CardView: React.FC<CardViewProps> = ({ onNavigate }) => {
                   <button
                     type="button"
                     onClick={() => void copyCardText(effectivePanFull, 'Número do cartão')}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0A192F] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-emerald-500 transition whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#2A2A2A] bg-[#161616] text-xs font-medium text-zinc-200 hover:bg-[#202020] transition whitespace-nowrap"
                   >
                     <Copy className="w-3.5 h-3.5" />
                     Copiar PAN
@@ -391,17 +391,17 @@ export const CardView: React.FC<CardViewProps> = ({ onNavigate }) => {
                 <button
                   type="button"
                   onClick={() => setWalletSheet('apple')}
-                  className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#07111F] text-white border border-slate-800 hover:bg-slate-900 transition text-xs font-semibold whitespace-nowrap"
+                  className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#161616] text-white border border-[#262626] hover:bg-[#202020] transition text-xs font-semibold whitespace-nowrap"
                 >
-                  <Smartphone className="w-4 h-4 text-emerald-400" />
+                  <Smartphone className="w-4 h-4 text-zinc-300" />
                   Apple Pay
                 </button>
                 <button
                   type="button"
                   onClick={() => setWalletSheet('google')}
-                  className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white dark:bg-[#0A192F] text-[#0A192F] dark:text-white border border-slate-200 dark:border-slate-700 hover:border-emerald-500 transition text-xs font-semibold whitespace-nowrap"
+                  className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#161616] text-white border border-[#262626] hover:bg-[#202020] transition text-xs font-semibold whitespace-nowrap"
                 >
-                  <CreditCard className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                  <CreditCard className="w-4 h-4 text-zinc-300" />
                   Google Pay
                 </button>
               </div>
@@ -410,11 +410,11 @@ export const CardView: React.FC<CardViewProps> = ({ onNavigate }) => {
             {/* Right Column: Status + Freeze + Limits + Payment Priority */}
             <div className="lg:col-span-7 space-y-5">
               {/* Card Overview & Freeze Panel */}
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0A192F] p-5 sm:p-6 space-y-5">
-                <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-100 dark:border-slate-800">
+              <div className="rounded-2xl border border-[#242424] bg-[#121212] p-5 sm:p-6 space-y-5 shadow-xl">
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#1E1E1E]">
                   <div>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">Estado operacional · Rede Visa</p>
-                    <p className="font-display text-lg font-bold text-[#0A192F] dark:text-white mt-0.5">
+                    <p className="text-xs text-zinc-400">Estado operacional · Rede Visa</p>
+                    <p className="font-display text-lg font-bold text-white mt-0.5">
                       {cardStatus === 'active'
                         ? 'Ativo e pronto para compras'
                         : isFrozen
@@ -433,7 +433,7 @@ export const CardView: React.FC<CardViewProps> = ({ onNavigate }) => {
                         type="button"
                         disabled={busy}
                         onClick={() => void runAction('request_issuance')}
-                        className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition disabled:opacity-60 whitespace-nowrap"
+                        className="px-4 py-2 rounded-xl bg-white hover:bg-zinc-200 text-black text-xs font-bold transition disabled:opacity-60 whitespace-nowrap shadow-sm"
                       >
                         Solicitar emissão
                       </button>
@@ -444,7 +444,7 @@ export const CardView: React.FC<CardViewProps> = ({ onNavigate }) => {
                         type="button"
                         disabled={busy}
                         onClick={() => void runAction('freeze')}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0A192F] dark:bg-slate-800 hover:opacity-90 text-white text-xs font-semibold transition disabled:opacity-60 whitespace-nowrap"
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1C1C1C] hover:bg-[#252525] border border-[#2E2E2E] text-white text-xs font-semibold transition disabled:opacity-60 whitespace-nowrap"
                       >
                         <Lock className="w-3.5 h-3.5" />
                         Congelar cartão
@@ -456,7 +456,7 @@ export const CardView: React.FC<CardViewProps> = ({ onNavigate }) => {
                         type="button"
                         disabled={busy}
                         onClick={() => void runAction('unfreeze')}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition disabled:opacity-60 whitespace-nowrap"
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white hover:bg-zinc-200 text-black text-xs font-bold transition disabled:opacity-60 whitespace-nowrap shadow-sm"
                       >
                         <Unlock className="w-3.5 h-3.5" />
                         Descongelar cartão
@@ -468,7 +468,7 @@ export const CardView: React.FC<CardViewProps> = ({ onNavigate }) => {
                         type="button"
                         disabled={busy}
                         onClick={() => void runAction('request_replacement')}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold transition disabled:opacity-60 whitespace-nowrap"
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#2E2E2E] bg-[#1A1A1A] text-zinc-200 hover:bg-[#242424] text-xs font-semibold transition disabled:opacity-60 whitespace-nowrap"
                       >
                         <RefreshCcw className="w-3.5 h-3.5" />
                         Substituir
@@ -480,15 +480,15 @@ export const CardView: React.FC<CardViewProps> = ({ onNavigate }) => {
                 {/* Daily Utilization Bar */}
                 <div>
                   <div className="flex items-center justify-between text-xs mb-1.5">
-                    <span className="text-slate-500 dark:text-slate-400">Consumo diário hoje</span>
-                    <span className="font-mono font-semibold text-[#0A192F] dark:text-white tabular-nums">
+                    <span className="text-zinc-400">Consumo diário hoje</span>
+                    <span className="font-mono font-semibold text-white tabular-nums">
                       ${spentTodayUsd.toFixed(2)} / ${dailyLimit.toFixed(2)} USD ({dailyPct}%)
                     </span>
                   </div>
-                  <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                  <div className="h-2 rounded-full bg-[#1E1E1E] overflow-hidden">
                     <div
                       className={`h-full rounded-full transition-all ${
-                        dailyPct > 85 ? 'bg-amber-500' : 'bg-emerald-500'
+                        dailyPct > 85 ? 'bg-amber-400' : 'bg-white'
                       }`}
                       style={{ width: `${dailyPct}%` }}
                     />
@@ -498,7 +498,7 @@ export const CardView: React.FC<CardViewProps> = ({ onNavigate }) => {
                 {/* Limits Form */}
                 <form onSubmit={(e) => void handleSaveLimits(e)} className="grid sm:grid-cols-3 gap-3 items-end pt-1">
                   <div>
-                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    <label className="block text-xs font-medium text-zinc-400 mb-1">
                       Limite diário (USD)
                     </label>
                     <input
@@ -508,11 +508,11 @@ export const CardView: React.FC<CardViewProps> = ({ onNavigate }) => {
                       step={50}
                       value={dailyLimit}
                       onChange={(e) => setDailyLimit(Number(e.target.value))}
-                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] font-mono text-sm tabular-nums"
+                      className="w-full px-3 py-2 rounded-xl border border-[#282828] bg-[#161616] text-white font-mono text-sm tabular-nums focus:outline-none focus:border-zinc-500"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    <label className="block text-xs font-medium text-zinc-400 mb-1">
                       Limite por transação (USD)
                     </label>
                     <input
@@ -522,13 +522,13 @@ export const CardView: React.FC<CardViewProps> = ({ onNavigate }) => {
                       step={10}
                       value={perTxLimit}
                       onChange={(e) => setPerTxLimit(Number(e.target.value))}
-                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] font-mono text-sm tabular-nums"
+                      className="w-full px-3 py-2 rounded-xl border border-[#282828] bg-[#161616] text-white font-mono text-sm tabular-nums focus:outline-none focus:border-zinc-500"
                     />
                   </div>
                   <button
                     type="submit"
                     disabled={savingLimits}
-                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#0A192F] dark:bg-emerald-600 text-white text-xs font-semibold hover:opacity-90 transition disabled:opacity-60 h-[38px] whitespace-nowrap"
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#1C1C1C] hover:bg-[#252525] border border-[#2E2E2E] text-white text-xs font-semibold transition disabled:opacity-60 h-[38px] whitespace-nowrap"
                   >
                     <Sliders className="w-3.5 h-3.5" />
                     {savingLimits ? 'A guardar...' : 'Guardar limites'}
@@ -537,45 +537,45 @@ export const CardView: React.FC<CardViewProps> = ({ onNavigate }) => {
               </div>
 
               {/* Payment Priority & Spread Info */}
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0A192F] p-5 sm:p-6 space-y-4">
+              <div className="rounded-2xl border border-[#242424] bg-[#121212] p-5 sm:p-6 space-y-4 shadow-xl">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <h2 className="font-display text-base font-bold text-[#0A192F] dark:text-white">
+                    <h2 className="font-display text-base font-bold text-white">
                       Prioridade de pagamento automática
                     </h2>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                      O cartão debita por esta ordem · Spread de conversão configurado: <strong className="font-mono text-[#0A192F] dark:text-white">{platformRates.spreadPercent ?? 1.2}%</strong>
+                    <p className="text-xs text-zinc-400 mt-0.5">
+                      O cartão debita por esta ordem · Spread de conversão: <strong className="font-mono text-white">{platformRates.spreadPercent ?? 1.2}%</strong>
                     </p>
                   </div>
                   <button
                     type="button"
                     disabled={savingPriority}
                     onClick={() => void handleSavePriority()}
-                    className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition disabled:opacity-60 whitespace-nowrap"
+                    className="px-3.5 py-2 rounded-xl bg-[#1C1C1C] hover:bg-[#252525] border border-[#2E2E2E] text-white text-xs font-semibold transition disabled:opacity-60 whitespace-nowrap"
                   >
                     {savingPriority ? 'A guardar...' : 'Guardar ordem'}
                   </button>
                 </div>
 
-                <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-100 dark:border-slate-800 rounded-xl overflow-hidden">
+                <div className="divide-y divide-[#1E1E1E] border border-[#202020] rounded-xl overflow-hidden">
                   {priorityOrder.map((code, index) => {
                     const avail = getWalletBalance(profile, code);
                     const usdVal = avail * getAssetUsdValue(code, exchangeConfig);
                     return (
                       <div
                         key={code}
-                        className="flex items-center justify-between gap-3 px-4 py-3 bg-white dark:bg-[#0A192F] hover:bg-slate-50 dark:hover:bg-[#07111F]/50 transition"
+                        className="flex items-center justify-between gap-3 px-4 py-3 bg-[#161616] hover:bg-[#1A1A1A] transition"
                       >
                         <div className="flex items-center gap-3 min-w-0">
-                          <span className="font-mono text-xs font-bold text-slate-400 w-5">
+                          <span className="font-mono text-xs font-bold text-zinc-400 w-5">
                             {index + 1}º
                           </span>
                           {renderAssetBadge(code)}
                           <div className="min-w-0">
-                            <p className="text-sm font-semibold text-[#0A192F] dark:text-white">
+                            <p className="text-sm font-semibold text-white">
                               {PRIORITY_ASSET_LABELS[code] || code}
                             </p>
-                            <p className="font-mono text-xs text-slate-500 tabular-nums">
+                            <p className="font-mono text-xs text-zinc-400 tabular-nums">
                               Disponível: {code === 'EUR' ? formatFiat(avail, 'EUR') : formatCrypto(avail, code as CryptoCode)} · ≈ ${usdVal.toFixed(2)} USD
                             </p>
                           </div>
@@ -587,7 +587,7 @@ export const CardView: React.FC<CardViewProps> = ({ onNavigate }) => {
                             disabled={index === 0}
                             onClick={() => movePriority(index, -1)}
                             aria-label={`Subir ${code}`}
-                            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30"
+                            className="p-1.5 rounded-lg border border-[#2C2C2C] bg-[#1E1E1E] text-zinc-300 hover:bg-[#282828] disabled:opacity-30"
                           >
                             <ArrowUp className="w-3.5 h-3.5" />
                           </button>
@@ -596,7 +596,7 @@ export const CardView: React.FC<CardViewProps> = ({ onNavigate }) => {
                             disabled={index === priorityOrder.length - 1}
                             onClick={() => movePriority(index, 1)}
                             aria-label={`Descer ${code}`}
-                            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30"
+                            className="p-1.5 rounded-lg border border-[#2C2C2C] bg-[#1E1E1E] text-zinc-300 hover:bg-[#282828] disabled:opacity-30"
                           >
                             <ArrowDown className="w-3.5 h-3.5" />
                           </button>
@@ -610,25 +610,25 @@ export const CardView: React.FC<CardViewProps> = ({ onNavigate }) => {
           </div>
 
           {/* Interactive Card Purchase Simulator (Atomic Ledger Transaction) */}
-          <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0A192F] p-5 sm:p-6">
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-2 pb-4 border-b border-slate-100 dark:border-slate-800 mb-5">
+          <section className="rounded-2xl border border-[#242424] bg-[#121212] p-5 sm:p-6 shadow-xl">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-2 pb-4 border-b border-[#1E1E1E] mb-5">
               <div>
-                <h2 className="font-display text-base font-bold text-[#0A192F] dark:text-white flex items-center gap-2">
-                  <ShoppingBag className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
+                  <ShoppingBag className="w-4 h-4 text-zinc-400" />
                   Simular compra no cartão (Motor Atómico Multimoeda)
                 </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                <p className="text-xs text-zinc-400 mt-0.5">
                   Executa um pagamento real via `runTransaction` debitando automaticamente pela tua ordem de prioridade e gravando no Ledger imutável.
                 </p>
               </div>
-              <span className="font-mono text-xs text-slate-500">
+              <span className="font-mono text-xs text-zinc-400">
                 Ordem: {priorityOrder.join(' → ')}
               </span>
             </div>
 
             <form onSubmit={(e) => void handleSimulatePayment(e)} className="grid grid-cols-1 sm:grid-cols-12 gap-4 items-end">
               <div className="sm:col-span-4">
-                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                <label className="block text-xs font-medium text-zinc-400 mb-1">
                   Comerciante
                 </label>
                 <input
@@ -637,18 +637,18 @@ export const CardView: React.FC<CardViewProps> = ({ onNavigate }) => {
                   value={simMerchant}
                   onChange={(e) => setSimMerchant(e.target.value)}
                   placeholder="Ex.: Amazon, Uber, Netflix..."
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] text-sm"
+                  className="w-full px-3 py-2 rounded-xl border border-[#282828] bg-[#161616] text-white text-sm focus:outline-none focus:border-zinc-500"
                 />
               </div>
 
               <div className="sm:col-span-3">
-                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                <label className="block text-xs font-medium text-zinc-400 mb-1">
                   Categoria
                 </label>
                 <select
                   value={simCategory}
                   onChange={(e) => setSimCategory(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] text-sm"
+                  className="w-full px-3 py-2 rounded-xl border border-[#282828] bg-[#161616] text-white text-sm focus:outline-none focus:border-zinc-500"
                 >
                   <option value="E-commerce">E-commerce</option>
                   <option value="Viagens & Transporte">Viagens & Transporte</option>
@@ -658,7 +658,7 @@ export const CardView: React.FC<CardViewProps> = ({ onNavigate }) => {
               </div>
 
               <div className="sm:col-span-2">
-                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                <label className="block text-xs font-medium text-zinc-400 mb-1">
                   Montante (USD)
                 </label>
                 <input
@@ -668,7 +668,7 @@ export const CardView: React.FC<CardViewProps> = ({ onNavigate }) => {
                   required
                   value={simAmountUsd}
                   onChange={(e) => setSimAmountUsd(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] font-mono text-sm tabular-nums"
+                  className="w-full px-3 py-2 rounded-xl border border-[#282828] bg-[#161616] text-white font-mono text-sm tabular-nums focus:outline-none focus:border-zinc-500"
                 />
               </div>
 
@@ -676,7 +676,7 @@ export const CardView: React.FC<CardViewProps> = ({ onNavigate }) => {
                 <button
                   type="submit"
                   disabled={simulatingPay}
-                  className="w-full h-[38px] px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition disabled:opacity-60 whitespace-nowrap"
+                  className="w-full h-[38px] px-4 py-2 rounded-xl bg-white hover:bg-zinc-200 text-black text-xs font-bold transition disabled:opacity-60 whitespace-nowrap shadow-sm"
                 >
                   {simulatingPay ? 'A processar...' : 'Testar Pagamento no Cartão'}
                 </button>
@@ -684,9 +684,9 @@ export const CardView: React.FC<CardViewProps> = ({ onNavigate }) => {
             </form>
 
             {/* Quick merchant presets + live split preview */}
-            <div className="mt-4 pt-4 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="mt-4 pt-4 border-t border-[#1E1E1E] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs text-slate-500">Exemplos rápidos:</span>
+                <span className="text-xs text-zinc-400">Exemplos rápidos:</span>
                 {[
                   { name: 'Netflix', cat: 'Subscrições Digitais', amt: '15.99' },
                   { name: 'Uber Lisboa', cat: 'Viagens & Transporte', amt: '18.50' },
@@ -700,7 +700,7 @@ export const CardView: React.FC<CardViewProps> = ({ onNavigate }) => {
                       setSimCategory(preset.cat);
                       setSimAmountUsd(preset.amt);
                     }}
-                    className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-300 hover:border-emerald-500 transition"
+                    className="px-2.5 py-1 rounded-lg border border-[#282828] bg-[#181818] text-xs text-zinc-300 hover:text-white hover:border-[#383838] transition"
                   >
                     {preset.name} · ${preset.amt}
                   </button>
@@ -709,11 +709,11 @@ export const CardView: React.FC<CardViewProps> = ({ onNavigate }) => {
 
               <div className="text-xs font-mono">
                 {simPreview.legs.length > 0 && simPreview.shortfallUsd <= 0.02 ? (
-                  <span className="text-emerald-700 dark:text-emerald-400">
+                  <span className="text-emerald-400">
                     Débito previsto: {simPreview.legs.map((l) => `${l.amountAsset} ${l.asset}`).join(' + ')}
                   </span>
                 ) : (
-                  <span className="text-amber-700 dark:text-amber-400">
+                  <span className="text-amber-400">
                     Saldo insuficiente nas moedas prioritárias (falta ${simPreview.shortfallUsd.toFixed(2)} USD)
                   </span>
                 )}
@@ -724,18 +724,18 @@ export const CardView: React.FC<CardViewProps> = ({ onNavigate }) => {
       )}
 
       {/* Card-Only History */}
-      <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0A192F] p-5 sm:p-6">
+      <section className="rounded-2xl border border-[#242424] bg-[#121212] p-5 sm:p-6 shadow-xl">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-5">
           <div>
-            <h2 className="font-display text-base font-bold text-[#0A192F] dark:text-white">
+            <h2 className="font-display text-base font-bold text-white">
               Histórico exclusivo do cartão
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            <p className="text-xs text-zinc-400 mt-0.5">
               Autorizações, compras em processamento, estornos e tentativas recusadas com motivo.
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800/80 rounded-lg">
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-[#161616] border border-[#262626] rounded-xl">
             {(
               [
                 { id: 'all', label: 'Todas' },
@@ -749,10 +749,10 @@ export const CardView: React.FC<CardViewProps> = ({ onNavigate }) => {
                 key={tab.id}
                 type="button"
                 onClick={() => setHistoryFilter(tab.id)}
-                className={`px-3 py-1.5 rounded-md text-xs font-medium transition whitespace-nowrap ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition whitespace-nowrap ${
                   historyFilter === tab.id
-                    ? 'bg-white dark:bg-[#0A192F] text-[#0A192F] dark:text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-[#0A192F] dark:hover:text-white'
+                    ? 'bg-[#222222] text-white shadow-xs'
+                    : 'text-zinc-400 hover:text-white'
                 }`}
               >
                 {tab.label}
@@ -762,35 +762,35 @@ export const CardView: React.FC<CardViewProps> = ({ onNavigate }) => {
         </div>
 
         {filteredCardHistory.length === 0 ? (
-          <div className="py-10 text-center text-sm text-slate-500">
+          <div className="py-10 text-center text-sm text-zinc-500">
             Sem movimentos de cartão para o filtro selecionado.
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm text-left border-collapse">
               <thead>
-                <tr className="text-xs text-slate-500 border-b border-slate-100 dark:border-slate-800">
+                <tr className="text-xs text-zinc-400 border-b border-[#1E1E1E]">
                   <th className="pb-2.5 pr-4">Comerciante / Referência</th>
                   <th className="pb-2.5 pr-4">Liquidação</th>
                   <th className="pb-2.5 pr-4">Montante</th>
-                  <th className="pb-2.5 pr-4">Estado & Motivo</th>
+                  <th className="pb-2.5 pr-4">Estado &amp; Motivo</th>
                   <th className="pb-2.5 text-right">Data</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+              <tbody className="divide-y divide-[#1A1A1A]">
                 {filteredCardHistory.slice(0, 20).map((tx) => (
-                  <tr key={tx.id} className="hover:bg-slate-50 dark:hover:bg-[#07111F]/50 transition">
+                  <tr key={tx.id} className="hover:bg-[#161616]/70 transition">
                     <td className="py-3 pr-4">
-                      <p className="font-medium text-[#0A192F] dark:text-white">
+                      <p className="font-medium text-white">
                         {tx.proofNote || txTypeLabelPt(tx.type)}
                       </p>
-                      <p className="font-mono text-[11px] text-slate-500">{tx.reference}</p>
+                      <p className="font-mono text-[11px] text-zinc-500">{tx.reference}</p>
                     </td>
-                    <td className="py-3 pr-4 font-mono text-xs text-slate-600 dark:text-slate-300">
+                    <td className="py-3 pr-4 font-mono text-xs text-zinc-300">
                       {tx.fromCurrency || tx.method.toUpperCase()}
                       {tx.feePctApplied ? ` · spread ${tx.feePctApplied}%` : ''}
                     </td>
-                    <td className="py-3 pr-4 font-mono text-xs tabular-nums font-semibold text-[#0A192F] dark:text-white whitespace-nowrap">
+                    <td className="py-3 pr-4 font-mono text-xs tabular-nums font-semibold text-white whitespace-nowrap">
                       {tx.toCurrency === 'USD'
                         ? `$${Number(tx.amountTo ?? tx.netAmount).toFixed(2)} USD`
                         : `${tx.amountFrom ?? tx.amountAoa} ${tx.fromCurrency || 'AOA'}`}
@@ -798,12 +798,12 @@ export const CardView: React.FC<CardViewProps> = ({ onNavigate }) => {
                     <td className="py-3 pr-4 text-xs">
                       <div>{renderStatusLabel(tx)}</div>
                       {tx.notes && (
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 max-w-xs truncate">
+                        <p className="text-[11px] text-zinc-400 max-w-xs truncate">
                           {tx.notes}
                         </p>
                       )}
                     </td>
-                    <td className="py-3 text-right text-xs text-slate-500 whitespace-nowrap">
+                    <td className="py-3 text-right text-xs text-zinc-500 whitespace-nowrap">
                       {formatDateTime(tx.createdAt)}
                     </td>
                   </tr>
@@ -829,51 +829,51 @@ export const CardView: React.FC<CardViewProps> = ({ onNavigate }) => {
       {/* Apple Pay / Google Pay Provisioning Modal */}
       {walletSheet && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs p-4"
           onClick={() => setWalletSheet(null)}
         >
           <div
-            className="w-full max-w-md rounded-2xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-700 p-6 space-y-4 shadow-2xl"
+            className="w-full max-w-md rounded-2xl bg-[#141414] border border-[#262626] p-6 space-y-4 shadow-2xl text-white"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-2.5">
                 {issuerAuthorized ? (
-                  <CheckCircle2 className="w-5 h-5 text-emerald-500" />
+                  <CheckCircle2 className="w-5 h-5 text-emerald-400" />
                 ) : (
-                  <AlertCircle className="w-5 h-5 text-amber-500" />
+                  <AlertCircle className="w-5 h-5 text-amber-400" />
                 )}
-                <h3 className="font-display text-base font-bold text-[#0A192F] dark:text-white">
+                <h3 className="font-display text-base font-bold text-white">
                   {walletSheet === 'apple' ? 'Adicionar à Apple Wallet' : 'Adicionar ao Google Pay'}
                 </h3>
               </div>
               <button
                 type="button"
                 onClick={() => setWalletSheet(null)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-600"
+                className="p-1 rounded-lg text-zinc-400 hover:text-white"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+            <p className="text-sm text-zinc-300 leading-relaxed">
               {issuerAuthorized
                 ? `O cartão terminado em •••• ${effectiveLast4 || '4829'} está elegível para tokenização NFC no ${walletSheet === 'apple' ? 'Apple Pay (iOS/macOS)' : 'Google Wallet (Android)'}.`
                 : `Tokenização ${walletSheet === 'apple' ? 'Apple Pay' : 'Google Pay'} pronta na interface. Em ambiente de demonstração, utiliza os dados do cartão para pagamentos virtuais ou solicita a ativação do emissor BIN no Painel Admin.`}
             </p>
 
-            <div className="rounded-xl bg-slate-50 dark:bg-[#07111F] border border-slate-200 dark:border-slate-800 p-3.5 text-xs space-y-1 font-mono">
+            <div className="rounded-xl bg-[#1A1A1A] border border-[#262626] p-3.5 text-xs space-y-1 font-mono">
               <div className="flex justify-between">
-                <span className="text-slate-500">Cartão</span>
-                <span className="text-[#0A192F] dark:text-white">VISA •••• {effectiveLast4 || '4829'}</span>
+                <span className="text-zinc-400">Cartão</span>
+                <span className="text-white">VISA •••• {effectiveLast4 || '4829'}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-500">Moeda base</span>
-                <span className="text-[#0A192F] dark:text-white">{priorityOrder.join(' → ')}</span>
+                <span className="text-zinc-400">Moeda base</span>
+                <span className="text-white">{priorityOrder.join(' → ')}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-500">Estado Token NFC</span>
-                <span className={issuerAuthorized ? 'text-emerald-600' : 'text-amber-600'}>
+                <span className="text-zinc-400">Estado Token NFC</span>
+                <span className={issuerAuthorized ? 'text-emerald-400' : 'text-amber-400'}>
                   {issuerAuthorized ? 'Provisionável' : 'Modo Simulação'}
                 </span>
               </div>
@@ -890,7 +890,7 @@ export const CardView: React.FC<CardViewProps> = ({ onNavigate }) => {
                   });
                   setWalletSheet(null);
                 }}
-                className="px-4 py-2 rounded-lg bg-[#0A192F] dark:bg-emerald-600 text-white text-xs font-semibold"
+                className="px-4 py-2 rounded-xl bg-white hover:bg-zinc-200 text-black text-xs font-bold transition shadow-sm"
               >
                 Concluir
               </button>

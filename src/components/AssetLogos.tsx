@@ -144,23 +144,21 @@ export const MoneyPayDigitalCard: React.FC<DigitalCardProps> = ({
       }`}
       style={{
         background: isFrozen
-          ? 'linear-gradient(135deg, #1E293B 0%, #0F172A 65%, #334155 100%)'
+          ? 'linear-gradient(135deg, #181818 0%, #121212 65%, #222222 100%)'
           : cardKind === 'physical'
-          ? 'linear-gradient(135deg, #090D16 0%, #111827 55%, #064E3B 100%)'
-          : 'linear-gradient(135deg, #061222 0%, #0A192F 52%, #065F46 100%)',
-        boxShadow: '0 20px 44px -18px rgba(6, 18, 34, 0.75)',
+          ? 'linear-gradient(135deg, #0A0A0A 0%, #171717 50%, #0F0F0F 100%)'
+          : 'linear-gradient(135deg, #111111 0%, #1C1C1C 52%, #141414 100%)',
+        boxShadow: '0 20px 44px -18px rgba(0, 0, 0, 0.9)',
       }}
     >
       <div
         aria-hidden="true"
         className="absolute -top-24 -right-24 w-64 h-64 rounded-full opacity-20"
         style={{
-          background: isFrozen
-            ? 'radial-gradient(circle, #94A3B8 0%, transparent 70%)'
-            : 'radial-gradient(circle, #10B981 0%, transparent 70%)',
+          background: 'radial-gradient(circle, #71717A 0%, transparent 70%)',
         }}
       />
-      <div className="absolute inset-0 border border-white/15 rounded-2xl pointer-events-none" />
+      <div className="absolute inset-0 border border-white/10 rounded-2xl pointer-events-none" />
 
       <div className="relative h-full flex flex-col justify-between">
         <div className="flex items-start justify-between gap-3">
@@ -174,13 +172,13 @@ export const MoneyPayDigitalCard: React.FC<DigitalCardProps> = ({
                 strokeLinecap="round"
                 strokeLinejoin="round"
               />
-              <path d="M24 46.5H40" stroke="#10B981" strokeWidth="4" strokeLinecap="round" />
+              <path d="M24 46.5H40" stroke="#D4D4D8" strokeWidth="4" strokeLinecap="round" />
             </svg>
             <div>
               <span className="font-display font-bold tracking-tight text-sm sm:text-base block leading-none">
                 MONEY PAY
               </span>
-              <span className="text-[10px] text-slate-300/80 uppercase tracking-wider">
+              <span className="text-[10px] text-zinc-400 uppercase tracking-wider">
                 {cardKind === 'physical' ? 'Metal Card' : 'Virtual Card'}
               </span>
             </div>
@@ -189,9 +187,9 @@ export const MoneyPayDigitalCard: React.FC<DigitalCardProps> = ({
           <span
             className={`font-mono text-[11px] font-semibold tracking-wider ${
               statusTag === 'ACTIVE'
-                ? 'text-emerald-300'
+                ? 'text-zinc-200'
                 : statusTag === 'FROZEN'
-                ? 'text-sky-300'
+                ? 'text-rose-400'
                 : 'text-amber-300'
             }`}
           >
@@ -203,13 +201,13 @@ export const MoneyPayDigitalCard: React.FC<DigitalCardProps> = ({
         <div className="space-y-2.5">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2.5">
-              <div className="w-10 h-7 rounded-md border border-amber-200/40 bg-gradient-to-br from-amber-100/35 to-amber-300/10" />
+              <div className="w-10 h-7 rounded-md border border-zinc-600 bg-gradient-to-br from-zinc-300/30 to-zinc-700/20" />
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true" className="text-white/70">
                 <path d="M8.5 16.5a6.5 6.5 0 0 1 0-9" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
                 <path d="M12 19a10 10 0 0 1 0-14" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
                 <path d="M15.5 21.5a13.5 13.5 0 0 1 0-19" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
               </svg>
-              {isFrozen && <Lock className="w-4 h-4 text-sky-300" />}
+              {isFrozen && <Lock className="w-4 h-4 text-zinc-300" />}
             </div>
           </div>
           <p className="font-mono text-sm sm:text-lg tracking-[0.16em] text-white tabular-nums">
@@ -219,7 +217,7 @@ export const MoneyPayDigitalCard: React.FC<DigitalCardProps> = ({
 
         <div className="flex items-end justify-between gap-4">
           <div className="min-w-0">
-            <p className="text-[10px] text-slate-300/80 uppercase tracking-wider">Titular</p>
+            <p className="text-[10px] text-zinc-400 uppercase tracking-wider">Titular</p>
             <p className="text-xs sm:text-sm font-semibold truncate">
               {holderName.toUpperCase()}
             </p>
@@ -227,12 +225,12 @@ export const MoneyPayDigitalCard: React.FC<DigitalCardProps> = ({
 
           <div className="flex items-end gap-4 shrink-0">
             <div className="text-right">
-              <p className="text-[10px] text-slate-300/80 uppercase tracking-wider">Validade</p>
+              <p className="text-[10px] text-zinc-400 uppercase tracking-wider">Validade</p>
               <p className="font-mono text-xs sm:text-sm tabular-nums">{effectiveExpiry}</p>
             </div>
             {!compact && (
               <div className="text-right">
-                <p className="text-[10px] text-slate-300/80 uppercase tracking-wider">CVV</p>
+                <p className="text-[10px] text-zinc-400 uppercase tracking-wider">CVV</p>
                 <p className="font-mono text-xs sm:text-sm tabular-nums">{effectiveCvv}</p>
               </div>
             )}
@@ -241,8 +239,8 @@ export const MoneyPayDigitalCard: React.FC<DigitalCardProps> = ({
                 VISA
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1 text-[10px] text-slate-300">
-                <ShieldCheck className="w-3 h-3 text-emerald-400" />
+              <span className="inline-flex items-center gap-1 text-[10px] text-zinc-400">
+                <ShieldCheck className="w-3 h-3 text-zinc-400" />
                 BIN Pendente
               </span>
             )}

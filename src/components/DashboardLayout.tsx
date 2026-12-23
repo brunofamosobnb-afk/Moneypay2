@@ -5,6 +5,7 @@ import {
   CreditCard,
   Gift,
   HelpCircle,
+  Home,
   Landmark,
   LayoutDashboard,
   LogOut,
@@ -94,10 +95,10 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
       : navItems.find((i) => i.id === activeView)?.label || t('navOverview');
 
   return (
-    <div className="min-h-screen flex bg-slate-50 dark:bg-[#07111F] text-slate-900 dark:text-slate-100">
-      {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 bg-[#0A192F] text-slate-200 border-r border-slate-800/80 z-30">
-        <div className="h-16 px-6 flex items-center border-b border-white/10">
+    <div className="min-h-screen flex bg-black text-white">
+      {/* Desktop Sidebar (Pure Dark Fintech #0A0A0A) */}
+      <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 bg-[#0A0A0A] text-zinc-300 border-r border-[#1E1E1E] z-30">
+        <div className="h-16 px-6 flex items-center justify-between border-b border-[#1E1E1E]">
           <BrandLogo inverted />
         </div>
 
@@ -109,39 +110,43 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
               <button
                 key={item.id}
                 onClick={() => handleNav(item.id)}
-                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition whitespace-nowrap ${
+                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-semibold transition whitespace-nowrap ${
                   active
-                    ? 'bg-emerald-500/15 text-emerald-300'
-                    : 'text-slate-300 hover:text-white hover:bg-white/5'
+                    ? 'bg-white/10 text-white border border-white/20 shadow-xs'
+                    : 'text-zinc-400 hover:text-white hover:bg-white/5'
                 }`}
               >
-                <Icon className="w-4 h-4 shrink-0" />
+                <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-white' : ''}`} />
                 <span>{item.label}</span>
               </button>
             );
           })}
 
+          {/* Admin Panel Access restricted to Super Admin and active staff */}
           {isAdmin && (
-            <div className="pt-4 mt-4 border-t border-white/10">
-              <p className="px-3.5 pb-2 text-xs text-slate-400">
-                {isSuperAdmin
-                  ? 'Super Admin'
-                  : staffRole === 'admin'
-                  ? 'Administrador'
-                  : staffRole === 'finance_manager'
-                  ? 'Gestor Financeiro'
-                  : staffRole === 'kyc_verifier'
-                  ? 'Verificador KYC'
-                  : staffRole === 'auditor'
-                  ? 'Auditor'
-                  : 'Suporte'}
-              </p>
+            <div className="pt-4 mt-4 border-t border-[#1E1E1E]">
+              <div className="px-3.5 pb-2 flex items-center justify-between">
+                <span className="text-[10px] uppercase font-bold tracking-wider text-zinc-400">
+                  {isSuperAdmin
+                    ? 'Super Admin'
+                    : staffRole === 'admin'
+                    ? 'Administrador'
+                    : staffRole === 'finance_manager'
+                    ? 'Gestor Financeiro'
+                    : staffRole === 'kyc_verifier'
+                    ? 'Verificador KYC'
+                    : staffRole === 'auditor'
+                    ? 'Auditor'
+                    : 'Suporte'}
+                </span>
+                <span className="w-1.5 h-1.5 rounded-full bg-white" />
+              </div>
               <button
                 onClick={() => handleNav('admin')}
-                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition whitespace-nowrap ${
+                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-bold transition whitespace-nowrap ${
                   activeView === 'admin'
-                    ? 'bg-emerald-500 text-[#050C17] font-semibold'
-                    : 'text-emerald-300 hover:bg-white/5'
+                    ? 'bg-white text-black shadow-lg shadow-white/10'
+                    : 'bg-[#141414] text-zinc-200 hover:bg-[#1E1E1E] border border-[#2E2E2E]'
                 }`}
               >
                 <Shield className="w-4 h-4 shrink-0" />
@@ -153,40 +158,40 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
 
         <InstallAppBanner variant="sidebar" />
 
-        <div className="p-3 mx-3 mb-2 rounded-xl bg-white/5 border border-white/10 space-y-2">
+        <div className="p-3 mx-3 mb-2 rounded-xl bg-[#121212] border border-[#222222] space-y-2">
           <p className="text-[11px] font-semibold text-white flex items-center gap-1.5">
-            <HelpCircle className="w-3.5 h-3.5 text-emerald-400" />
+            <HelpCircle className="w-3.5 h-3.5 text-[#E11D48]" />
             <span>Precisa de ajuda?</span>
           </p>
           <button
             type="button"
             onClick={() => handleNav('support')}
-            className="w-full py-1.5 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition text-center"
+            className="w-full py-1.5 px-2.5 rounded-lg bg-[#1A1A1A] hover:bg-[#252525] border border-[#2B2B2B] text-white text-xs font-semibold transition text-center"
           >
             Conversar com o Suporte
           </button>
         </div>
 
-        <div className="p-4 border-t border-white/10 space-y-3">
+        <div className="p-4 border-t border-[#1E1E1E] space-y-3">
           <div className="flex items-center gap-3">
             <img
               src={isAdmin ? ASSETS.adminAvatar : (user?.photoURL || ASSETS.adminAvatar)}
               alt={profile?.fullName || 'Utilizador'}
               referrerPolicy="no-referrer"
-              className="w-9 h-9 rounded-full object-cover border border-white/20 shrink-0"
+              className="w-9 h-9 rounded-full object-cover border border-[#2E2E2E] bg-[#141414] shrink-0"
             />
             <div className="min-w-0">
               <p className="text-xs font-semibold text-white truncate">
                 {profile?.fullName || user?.displayName || 'Cliente MONEY PAY'}
               </p>
-              <p className="text-xs text-slate-400 truncate">
+              <p className="text-[11px] text-zinc-500 truncate">
                 {profile?.email || user?.email}
               </p>
             </div>
           </div>
           <button
             onClick={() => void logout()}
-            className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-xs font-medium text-slate-300 hover:text-white hover:bg-white/10 transition"
+            className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-xs font-medium text-zinc-400 hover:text-white hover:bg-white/10 transition"
           >
             <LogOut className="w-3.5 h-3.5" />
             <span>{t('signOut')}</span>
@@ -197,11 +202,11 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
       {/* Mobile Drawer */}
       {mobileOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
-          <div className="fixed inset-0 bg-black/60" onClick={() => setMobileOpen(false)} />
-          <div className="relative w-72 max-w-[82vw] bg-[#0A192F] text-slate-200 flex flex-col h-full">
-            <div className="h-16 px-5 flex items-center justify-between border-b border-white/10">
+          <div className="fixed inset-0 bg-black/70 backdrop-blur-xs" onClick={() => setMobileOpen(false)} />
+          <div className="relative w-72 max-w-[82vw] bg-[#0A0A0A] text-zinc-200 flex flex-col h-full border-r border-[#1E1E1E]">
+            <div className="h-16 px-5 flex items-center justify-between border-b border-[#1E1E1E]">
               <BrandLogo inverted />
-              <button onClick={() => setMobileOpen(false)} aria-label="Fechar menu" className="p-1.5 text-slate-300">
+              <button onClick={() => setMobileOpen(false)} aria-label="Fechar menu" className="p-1.5 text-zinc-400 hover:text-white">
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -213,8 +218,8 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                   <button
                     key={item.id}
                     onClick={() => handleNav(item.id)}
-                    className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition ${
-                      active ? 'bg-emerald-500/15 text-emerald-300' : 'text-slate-300 hover:bg-white/5'
+                    className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-semibold transition ${
+                      active ? 'bg-white/10 text-white border border-white/20' : 'text-zinc-300 hover:bg-white/5'
                     }`}
                   >
                     <Icon className="w-4 h-4 shrink-0" />
@@ -225,8 +230,10 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
               {isAdmin && (
                 <button
                   onClick={() => handleNav('admin')}
-                  className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition mt-3 ${
-                    activeView === 'admin' ? 'bg-emerald-500 text-[#050C17]' : 'text-emerald-300 hover:bg-white/5'
+                  className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-bold transition mt-3 ${
+                    activeView === 'admin'
+                      ? 'bg-white text-black shadow-sm'
+                      : 'bg-[#141414] text-zinc-200 border border-[#2E2E2E] hover:bg-[#1E1E1E]'
                   }`}
                 >
                   <Shield className="w-4 h-4 shrink-0" />
@@ -234,11 +241,10 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                 </button>
               )}
             </nav>
-            <InstallAppBanner variant="sidebar" />
-            <div className="p-4 border-t border-white/10">
+            <div className="p-4 border-t border-[#1E1E1E]">
               <button
                 onClick={() => void logout()}
-                className="w-full flex items-center justify-center gap-2 py-2.5 rounded-lg border border-white/15 text-xs font-medium text-white"
+                className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl border border-white/10 text-xs font-semibold text-white hover:bg-white/5 transition"
               >
                 <LogOut className="w-3.5 h-3.5" />
                 <span>{t('signOut')}</span>
@@ -249,111 +255,89 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
       )}
 
       {/* Main Content Area */}
-      <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
+      <div className="flex-1 lg:pl-64 flex flex-col min-w-0 bg-black">
         {/* Compact single-row Top Header */}
-        <header className="sticky top-0 z-20 h-16 bg-white/95 dark:bg-[#07111F]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-4 lg:px-8 flex items-center justify-between gap-4">
+        <header className="sticky top-0 z-20 h-16 bg-black/90 backdrop-blur-md border-b border-[#1E1E1E] px-4 lg:px-8 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <button
               onClick={() => setMobileOpen(true)}
               aria-label="Abrir menu"
-              className="lg:hidden p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              className="lg:hidden p-2 rounded-lg text-zinc-400 hover:text-white hover:bg-[#161616]"
             >
               <Menu className="w-5 h-5" />
             </button>
-            <span className="text-sm font-display font-semibold text-[#0A192F] dark:text-white truncate">
+            <span className="text-sm font-display font-bold text-white truncate">
               {viewTitle}
             </span>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {/* Quick Admin Badge for authorized users */}
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => handleNav('admin')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold transition shadow-xs active:scale-95 ${
+                  activeView === 'admin'
+                    ? 'bg-white text-black shadow-sm'
+                    : 'bg-[#181818] text-zinc-200 border border-[#2E2E2E] hover:bg-[#222222]'
+                }`}
+                title="Aceder ao Painel Master Admin"
+              >
+                <Shield className="w-3.5 h-3.5 shrink-0" />
+                <span>Painel Admin</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => handleNav('support')}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-xs transition"
+              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#161616] hover:bg-[#202020] border border-[#282828] text-white text-xs font-semibold transition"
               title="Conversar com o Suporte"
             >
-              <HelpCircle className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden sm:inline">Conversar com o Suporte</span>
-              <span className="sm:hidden">Suporte</span>
+              <HelpCircle className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
+              <span>Suporte</span>
             </button>
 
-            {/* Environment switch visible only for unauthenticated demo visitors */}
-            {!user && (
-              <div className="hidden sm:flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800">
-                <button
-                  onClick={() => setEnvironment('demo')}
-                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition whitespace-nowrap ${
-                    environment === 'demo'
-                      ? 'bg-white dark:bg-emerald-600 text-[#0A192F] dark:text-white shadow-xs'
-                      : 'text-slate-500 dark:text-slate-400'
-                  }`}
-                >
-                  {t('demoMode')}
-                </button>
-                <button
-                  onClick={() => setEnvironment('production')}
-                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition whitespace-nowrap ${
-                    environment === 'production'
-                      ? 'bg-amber-600 text-white shadow-xs'
-                      : 'text-slate-500 dark:text-slate-400'
-                  }`}
-                >
-                  {t('prodMode')}
-                </button>
-              </div>
-            )}
-
-            <div className="hidden md:block">
-              <PWAInstallButton label={t('installApp')} compact />
-            </div>
-
+            {/* Language toggle PT/EN */}
             <button
               onClick={() => setLang(lang === 'pt' ? 'en' : 'pt')}
-              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+              className="px-2.5 py-1.5 rounded-full border border-[#242424] bg-[#121212] text-xs font-bold text-zinc-300 hover:text-white hover:bg-[#1A1A1A] transition"
             >
               {lang === 'pt' ? 'EN' : 'PT'}
             </button>
 
-            <button
-              onClick={toggleTheme}
-              aria-label="Alternar tema"
-              className="p-2 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
-            >
-              {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            </button>
-
+            {/* Notification Bell */}
             <div className="relative">
               <button
                 onClick={() => setNotifOpen((prev) => !prev)}
                 aria-label="Notificações"
-                className="relative p-2 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                className="relative p-2 rounded-full border border-[#242424] bg-[#121212] text-zinc-300 hover:text-white hover:bg-[#1A1A1A] transition"
               >
                 <Bell className="w-4 h-4" />
                 {unreadCount > 0 && (
-                  <span className="absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-emerald-600 text-[10px] font-semibold text-white flex items-center justify-center tabular-nums">
+                  <span className="absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-[#E11D48] text-[10px] font-bold text-white flex items-center justify-center tabular-nums">
                     {unreadCount}
                   </span>
                 )}
               </button>
 
               {notifOpen && (
-                <div className="absolute right-0 mt-2 w-80 max-w-[90vw] rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-700 shadow-xl z-40 overflow-hidden">
-                  <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
-                    <span className="text-xs font-semibold text-slate-900 dark:text-white">
-                      Notificações
-                    </span>
+                <div className="absolute right-0 mt-2 w-80 max-w-[90vw] rounded-2xl bg-[#121212] border border-[#242424] shadow-2xl z-40 overflow-hidden">
+                  <div className="px-4 py-3 border-b border-[#1E1E1E] flex items-center justify-between">
+                    <span className="text-xs font-bold text-white">Notificações</span>
                     {unreadCount > 0 && (
                       <button
                         onClick={() => void markAllNotificationsRead()}
-                        className="text-xs text-emerald-700 dark:text-emerald-400 hover:underline"
+                        className="text-xs text-[#E11D48] hover:underline"
                       >
                         Marcar lidas
                       </button>
                     )}
                   </div>
-                  <div className="max-h-80 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                  <div className="max-h-80 overflow-y-auto divide-y divide-[#1C1C1C]">
                     {notifications.length === 0 ? (
-                      <p className="p-5 text-xs text-slate-500 text-center">
+                      <p className="p-5 text-xs text-zinc-500 text-center">
                         Sem notificações de momento.
                       </p>
                     ) : (
@@ -361,19 +345,13 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                         <button
                           key={n.id}
                           onClick={() => void markNotificationRead(n.id)}
-                          className={`w-full text-left px-4 py-3 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition ${
-                            !n.read ? 'bg-emerald-50/60 dark:bg-emerald-950/20' : ''
+                          className={`w-full text-left px-4 py-3 hover:bg-[#181818] transition ${
+                            !n.read ? 'bg-[#181818]/60' : ''
                           }`}
                         >
-                          <p className="text-xs font-semibold text-slate-900 dark:text-white">
-                            {n.title}
-                          </p>
-                          <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                            {n.message}
-                          </p>
-                          <p className="mt-1 text-[11px] text-slate-400">
-                            {formatDateTime(n.createdAt)}
-                          </p>
+                          <p className="text-xs font-semibold text-white">{n.title}</p>
+                          <p className="mt-0.5 text-xs text-zinc-400 leading-relaxed">{n.message}</p>
+                          <p className="mt-1 text-[11px] text-zinc-500">{formatDateTime(n.createdAt)}</p>
                         </button>
                       ))
                     )}
@@ -384,10 +362,14 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
           </div>
         </header>
 
-        <main className="flex-1 px-4 lg:px-8 py-6 max-w-7xl w-full mx-auto">{children}</main>
+        {/* Content Container (padded bottom for fixed bottom bar) */}
+        <main className="flex-1 px-4 lg:px-8 py-6 max-w-7xl w-full mx-auto pb-28 lg:pb-8">
+          {children}
+        </main>
 
-        <footer className="border-t border-slate-200 dark:border-slate-800 bg-white/70 dark:bg-[#050C17]/70 px-4 lg:px-8 py-4 pb-24 lg:pb-4">
-          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3 text-[11px] text-slate-500 dark:text-slate-400">
+        {/* Footer */}
+        <footer className="border-t border-[#1C1C1C] bg-black/80 px-4 lg:px-8 py-4 pb-28 lg:pb-4 text-[11px] text-zinc-500">
+          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
             <nav aria-label="Documentos legais" className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
               <a
                 href={LEGAL_DOC_ROUTES.termos}
@@ -395,7 +377,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                   e.preventDefault();
                   openLegalDoc('termos');
                 }}
-                className="hover:text-[#0A192F] dark:hover:text-white transition"
+                className="hover:text-white transition"
               >
                 Termos e Condições de Uso
               </a>
@@ -405,7 +387,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                   e.preventDefault();
                   openLegalDoc('privacidade');
                 }}
-                className="hover:text-[#0A192F] dark:hover:text-white transition"
+                className="hover:text-white transition"
               >
                 Política de Privacidade &amp; KYC/AML
               </a>
@@ -415,7 +397,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                   e.preventDefault();
                   openLegalDoc('aml');
                 }}
-                className="hover:text-[#0A192F] dark:hover:text-white transition"
+                className="hover:text-white transition"
               >
                 Anexo AML / CFT
               </a>
@@ -425,7 +407,128 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
         </footer>
       </div>
 
-      <InstallAppBanner variant="mobile-banner" />
+      {/* 3. BARRA DE NAVEGAÇÃO INFERIOR FIXA (MOBILE-FIRST - 5 ABAS COM BLUR) */}
+      <nav
+        aria-label="Navegação móvel"
+        className="fixed bottom-0 inset-x-0 z-40 bg-[#0A0A0A]/95 backdrop-blur-md border-t border-[#1F1F1F] py-1.5 px-2"
+      >
+        <div className="max-w-md mx-auto grid grid-cols-5 items-center">
+          {/* Tab 1: Início */}
+          <button
+            type="button"
+            onClick={() => handleNav('overview')}
+            className={`flex flex-col items-center justify-center py-1 transition group ${
+              activeView === 'overview' ? 'text-white' : 'text-[#737373] hover:text-white'
+            }`}
+          >
+            <div className="relative">
+              <LayoutDashboard
+                className={`w-5 h-5 transition-transform ${
+                  activeView === 'overview' ? 'scale-110 text-white' : 'text-[#737373] group-hover:text-white'
+                }`}
+              />
+              {activeView === 'overview' && (
+                <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-white" />
+              )}
+            </div>
+            <span className="text-[10px] font-medium tracking-tight mt-1">Início</span>
+          </button>
+
+          {/* Tab 2: Cartão */}
+          <button
+            type="button"
+            onClick={() => handleNav('card')}
+            className={`flex flex-col items-center justify-center py-1 transition group ${
+              activeView === 'card' ? 'text-white' : 'text-[#737373] hover:text-white'
+            }`}
+          >
+            <div className="relative">
+              <CreditCard
+                className={`w-5 h-5 transition-transform ${
+                  activeView === 'card' ? 'scale-110 text-white' : 'text-[#737373] group-hover:text-white'
+                }`}
+              />
+              {activeView === 'card' && (
+                <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-white" />
+              )}
+            </div>
+            <span className="text-[10px] font-medium tracking-tight mt-1">Cartão</span>
+          </button>
+
+          {/* Tab 3: Destinatários (contactos / payId) */}
+          <button
+            type="button"
+            onClick={() => handleNav('pay')}
+            className={`flex flex-col items-center justify-center py-1 transition group ${
+              activeView === 'pay' ? 'text-white' : 'text-[#737373] hover:text-white'
+            }`}
+          >
+            <div className="relative">
+              <Users
+                className={`w-5 h-5 transition-transform ${
+                  activeView === 'pay' ? 'scale-110 text-white' : 'text-[#737373] group-hover:text-white'
+                }`}
+              />
+              {activeView === 'pay' && (
+                <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-white" />
+              )}
+            </div>
+            <span className="text-[10px] font-medium tracking-tight mt-1">Destinatários</span>
+          </button>
+
+          {/* Tab 4: Ativos (saldos detalhados das 6 moedas) */}
+          <button
+            type="button"
+            onClick={() => handleNav('wallets')}
+            className={`flex flex-col items-center justify-center py-1 transition group ${
+              activeView === 'wallets' ? 'text-white' : 'text-[#737373] hover:text-white'
+            }`}
+          >
+            <div className="relative">
+              <Wallet
+                className={`w-5 h-5 transition-transform ${
+                  activeView === 'wallets' ? 'scale-110 text-white' : 'text-[#737373] group-hover:text-white'
+                }`}
+              />
+              {activeView === 'wallets' && (
+                <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-white" />
+              )}
+            </div>
+            <span className="text-[10px] font-medium tracking-tight mt-1">Ativos</span>
+          </button>
+
+          {/* Tab 5: Trade (P2P & Intercâmbio) */}
+          <button
+            type="button"
+            onClick={() => {
+              if (activeView === 'converter') {
+                handleNav('p2p');
+              } else {
+                handleNav('converter');
+              }
+            }}
+            className={`flex flex-col items-center justify-center py-1 transition group ${
+              activeView === 'converter' || activeView === 'p2p'
+                ? 'text-white'
+                : 'text-[#737373] hover:text-white'
+            }`}
+          >
+            <div className="relative">
+              <ArrowLeftRight
+                className={`w-5 h-5 transition-transform ${
+                  activeView === 'converter' || activeView === 'p2p'
+                    ? 'scale-110 text-white'
+                    : 'text-[#737373] group-hover:text-white'
+                }`}
+              />
+              {(activeView === 'converter' || activeView === 'p2p') && (
+                <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-white" />
+              )}
+            </div>
+            <span className="text-[10px] font-medium tracking-tight mt-1">Trade</span>
+          </button>
+        </div>
+      </nav>
     </div>
   );
 };

@@ -178,10 +178,10 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#0A192F] dark:text-white">
+          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
             Carteira digital
           </h1>
-          <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
+          <p className="text-sm text-zinc-400 mt-1">
             Cada moeda possui saldo disponível, saldo reservado e histórico totalmente independentes.
           </p>
         </div>
@@ -192,10 +192,10 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
             setCurrencySearch('');
             setModalOpen(true);
           }}
-          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#0A192F] dark:bg-emerald-600 text-white text-sm font-semibold hover:opacity-90 transition shrink-0"
+          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-white hover:bg-zinc-200 text-black text-sm font-bold transition shrink-0 shadow-sm"
         >
           <span>Todas as moedas</span>
-          <ChevronDown className="w-4 h-4" />
+          <ChevronDown className="w-4 h-4 text-black" />
         </button>
       </div>
 
@@ -207,25 +207,25 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
       )}
 
       {/* Portfolio Totals + Quick Select Core Currencies */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 px-5 py-4">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 rounded-2xl bg-[#121212] border border-[#242424] px-5 py-4 shadow-xl">
         <div className="flex flex-wrap items-center gap-6">
           <div>
-            <p className="text-[11px] uppercase tracking-wider text-slate-500">Património total</p>
-            <p className="font-mono text-lg font-bold text-[#0A192F] dark:text-white tabular-nums">
+            <p className="text-[11px] uppercase tracking-wider text-zinc-400">Património total</p>
+            <p className="font-mono text-lg font-bold text-white tabular-nums">
               ${portfolioTotals.totalUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD
-              <span className="text-xs font-normal text-slate-500 ml-2">
+              <span className="text-xs font-normal text-zinc-400 ml-2">
                 ≈ {formatAOA(portfolioTotals.totalAoa)}
               </span>
             </p>
           </div>
           <div>
-            <p className="text-[11px] uppercase tracking-wider text-slate-500">Bloqueado total</p>
+            <p className="text-[11px] uppercase tracking-wider text-zinc-400">Bloqueado total</p>
             <div className="flex flex-wrap items-center gap-2">
-              <p className="font-mono text-sm font-semibold text-amber-600 dark:text-amber-400 tabular-nums">
+              <p className="font-mono text-sm font-semibold text-amber-400 tabular-nums">
                 ${portfolioTotals.lockedUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD
               </p>
               {Object.values(profile?.cardQuarantineAmounts || {}).some((v) => Number(v) > 0) && (
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
                   Em análise de segurança (Cartão)
                 </span>
               )}
@@ -233,16 +233,16 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800/80">
+        <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#181818] border border-[#262626]">
           {['USDT', 'USDC', 'BTC', 'EUR', 'USD', 'AOA'].map((code) => (
             <button
               key={code}
               type="button"
               onClick={() => setSelectedCurrency(code)}
-              className={`px-3 py-1.5 rounded-md font-mono text-xs font-semibold transition ${
+              className={`px-3 py-1.5 rounded-lg font-mono text-xs font-semibold transition ${
                 selectedCurrency === code
-                  ? 'bg-white dark:bg-[#0A192F] text-[#0A192F] dark:text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-[#0A192F] dark:hover:text-white'
+                  ? 'bg-[#222222] text-white shadow-xs'
+                  : 'text-zinc-400 hover:text-white'
               }`}
             >
               {code}
@@ -252,7 +252,7 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
       </div>
 
       {/* SINGLE ACTIVE WALLET CARD */}
-      <section className="rounded-2xl bg-gradient-to-br from-[#0A192F] via-[#0F2744] to-[#0A2F2A] text-white p-6 sm:p-8 shadow-sm border border-slate-800">
+      <section className="rounded-2xl bg-gradient-to-br from-[#161616] via-[#1C1C1C] to-[#141414] text-white p-6 sm:p-8 shadow-sm border border-[#262626]">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3.5">
             {isCrypto ? (
@@ -269,11 +269,11 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
                 <h2 className="font-display text-xl font-bold tracking-tight">
                   {isCrypto ? cryptoInfo?.name : fiatInfo?.name}
                 </h2>
-                <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-white/10 text-emerald-300">
+                <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-white/10 text-zinc-200">
                   {selectedCurrency}
                 </span>
               </div>
-              <p className="text-xs text-slate-300 mt-0.5">
+              <p className="text-xs text-zinc-400 mt-0.5">
                 {isCrypto ? 'Carteira de criptomoeda segregada' : `Carteira fiduciária · ${fiatInfo?.regions || 'Internacional'}`}
               </p>
             </div>
@@ -285,7 +285,7 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
               setCurrencySearch('');
               setModalOpen(true);
             }}
-            className="text-xs font-semibold px-3.5 py-2 rounded-lg bg-white/10 hover:bg-white/20 transition"
+            className="text-xs font-semibold px-3.5 py-2 rounded-lg bg-[#242424] hover:bg-[#2C2C2C] text-white border border-[#303030] transition"
           >
             Trocar moeda
           </button>
@@ -293,27 +293,27 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
 
         <div className="mt-8 grid sm:grid-cols-3 gap-5 items-end">
           <div>
-            <p className="text-xs uppercase tracking-wider text-slate-300">Saldo disponível</p>
+            <p className="text-xs uppercase tracking-wider text-zinc-400">Saldo disponível</p>
             <p className="mt-1.5 font-mono text-2xl sm:text-3xl font-bold tabular-nums tracking-tight text-white">
               {formattedAvail}
             </p>
           </div>
           <div>
-            <p className="text-xs uppercase tracking-wider text-slate-300">Saldo bloqueado</p>
+            <p className="text-xs uppercase tracking-wider text-zinc-400">Saldo bloqueado</p>
             <p className="mt-1.5 font-mono text-xl font-semibold tabular-nums text-amber-300">
               {formattedRes}
             </p>
-            <p className="text-[11px] text-slate-400 mt-0.5">
+            <p className="text-[11px] text-zinc-500 mt-0.5">
               Pendentes ou em análise
             </p>
           </div>
           <div className="sm:text-right">
-            <p className="text-xs uppercase tracking-wider text-slate-300">Saldo total</p>
-            <p className="mt-1.5 font-mono text-xl font-bold tabular-nums text-emerald-300">
+            <p className="text-xs uppercase tracking-wider text-zinc-400">Saldo total</p>
+            <p className="mt-1.5 font-mono text-xl font-bold tabular-nums text-white">
               {formattedTotal}
             </p>
             {isCrypto && (
-              <p className="text-[11px] text-slate-300 font-mono mt-0.5">
+              <p className="text-[11px] text-zinc-400 font-mono mt-0.5">
                 ≈ {formatFiat(usdEq, 'USD')}
               </p>
             )}
@@ -321,20 +321,20 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
         </div>
 
         {isCrypto && (
-          <div className="mt-5 pt-4 border-t border-white/10">
-            <p className="text-[11px] uppercase tracking-wider text-slate-300 mb-2">
+          <div className="mt-5 pt-4 border-t border-[#262626]">
+            <p className="text-[11px] uppercase tracking-wider text-zinc-400 mb-2">
               Endereços de depósito ({selectedCurrency})
             </p>
             {activeDepositAddresses.length === 0 ? (
-              <p className="text-xs text-slate-300">
+              <p className="text-xs text-zinc-400">
                 Não configurado — nenhum endereço fictício é exibido. Usa «Receber» para solicitar via infraestrutura de custódia.
               </p>
             ) : (
               <div className="grid sm:grid-cols-2 gap-2">
                 {activeDepositAddresses.map((addr) => (
-                  <div key={addr.id} className="rounded-lg bg-white/10 px-3 py-2 text-xs">
-                    <span className="font-mono font-bold text-emerald-300">{addr.network}</span>
-                    <span className="text-slate-300 ml-2 uppercase text-[10px]">{addr.source}</span>
+                  <div key={addr.id} className="rounded-lg bg-[#121212] border border-[#242424] px-3 py-2 text-xs">
+                    <span className="font-mono font-bold text-zinc-200">{addr.network}</span>
+                    <span className="text-zinc-400 ml-2 uppercase text-[10px]">{addr.source}</span>
                     <p className="font-mono text-[11px] text-white break-all mt-0.5">{addr.address}</p>
                     {addr.memoTag && <p className="font-mono text-[10px] text-amber-300">Tag/Memo: {addr.memoTag}</p>}
                   </div>
@@ -345,11 +345,11 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
         )}
 
         {onNavigate && (
-          <div className="mt-6 pt-5 border-t border-white/10 flex flex-wrap gap-3">
+          <div className="mt-6 pt-5 border-t border-[#262626] flex flex-wrap gap-3">
             <button
               type="button"
               onClick={() => onNavigate('deposit')}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-[#07111F] text-sm font-semibold transition"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-white hover:bg-zinc-200 text-black text-sm font-bold transition shadow-sm"
             >
               <ArrowDownLeft className="w-4 h-4" />
               Depositar
@@ -357,7 +357,7 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
             <button
               type="button"
               onClick={() => onNavigate('withdraw')}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-white text-sm font-medium transition"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#202020] hover:bg-[#282828] text-white text-sm font-medium border border-[#2E2E2E] transition"
             >
               <ArrowUpRight className="w-4 h-4" />
               Enviar
@@ -365,7 +365,7 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
             <button
               type="button"
               onClick={() => onNavigate('converter')}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-white text-sm font-medium transition"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#202020] hover:bg-[#282828] text-white text-sm font-medium border border-[#2E2E2E] transition"
             >
               <ArrowLeftRight className="w-4 h-4" />
               Converter (Swap)
@@ -373,9 +373,9 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
             <button
               type="button"
               onClick={() => onNavigate('card')}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-white text-sm font-medium transition"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#202020] hover:bg-[#282828] text-white text-sm font-medium border border-[#2E2E2E] transition"
             >
-              <CreditCard className="w-4 h-4 text-emerald-300" />
+              <CreditCard className="w-4 h-4 text-zinc-300" />
               Cartão
             </button>
           </div>
@@ -383,13 +383,13 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
       </section>
 
       {/* Filtered Ledger for the Active Wallet */}
-      <section className="rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-6">
+      <section className="rounded-xl bg-[#121212] border border-[#242424] p-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-5">
           <div>
-            <h2 className="font-display text-base font-semibold text-[#0A192F] dark:text-white">
+            <h2 className="font-display text-base font-semibold text-white">
               Histórico de movimentos · {selectedCurrency}
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-zinc-400 mt-0.5">
               A mostrar exclusivamente operações associadas à carteira {selectedCurrency}.
             </p>
           </div>
@@ -398,14 +398,14 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
             value={txSearch}
             onChange={(e) => setTxSearch(e.target.value)}
             placeholder="Pesquisar ref, método ou TXID..."
-            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#07111F] text-xs"
+            className="px-3 py-1.5 rounded-lg border border-[#282828] bg-[#161616] text-white text-xs placeholder:text-zinc-500 focus:outline-none focus:border-zinc-500"
           />
         </div>
 
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-500 dark:text-slate-400">
+              <tr className="border-b border-[#242424] text-xs font-medium text-zinc-400">
                 <th className="py-3 pr-4">Operação</th>
                 <th className="py-3 px-4">Referência / TXID</th>
                 <th className="py-3 px-4">Data</th>
@@ -414,10 +414,10 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
                 <th className="py-3 pl-4 text-right">Comprovativo</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-sm">
+            <tbody className="divide-y divide-[#202020] text-sm">
               {filteredTx.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-10 text-center text-xs text-slate-500">
+                  <td colSpan={6} className="py-10 text-center text-xs text-zinc-500">
                     Ainda não existem movimentos registados na carteira {selectedCurrency}.
                   </td>
                 </tr>
@@ -429,34 +429,34 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
                     : formatFiat(tx.amountTo ?? tx.netAmount ?? tx.amountAoa, targetCurr);
 
                   return (
-                    <tr key={tx.id} className="hover:bg-slate-50 dark:hover:bg-[#07111F]/50 transition">
+                    <tr key={tx.id} className="hover:bg-[#161616] transition">
                       <td className="py-3 pr-4 whitespace-nowrap">
-                        <p className="font-medium text-[#0A192F] dark:text-white">
+                        <p className="font-medium text-white">
                           {txTypeLabelPt(tx.type)}
                         </p>
-                        <p className="text-xs text-slate-500 uppercase">{tx.method}</p>
+                        <p className="text-xs text-zinc-500 uppercase">{tx.method}</p>
                       </td>
-                      <td className="py-3 px-4 font-mono text-xs text-slate-600 dark:text-slate-300">
+                      <td className="py-3 px-4 font-mono text-xs text-zinc-300">
                         <p>{tx.reference}</p>
-                        {tx.txid && <p className="text-slate-400 truncate max-w-[180px]">{tx.txid}</p>}
+                        {tx.txid && <p className="text-zinc-400 truncate max-w-[180px]">{tx.txid}</p>}
                       </td>
-                      <td className="py-3 px-4 text-xs text-slate-500 whitespace-nowrap">
+                      <td className="py-3 px-4 text-xs text-zinc-400 whitespace-nowrap">
                         {formatDateTime(tx.createdAt)}
                       </td>
                       <td className="py-3 px-4 text-xs whitespace-nowrap">
                         <span
                           className={
                             tx.status === 'completed' || tx.status === 'approved'
-                              ? 'text-emerald-700 dark:text-emerald-400 font-medium'
+                              ? 'text-emerald-400 font-medium'
                               : tx.status === 'pending' || tx.status === 'processing' || tx.status === 'under_review'
-                              ? 'text-amber-700 dark:text-amber-400 font-medium'
-                              : 'text-red-700 dark:text-red-400 font-medium'
+                              ? 'text-amber-400 font-medium'
+                              : 'text-rose-400 font-medium'
                           }
                         >
                           {statusLabelPt(tx.status)}
                         </span>
                       </td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums text-xs whitespace-nowrap">
+                      <td className="py-3 px-4 text-right font-mono tabular-nums text-xs whitespace-nowrap text-white">
                         {displayVal}
                       </td>
                       <td className="py-3 pl-4 text-right whitespace-nowrap">
@@ -464,7 +464,7 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
                           <button
                             type="button"
                             onClick={() => downloadTransactionReceipt(tx)}
-                            className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
+                            className="inline-flex items-center gap-1 text-xs font-semibold text-zinc-300 hover:text-white hover:underline"
                           >
                             <Download className="w-3.5 h-3.5" />
                             Recibo
@@ -473,7 +473,7 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
                             <button
                               type="button"
                               onClick={() => void requestRefundForTx(tx, 'Pedido de reembolso submetido pelo cliente.')}
-                              className="text-xs font-semibold text-amber-700 dark:text-amber-400 hover:underline"
+                              className="text-xs font-semibold text-amber-400 hover:underline"
                             >
                               Reembolso
                             </button>
@@ -490,10 +490,10 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
       </section>
 
       {/* Saved Favorite External Wallets */}
-      <section className="rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-6">
+      <section className="rounded-xl bg-[#121212] border border-[#242424] p-6">
         <div className="flex items-center gap-2 mb-4">
-          <WalletIcon className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-          <h2 className="font-display text-base font-semibold text-[#0A192F] dark:text-white">
+          <WalletIcon className="w-4 h-4 text-zinc-300" />
+          <h2 className="font-display text-base font-semibold text-white">
             Endereços externos favoritos (USDT, USDC e ETH)
           </h2>
         </div>
@@ -505,7 +505,7 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
             value={label}
             onChange={(e) => setLabel(e.target.value)}
             placeholder="Nome (ex.: Binance Principal)"
-            className="lg:col-span-3 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#07111F] text-sm"
+            className="lg:col-span-3 px-3 py-2 rounded-lg border border-[#282828] bg-[#161616] text-white text-sm placeholder:text-zinc-500 focus:outline-none focus:border-zinc-500"
           />
           <select
             value={asset}
@@ -519,7 +519,7 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
                 setNetworkCode(compat[0].code);
               }
             }}
-            className="lg:col-span-1 px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#07111F] text-sm font-mono"
+            className="lg:col-span-1 px-2.5 py-2 rounded-lg border border-[#282828] bg-[#161616] text-white text-sm font-mono focus:outline-none focus:border-zinc-500"
           >
             {RECEIVE_CRYPTOS.map((c) => (
               <option key={c.code} value={c.code}>{c.code}</option>
@@ -528,7 +528,7 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
           <select
             value={provider}
             onChange={(e) => setProvider(e.target.value as WalletProvider)}
-            className="lg:col-span-2 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#07111F] text-sm"
+            className="lg:col-span-2 px-3 py-2 rounded-lg border border-[#282828] bg-[#161616] text-white text-sm focus:outline-none focus:border-zinc-500"
           >
             {WALLET_PROVIDERS.map((p) => (
               <option key={p.id} value={p.id}>{p.label}</option>
@@ -537,7 +537,7 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
           <select
             value={networkCode}
             onChange={(e) => setNetworkCode(e.target.value)}
-            className="lg:col-span-2 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#07111F] text-sm"
+            className="lg:col-span-2 px-3 py-2 rounded-lg border border-[#282828] bg-[#161616] text-white text-sm focus:outline-none focus:border-zinc-500"
           >
             {availableNetworks.map((n) => (
               <option key={n.id} value={n.code}>{n.code}</option>
@@ -549,11 +549,11 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
             value={address}
             onChange={(e) => setAddress(e.target.value)}
             placeholder="Endereço da carteira"
-            className="lg:col-span-2 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#07111F] text-sm font-mono"
+            className="lg:col-span-2 px-3 py-2 rounded-lg border border-[#282828] bg-[#161616] text-white text-sm font-mono placeholder:text-zinc-500 focus:outline-none focus:border-zinc-500"
           />
           <button
             type="submit"
-            className="lg:col-span-2 inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#0A192F] dark:bg-emerald-600 text-white text-sm font-medium hover:opacity-90 transition"
+            className="lg:col-span-2 inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-white hover:bg-zinc-200 text-black text-sm font-bold transition shadow-sm"
           >
             <Plus className="w-4 h-4" />
             Guardar
@@ -561,21 +561,21 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
         </form>
 
         {savedWallets.length === 0 ? (
-          <p className="text-xs text-slate-500 dark:text-slate-400">
+          <p className="text-xs text-zinc-500">
             Ainda não guardaste nenhum endereço favorito.
           </p>
         ) : (
-          <div className="divide-y divide-slate-100 dark:divide-slate-800">
+          <div className="divide-y divide-[#202020]">
             {savedWallets.map((w) => (
               <div key={w.id} className="py-3 flex flex-wrap items-center justify-between gap-4">
                 <div className="min-w-0">
-                  <p className="text-sm font-semibold text-[#0A192F] dark:text-white">
+                  <p className="text-sm font-semibold text-white">
                     {w.label}{' '}
-                    <span className="text-xs font-mono font-normal text-slate-500">
+                    <span className="text-xs font-mono font-normal text-zinc-400">
                       · {w.asset || 'USDT'} · {w.provider} · {w.networkCode}
                     </span>
                   </p>
-                  <p className="font-mono text-xs text-slate-600 dark:text-slate-400 truncate max-w-lg">
+                  <p className="font-mono text-xs text-zinc-400 truncate max-w-lg">
                     {w.address}
                   </p>
                 </div>
@@ -583,7 +583,7 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
                   type="button"
                   onClick={() => void removeSavedWallet(w.id)}
                   aria-label="Remover carteira"
-                  className="p-2 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 transition"
+                  className="p-2 rounded-lg text-zinc-400 hover:text-rose-400 hover:bg-rose-950/20 transition"
                 >
                   <Trash2 className="w-4 h-4" />
                 </button>
@@ -596,37 +596,37 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
       {/* Currency Selector Modal */}
       {modalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
           onClick={() => setModalOpen(false)}
         >
           <div
-            className="w-full max-w-lg rounded-2xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden"
+            className="w-full max-w-lg rounded-2xl bg-[#141414] border border-[#262626] shadow-2xl overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-slate-800">
-              <h3 className="font-display text-base font-bold text-[#0A192F] dark:text-white">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-[#242424]">
+              <h3 className="font-display text-base font-bold text-white">
                 Selecionar moeda
               </h3>
               <button
                 type="button"
                 onClick={() => setModalOpen(false)}
-                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-[#202020]"
                 aria-label="Fechar"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="p-4 border-b border-slate-200 dark:border-slate-800">
+            <div className="p-4 border-b border-[#242424]">
               <div className="relative">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   autoFocus
                   value={currencySearch}
                   onChange={(e) => setCurrencySearch(e.target.value)}
                   placeholder="Pesquisar código, moeda ou país (ex.: EUR, AOA, BRL, USDT)..."
-                  className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-[#282828] bg-[#181818] text-white placeholder:text-zinc-500 text-sm focus:outline-none focus:border-zinc-500"
                 />
               </div>
             </div>
@@ -634,7 +634,7 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
             <div className="max-h-[60vh] overflow-y-auto p-3 space-y-4">
               {modalCryptoList.length > 0 && (
                 <div>
-                  <p className="px-2 pb-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                  <p className="px-2 pb-1.5 text-[11px] font-bold uppercase tracking-wider text-zinc-400">
                     Criptomoedas
                   </p>
                   <div className="space-y-1">
@@ -651,18 +651,18 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
                           }}
                           className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-left transition ${
                             active
-                              ? 'bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-500/40'
-                              : 'hover:bg-slate-100 dark:hover:bg-slate-800/60'
+                              ? 'bg-white/10 border border-white/20'
+                              : 'hover:bg-[#1C1C1C]'
                           }`}
                         >
                           <div className="flex items-center gap-3">
                             <CryptoLogo code={c.code} size={26} />
                             <div>
-                              <p className="text-sm font-bold text-[#0A192F] dark:text-white">{c.code}</p>
-                              <p className="text-xs text-slate-500">{c.name}</p>
+                              <p className="text-sm font-bold text-white">{c.code}</p>
+                              <p className="text-xs text-zinc-400">{c.name}</p>
                             </div>
                           </div>
-                          <span className="font-mono text-xs tabular-nums text-slate-700 dark:text-slate-300">
+                          <span className="font-mono text-xs tabular-nums text-zinc-300">
                             {formatCrypto(bal, c.code)}
                           </span>
                         </button>
@@ -674,7 +674,7 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
 
               {modalFiatList.length > 0 && (
                 <div>
-                  <p className="px-2 pb-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                  <p className="px-2 pb-1.5 text-[11px] font-bold uppercase tracking-wider text-zinc-400">
                     Moedas Fiduciárias (ISO 4217)
                   </p>
                   <div className="space-y-1">
@@ -691,18 +691,18 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
                           }}
                           className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-left transition ${
                             active
-                              ? 'bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-500/40'
-                              : 'hover:bg-slate-100 dark:hover:bg-slate-800/60'
+                              ? 'bg-white/10 border border-white/20'
+                              : 'hover:bg-[#1C1C1C]'
                           }`}
                         >
                           <div className="flex items-center gap-3 min-w-0">
                             <span className="text-xl shrink-0" aria-hidden="true">{f.flag}</span>
                             <div className="min-w-0">
-                              <p className="text-sm font-bold text-[#0A192F] dark:text-white">{f.code}</p>
-                              <p className="text-xs text-slate-500 truncate">{f.name}</p>
+                              <p className="text-sm font-bold text-white">{f.code}</p>
+                              <p className="text-xs text-zinc-400 truncate">{f.name}</p>
                             </div>
                           </div>
-                          <span className="font-mono text-xs tabular-nums text-slate-700 dark:text-slate-300 shrink-0 ml-2">
+                          <span className="font-mono text-xs tabular-nums text-zinc-300 shrink-0 ml-2">
                             {formatFiat(bal, f.code)}
                           </span>
                         </button>
@@ -713,7 +713,7 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
               )}
 
               {modalCryptoList.length === 0 && modalFiatList.length === 0 && (
-                <p className="text-center text-xs text-slate-500 py-8">
+                <p className="text-center text-xs text-zinc-500 py-8">
                   Nenhuma moeda encontrada para «{currencySearch}».
                 </p>
               )}

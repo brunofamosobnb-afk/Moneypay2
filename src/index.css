@@ -6,6 +6,10 @@
   --font-sans: "DM Sans", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 
+  --color-coral-brand: #E11D48;
+  --color-coral-brand-hover: #BE123C;
+  --color-coral-brand-light: #FB7185;
+
   --color-navy-950: #050C17;
   --color-navy-900: #07111F;
   --color-navy-800: #0A192F;

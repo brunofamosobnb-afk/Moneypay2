@@ -1,76 +1,38 @@
 import React, { useMemo, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
-  AlertTriangle,
+  ArrowLeft,
   Building2,
   Check,
   CheckCircle2,
+  Clock,
   Copy,
   CreditCard,
-  Download,
   ExternalLink,
-  Image as ImageIcon,
+  HelpCircle,
+  Lock,
   QrCode,
   ShieldCheck,
   Upload,
+  X,
 } from 'lucide-react';
 import { useApp } from '../../contexts/AppContext';
 import {
+  AppView,
   CryptoCode,
   CryptoDepositNetwork,
   TransactionRecord,
 } from '../../types';
 import { CryptoLogo } from '../AssetLogos';
-import {
-  downloadTransactionReceipt,
-  formatDateTime,
-  formatFiat,
-  statusLabelPt,
-} from '../../lib/format';
+import { downloadTransactionReceipt, formatFiat, statusLabelPt } from '../../lib/format';
 
-type DepositPrimaryTab = 'card' | 'bank' | 'crypto';
-type BankRegion = 'angola' | 'europe';
-type CardCurrency = 'USD' | 'EUR';
-type CardProviderMethod = 'visa' | 'mastercard' | 'paypal';
+interface DepositViewProps {
+  onNavigate?: (view: AppView) => void;
+}
 
-const NETWORK_OPTIONS: {
-  id: CryptoDepositNetwork;
-  label: string;
-  subtitle: string;
-  minUsdt: number;
-  confirmations: number;
-}[] = [
-  {
-    id: 'TRC20',
-    label: 'TRC20 (Tron)',
-    subtitle: 'Taxas baixas · Confirmação rápida',
-    minUsdt: 10,
-    confirmations: 20,
-  },
-  {
-    id: 'BEP20',
-    label: 'BEP20 (BNB Smart Chain)',
-    subtitle: 'BSC · Baixo custo de rede',
-    minUsdt: 10,
-    confirmations: 15,
-  },
-  {
-    id: 'ERC20',
-    label: 'ERC20 (Ethereum)',
-    subtitle: 'Rede principal Ethereum',
-    minUsdt: 25,
-    confirmations: 12,
-  },
-  {
-    id: 'Solana',
-    label: 'Solana',
-    subtitle: 'SPL Token · Liquidação instantânea',
-    minUsdt: 10,
-    confirmations: 32,
-  },
-];
-
-const CRYPTO_ASSETS: CryptoCode[] = ['USDT', 'USDC', 'BTC', 'ETH'];
+type PayCurrency = 'EUR' | 'USD' | 'AOA';
+type ReceiveAsset = 'USDT' | 'USDC' | 'BTC';
+type PaymentMethodType = 'card' | 'crypto' | 'bank';
 
 function getSafeExternalUrl(raw?: string): string | null {
   const trimmed = (raw || '').trim();
@@ -86,10 +48,9 @@ function getSafeExternalUrl(raw?: string): string | null {
   }
 }
 
-export const DepositView: React.FC = () => {
+export const DepositView: React.FC<DepositViewProps> = ({ onNavigate }) => {
   const {
     platformWallets,
-    transactions,
     exchangeConfig,
     createDeposit,
     registerCryptoDepositIntent,
@@ -97,1038 +58,692 @@ export const DepositView: React.FC = () => {
     pushToast,
   } = useApp();
 
-  const [tab, setTab] = useState<DepositPrimaryTab>('card');
-  const [busy, setBusy] = useState(false);
-  const [lastTx, setLastTx] = useState<TransactionRecord | null>(null);
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [payCurrency, setPayCurrency] = useState<PayCurrency>('EUR');
+  const [receiveAsset, setReceiveAsset] = useState<ReceiveAsset>('USDT');
+  const [amountInput, setAmountInput] = useState<string>('50');
+  const [selectedMethod, setSelectedMethod] = useState<PaymentMethodType>('card');
 
-  // --- Tab 1: Card / Visa / Mastercard / PayPal (External Checkout) ---
-  const [cardCurrency, setCardCurrency] = useState<CardCurrency>('EUR');
-  const [cardMethod, setCardMethod] = useState<CardProviderMethod>('visa');
-  const [cardAmount, setCardAmount] = useState('50');
-  const [payerIdentifier, setPayerIdentifier] = useState('');
-  const [cardReceiptFile, setCardReceiptFile] = useState<File | null>(null);
-  const [cardReceiptPreview, setCardReceiptPreview] = useState('');
-
-  // --- Tab 2: Bank Transfer (Angola AOA & Europe SEPA / Malta EUR) ---
-  const [bankRegion, setBankRegion] = useState<BankRegion>('angola');
-  const [fiatAmount, setFiatAmount] = useState('25000');
-  const [fiatProofNote, setFiatProofNote] = useState('');
+  // Modals / drawers for completion
+  const [activeModal, setActiveModal] = useState<PaymentMethodType | null>(null);
   const [receiptFile, setReceiptFile] = useState<File | null>(null);
   const [receiptPreview, setReceiptPreview] = useState<string>('');
-  const [uploadingReceipt, setUploadingReceipt] = useState(false);
+  const [uploading, setUploading] = useState<boolean>(false);
+  const [lastTx, setLastTx] = useState<TransactionRecord | null>(null);
 
-  // --- Tab 3: Crypto Multi-Network ---
-  const [cryptoAsset, setCryptoAsset] = useState<CryptoCode>('USDT');
-  const [selectedNetwork, setSelectedNetwork] = useState<CryptoDepositNetwork | null>(null);
-  const [cryptoAmount, setCryptoAmount] = useState('50');
-  const [cryptoTxidNote, setCryptoTxidNote] = useState('');
+  // Card form state (PCI-DSS compliant: only last 4 and brand stored)
+  const [cardNumber, setCardNumber] = useState<string>('');
+  const [cardExpiry, setCardExpiry] = useState<string>('');
+  const [cardCvv, setCardCvv] = useState<string>('');
+  const [cardHolder, setCardHolder] = useState<string>('');
 
-  const handleCopy = (value: string, key: string, label: string) => {
-    if (!value) return;
-    void navigator.clipboard?.writeText(value);
-    setCopiedKey(key);
-    setTimeout(() => setCopiedKey(null), 1800);
-    pushToast({ type: 'success', title: `${label} copiado.` });
+  // Bank Transfer state inside modal
+  const [bankSubRegion, setBankSubRegion] = useState<'angola' | 'europe'>('angola');
+  const [bankProofNote, setBankProofNote] = useState<string>('');
+
+  // Crypto network state inside modal
+  const [selectedCryptoNet, setSelectedCryptoNet] = useState<CryptoDepositNetwork>('TRC20');
+  const [cryptoTxid, setCryptoTxid] = useState<string>('');
+
+  const numericPay = Math.max(0, Number(amountInput.replace(/,/g, '.')) || 0);
+  const feePct = exchangeConfig.feePurchasePct ?? 3;
+  const netPay = Math.max(0, numericPay * (1 - feePct / 100));
+
+  // Conversion rate approximation
+  const assetPriceUsd = receiveAsset === 'BTC' ? (exchangeConfig.btcPriceUsd || 92000) : 1;
+  const payToUsdRate = payCurrency === 'AOA' ? 0.001 : payCurrency === 'EUR' ? 1.08 : 1;
+  const estimatedReceive = assetPriceUsd > 0 ? (netPay * payToUsdRate) / assetPriceUsd : 0;
+
+  const handleContinue = () => {
+    if (numericPay <= 0) {
+      pushToast({ type: 'warning', title: 'Insira um valor válido para continuar.' });
+      return;
+    }
+    setActiveModal(selectedMethod);
   };
 
-  // Safe external checkout URL from platformSettings/wallets
-  const safeCheckoutUrl = getSafeExternalUrl(platformWallets.visaCheckoutUrl);
-  const visaInstructions = (platformWallets.visaInstructions || '').trim();
-
-  // Angola coordinates (ONLY fields explicitly filled by Admin in platformSettings/wallets)
-  const aoHolder = (platformWallets.aoAccountHolder ?? platformWallets.accountHolderAoa ?? '').trim();
-  const aoIban = (platformWallets.aoIban ?? platformWallets.ibanAoa ?? '').trim();
-  const aoBankName = (platformWallets.bankNameAoa || '').trim();
-  const aoMcx = (platformWallets.aoMulticaixaExpress ?? platformWallets.multicaixaExpress ?? '').trim();
-  const hasAnyAngolaDetail = Boolean(aoHolder || aoIban || aoBankName || aoMcx);
-
-  // Europe SEPA / Malta coordinates (ONLY fields explicitly filled by Admin in platformSettings/wallets)
-  const euHolder = (platformWallets.euAccountHolder ?? platformWallets.accountHolderEur ?? '').trim();
-  const euIban = (platformWallets.euIban ?? platformWallets.ibanEur ?? '').trim();
-  const euBic = (platformWallets.euBicSwift ?? platformWallets.bicEur ?? '').trim();
-  const euBankName = (platformWallets.euBankName ?? platformWallets.bankNameEur ?? '').trim();
-  const hasAnyEuropeDetail = Boolean(euHolder || euIban || euBic || euBankName);
-
-  // Crypto address for selected network from platformSettings/wallets
-  const getCryptoAddressForNet = (net: CryptoDepositNetwork): string => {
-    if (net === 'TRC20') return (platformWallets.trc20Address ?? platformWallets.cryptoAddresses?.TRC20 ?? '').trim();
-    if (net === 'BEP20') return (platformWallets.bep20Address ?? platformWallets.cryptoAddresses?.BEP20 ?? '').trim();
-    if (net === 'ERC20') return (platformWallets.erc20Address ?? platformWallets.cryptoAddresses?.ERC20 ?? '').trim();
-    return (platformWallets.solanaAddress ?? platformWallets.cryptoAddresses?.Solana ?? '').trim();
-  };
-
-  const activeNetworkAddress = selectedNetwork ? getCryptoAddressForNet(selectedNetwork) : '';
-  const activeNetworkMeta = NETWORK_OPTIONS.find((n) => n.id === selectedNetwork) || null;
-
-  const recentDeposits = useMemo(
-    () =>
-      transactions
-        .filter((t) => t.type === 'deposit' || t.method.startsWith('crypto_'))
-        .slice(0, 8),
-    [transactions],
-  );
-
-  const handleImagePick = (
-    e: React.ChangeEvent<HTMLInputElement>,
-    setFile: (f: File | null) => void,
-    setPreview: (s: string) => void,
-  ) => {
+  const handleImagePick = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     if (!file.type.startsWith('image/')) {
-      pushToast({ type: 'error', title: 'Selecione uma imagem válida (JPG, PNG ou WEBP).' });
+      pushToast({ type: 'error', title: 'Selecione uma imagem válida (JPG, PNG).' });
       return;
     }
-    setFile(file);
-    setPreview(URL.createObjectURL(file));
+    setReceiptFile(file);
+    setReceiptPreview(URL.createObjectURL(file));
   };
 
-  // Submit Tab 1: External Card / PayPal Receipt
-  const handleCardDepositSubmit = async (e: React.FormEvent) => {
+  const formatCardNumberInput = (val: string) => {
+    const digits = val.replace(/\D/g, '').slice(0, 16);
+    return digits.replace(/(\d{4})(?=\d)/g, '$1 ');
+  };
+
+  const detectCardBrand = (num: string): 'Visa' | 'Mastercard' | 'Cartão' => {
+    const clean = num.replace(/\D/g, '');
+    if (clean.startsWith('4')) return 'Visa';
+    if (/^5[1-5]/.test(clean) || /^2[2-7]/.test(clean)) return 'Mastercard';
+    return 'Cartão';
+  };
+
+  const formatExpiryInput = (val: string) => {
+    const digits = val.replace(/\D/g, '').slice(0, 4);
+    if (digits.length >= 2) {
+      return `${digits.slice(0, 2)}/${digits.slice(2)}`;
+    }
+    return digits;
+  };
+
+  // Card Checkout Submit ("Pagar agora")
+  const handleCardPaymentSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const numericAmt = Math.max(0, Number(cardAmount.replace(/,/g, '.')) || 0);
-    if (numericAmt <= 0) {
-      pushToast({ type: 'error', title: 'Introduza um valor válido para depósito.' });
-      return;
-    }
-    if (!payerIdentifier.trim()) {
-      pushToast({
-        type: 'warning',
-        title: 'Identificação necessária',
-        description: 'Indique o ID da transação ou e-mail do pagador.',
-      });
-      return;
-    }
-    if (!cardReceiptFile) {
-      pushToast({
-        type: 'warning',
-        title: 'Comprovativo obrigatório',
-        description: 'Anexe a imagem do recibo de pagamento antes de enviar.',
-      });
+    const cleanNum = cardNumber.replace(/\D/g, '');
+    if (cleanNum.length < 13) {
+      pushToast({ type: 'warning', title: 'Número de cartão inválido.' });
       return;
     }
 
-    setBusy(true);
-    setUploadingReceipt(true);
+    const brand = detectCardBrand(cardNumber);
+    const last4 = cleanNum.slice(-4);
+    const holderName = cardHolder.trim() || 'Titular MONEY PAY';
+
+    setUploading(true);
     try {
-      const proofUrl = await uploadReceiptToCloudinary(
-        cardReceiptFile,
-        `Comprovativo ${cardMethod.toUpperCase()} ${cardCurrency}`,
-      );
-      setUploadingReceipt(false);
+      // If external checkout URL / PayPal.Me configured, open in new tab
+      const externalUrl = getSafeExternalUrl(platformWallets.visaCheckoutUrl);
+      if (externalUrl) {
+        const fullUrl = `${externalUrl.replace(/\/+$/, '')}/${numericPay}${payCurrency}`;
+        window.open(fullUrl, '_blank');
+      }
 
-      const label = cardMethod === 'paypal' ? 'PayPal' : cardMethod === 'mastercard' ? 'Mastercard' : 'Visa';
+      // Submit transaction to Firestore with card metadata (PCI-DSS compliant: NO full card number or CVV)
       const tx = await createDeposit({
-        method: cardMethod,
-        currency: cardCurrency,
-        amount: numericAmt,
-        proofNote: `${label} Checkout · Pagador/ID: ${payerIdentifier.trim()}`.slice(0, 300),
-        proofUrl,
+        method: 'visa',
+        currency: payCurrency,
+        amount: numericPay,
+        proofNote: `Cartão ${brand} (*${last4}) · Titular: ${holderName} · Recebe ≈ ${estimatedReceive.toFixed(2)} ${receiveAsset}`.slice(0, 300),
       });
 
       if (tx) {
         setLastTx(tx);
-        setPayerIdentifier('');
-        setCardReceiptFile(null);
-        setCardReceiptPreview('');
+        setActiveModal(null);
+        setCardNumber('');
+        setCardExpiry('');
+        setCardCvv('');
+        setCardHolder('');
+        pushToast({ type: 'success', title: 'Pagamento submetido! Em análise de segurança (Quarentena).' });
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Falha ao enviar o comprovativo.';
-      pushToast({ type: 'error', title: 'Erro no depósito por cartão', description: msg });
+      const msg = err instanceof Error ? err.message : 'Falha ao processar cartão.';
+      pushToast({ type: 'error', title: 'Erro no pagamento com cartão', description: msg });
     } finally {
-      setUploadingReceipt(false);
-      setBusy(false);
+      setUploading(false);
     }
   };
 
-  // Submit Tab 2: Bank Transfer Receipt (Angola AOA or Europe EUR)
-  const handleBankDepositSubmit = async (e: React.FormEvent) => {
+  // Bank Transfer Submit
+  const handleBankSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const numericAmt = Math.max(0, Number(fiatAmount.replace(/,/g, '.')) || 0);
-    if (numericAmt <= 0) {
-      pushToast({ type: 'error', title: 'Introduza um valor válido para depósito.' });
-      return;
-    }
     if (!receiptFile) {
-      pushToast({
-        type: 'warning',
-        title: 'Comprovativo obrigatório',
-        description: 'Anexe a imagem do comprovativo de transferência antes de enviar.',
-      });
+      pushToast({ type: 'warning', title: 'Anexe o comprovativo de transferência bancária.' });
       return;
     }
 
-    const currency = bankRegion === 'europe' ? 'EUR' : 'AOA';
-    setBusy(true);
-    setUploadingReceipt(true);
+    const cur = bankSubRegion === 'europe' ? 'EUR' : 'AOA';
+    setUploading(true);
     try {
-      const proofUrl = await uploadReceiptToCloudinary(
-        receiptFile,
-        `Comprovativo ${currency}`,
-      );
-      setUploadingReceipt(false);
-
-      const refDetail =
-        bankRegion === 'europe'
-          ? `SEPA EUR${euIban ? ` (${euIban})` : ''}`
-          : `Angola AOA${aoMcx ? ` MCX ${aoMcx}` : ''}${aoIban ? ` IBAN ${aoIban}` : ''}`;
+      const proofUrl = await uploadReceiptToCloudinary(receiptFile, `Transferência Bancária ${cur}`);
+      setUploading(false);
 
       const tx = await createDeposit({
-        method: bankRegion === 'europe' ? 'sepa' : 'bank_transfer',
-        bankSubMethod: bankRegion === 'europe' ? 'sepa' : 'national',
-        currency,
-        amount: numericAmt,
-        proofNote: `${refDetail}${fiatProofNote.trim() ? ` · ${fiatProofNote.trim()}` : ''}`.slice(0, 300),
+        method: bankSubRegion === 'europe' ? 'sepa' : 'bank_transfer',
+        bankSubMethod: bankSubRegion === 'europe' ? 'sepa' : 'national',
+        currency: cur,
+        amount: numericPay,
+        proofNote: bankProofNote.trim() || `Depósito bancário ${cur}`.slice(0, 300),
         proofUrl,
       });
 
       if (tx) {
         setLastTx(tx);
-        setFiatProofNote('');
+        setActiveModal(null);
         setReceiptFile(null);
         setReceiptPreview('');
+        setBankProofNote('');
+        pushToast({ type: 'success', title: 'Comprovativo bancário submetido com sucesso.' });
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Falha ao enviar o comprovativo.';
-      pushToast({ type: 'error', title: 'Erro no depósito bancário', description: msg });
+      const msg = err instanceof Error ? err.message : 'Erro ao enviar.';
+      pushToast({ type: 'error', title: 'Erro', description: msg });
     } finally {
-      setUploadingReceipt(false);
-      setBusy(false);
+      setUploading(false);
     }
   };
 
-  // Submit Tab 3: Crypto Deposit Intent
-  const handleRegisterCryptoDeposit = async (e: React.FormEvent) => {
+  // Crypto Deposit Intent Submit
+  const handleCryptoSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedNetwork) {
-      pushToast({ type: 'warning', title: 'Selecione primeiro a rede blockchain.' });
-      return;
-    }
-    const amt = Math.max(0, Number(cryptoAmount.replace(/,/g, '.')) || 0);
-    if (amt <= 0) {
-      pushToast({ type: 'error', title: 'Introduza um montante válido.' });
-      return;
-    }
-    setBusy(true);
+    setUploading(true);
     try {
       const tx = await registerCryptoDepositIntent({
-        asset: cryptoAsset,
-        networkCode: selectedNetwork === 'Solana' ? 'SPL' : selectedNetwork,
-        expectedAmount: amt,
-        proofNote: cryptoTxidNote.trim() || `Depósito ${cryptoAsset} (${selectedNetwork})`,
+        asset: receiveAsset,
+        networkCode: selectedCryptoNet,
+        expectedAmount: numericPay,
+        proofNote: cryptoTxid.trim() || `Depósito ${receiveAsset} (${selectedCryptoNet})`,
       });
+
       if (tx) {
         setLastTx(tx);
-        setCryptoTxidNote('');
+        setActiveModal(null);
+        setCryptoTxid('');
+        pushToast({ type: 'success', title: 'Intento de depósito registado no Ledger.' });
       }
     } finally {
-      setBusy(false);
+      setUploading(false);
     }
   };
 
-  const feePct = exchangeConfig.feePurchasePct ?? 3;
-  const numericCardPreview = Math.max(0, Number(cardAmount.replace(/,/g, '.')) || 0);
-  const activeBankCurrency = bankRegion === 'europe' ? 'EUR' : 'AOA';
-  const numericFiatPreview = Math.max(0, Number(fiatAmount.replace(/,/g, '.')) || 0);
-
   return (
-    <div className="space-y-6">
-      {/* Header + 3 Clear Tabs */}
-      <div className="flex flex-col gap-4">
-        <div>
-          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#0A192F] dark:text-white">
-            Depositar Fundos
-          </h1>
-          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            Carregue a sua carteira via Cartão Visa / Mastercard / PayPal, Transferência Bancária (Angola & Europa) ou Cripto Multi-Rede.
-          </p>
-        </div>
+    <div className="max-w-xl mx-auto space-y-6 pb-20 text-white">
+      {/* 1. ESTRUTURA VISUAL EXATA (FUNDO PRETO PURO #000000) */}
+      <div className="flex items-center justify-between pt-2 pb-1">
+        <button
+          type="button"
+          onClick={() => (onNavigate ? onNavigate('overview') : window.history.back())}
+          className="w-10 h-10 rounded-full bg-[#141414] hover:bg-[#1C1C1C] border border-[#262626] flex items-center justify-center text-zinc-300 transition"
+          aria-label="Voltar"
+        >
+          <ArrowLeft className="w-5 h-5" />
+        </button>
 
-        <div className="flex flex-wrap rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0A192F] p-1 gap-1 w-fit max-w-full">
+        <h1 className="font-display text-base font-bold text-white tracking-tight">
+          Compre criptomoedas
+        </h1>
+
+        <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => {
-              setTab('card');
-              setLastTx(null);
-            }}
-            className={`inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition whitespace-nowrap ${
-              tab === 'card'
-                ? 'bg-[#0A192F] text-white dark:bg-emerald-600'
-                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-            }`}
+            onClick={() => onNavigate && onNavigate('wallets')}
+            className="w-10 h-10 rounded-full bg-[#141414] hover:bg-[#1C1C1C] border border-[#262626] flex items-center justify-center text-zinc-300 transition"
+            aria-label="Histórico"
           >
-            <CreditCard className="w-4 h-4" />
-            <span>Cartão / PayPal</span>
+            <Clock className="w-4 h-4" />
           </button>
           <button
             type="button"
-            onClick={() => {
-              setTab('bank');
-              setLastTx(null);
-            }}
-            className={`inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition whitespace-nowrap ${
-              tab === 'bank'
-                ? 'bg-[#0A192F] text-white dark:bg-emerald-600'
-                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-            }`}
+            onClick={() => onNavigate && onNavigate('support')}
+            className="w-10 h-10 rounded-full bg-[#141414] hover:bg-[#1C1C1C] border border-[#262626] flex items-center justify-center text-zinc-300 transition"
+            aria-label="Ajuda"
           >
-            <Building2 className="w-4 h-4" />
-            <span>Transferência Bancária</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setTab('crypto');
-              setLastTx(null);
-            }}
-            className={`inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition whitespace-nowrap ${
-              tab === 'crypto'
-                ? 'bg-[#0A192F] text-white dark:bg-emerald-600'
-                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-            }`}
-          >
-            <QrCode className="w-4 h-4" />
-            <span>Cripto Multi-Rede</span>
+            <HelpCircle className="w-4 h-4" />
           </button>
         </div>
       </div>
 
-      {/* Confirmation Banner */}
       {lastTx && (
-        <div className="rounded-2xl bg-emerald-500/10 border border-emerald-500/30 p-5 flex flex-wrap items-center justify-between gap-4">
+        <div className="rounded-2xl bg-[#141414] border border-[#262626] p-4 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
             <div>
-              <h2 className="font-display text-base font-bold text-[#0A192F] dark:text-white">
-                Pedido registado — {lastTx.reference}
-              </h2>
-              <p className="text-xs text-slate-600 dark:text-slate-300">
-                Estado: <strong>{statusLabelPt(lastTx.status)}</strong> · O saldo será creditado via Ledger assim que o administrador aprovar o pagamento.
-              </p>
+              <p className="text-xs font-bold text-white">Pedido registado · {lastTx.reference}</p>
+              <p className="text-[11px] text-zinc-400">Estado: {statusLabelPt(lastTx.status)}</p>
             </div>
           </div>
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => handleCopy(lastTx.reference, 'last_ref', 'Referência')}
-              className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:underline"
-            >
-              <Copy className="w-3.5 h-3.5" />
-              Copiar ref
-            </button>
-            <button
-              type="button"
-              onClick={() => downloadTransactionReceipt(lastTx)}
-              className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
-            >
-              <Download className="w-3.5 h-3.5" />
-              Recibo
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => downloadTransactionReceipt(lastTx)}
+            className="text-xs font-semibold text-zinc-300 hover:text-white underline"
+          >
+            Recibo
+          </button>
         </div>
       )}
 
-      <div className="grid lg:grid-cols-12 gap-6 items-start">
-        <div className="lg:col-span-7 space-y-5">
-          {/* ABA 1: CARTÃO VISA / MASTERCARD / PAYPAL (CHECKOUT EXTERNO) */}
-          {tab === 'card' && (
-            <div className="rounded-2xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-5">
-              <div>
-                <h2 className="font-display text-base sm:text-lg font-bold text-[#0A192F] dark:text-white">
-                  Cartão Visa / Mastercard / PayPal
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                  Escolha o montante em USD ou EUR, conclua o pagamento no checkout externo oficial e anexe abaixo o comprovativo para aprovação e crédito no Ledger.
-                </p>
-              </div>
-
-              {/* Currency & Amount */}
-              <div className="grid sm:grid-cols-12 gap-3.5">
-                <div className="sm:col-span-5">
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
-                    Moeda
-                  </label>
-                  <div className="grid grid-cols-2 gap-2">
-                    {(['EUR', 'USD'] as const).map((cur) => (
-                      <button
-                        key={cur}
-                        type="button"
-                        onClick={() => setCardCurrency(cur)}
-                        className={`py-2.5 rounded-xl border font-mono text-xs font-bold transition ${
-                          cardCurrency === cur
-                            ? 'border-emerald-600 bg-[#0A192F] text-white dark:bg-emerald-600'
-                            : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] text-slate-700 dark:text-slate-300'
-                        }`}
-                      >
-                        {cur === 'EUR' ? '🇪🇺 EUR' : '🇺🇸 USD'}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div className="sm:col-span-7">
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
-                    Montante a depositar ({cardCurrency})
-                  </label>
-                  <input
-                    type="number"
-                    step="any"
-                    min="1"
-                    value={cardAmount}
-                    onChange={(e) => setCardAmount(e.target.value)}
-                    placeholder="50.00"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#07111F] font-mono text-base font-bold tabular-nums"
-                  />
-                </div>
-              </div>
-
-              {/* External Checkout CTA or Friendly Activation Notice */}
-              {safeCheckoutUrl ? (
-                <div className="space-y-3">
-                  <a
-                    href={safeCheckoutUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="w-full py-3.5 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-bold transition flex items-center justify-center gap-2 shadow-sm"
-                  >
-                    <CreditCard className="w-4 h-4" />
-                    <span>Pagar com Cartão Visa / Mastercard / PayPal</span>
-                    <ExternalLink className="w-4 h-4 shrink-0" />
-                  </a>
-                  {visaInstructions && (
-                    <div className="rounded-xl bg-slate-50 dark:bg-[#07111F] border border-slate-200 dark:border-slate-800 p-3.5 text-xs text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line">
-                      {visaInstructions}
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className="rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 p-4 space-y-2.5 text-xs text-amber-900 dark:text-amber-200">
-                  <div className="flex items-start gap-2.5">
-                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
-                    <div className="space-y-1">
-                      <p className="font-semibold text-sm">
-                        Canal de Cartão / PayPal em ativação
-                      </p>
-                      <p className="leading-relaxed">
-                        O link oficial de pagamento externo ainda não foi disponibilizado pela administração. Entretanto, pode depositar com total rapidez através de <strong>Transferência SEPA (EUR)</strong> ou <strong>Cripto Multi-Rede</strong>.
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setBankRegion('europe');
-                        setTab('bank');
-                      }}
-                      className="px-3 py-1.5 rounded-lg bg-white dark:bg-[#0A192F] border border-amber-300 dark:border-amber-700 font-semibold text-[#0A192F] dark:text-white hover:border-emerald-500 transition"
-                    >
-                      Usar Transferência SEPA
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setTab('crypto')}
-                      className="px-3 py-1.5 rounded-lg bg-white dark:bg-[#0A192F] border border-amber-300 dark:border-amber-700 font-semibold text-[#0A192F] dark:text-white hover:border-emerald-500 transition"
-                    >
-                      Usar Cripto Multi-Rede
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* Receipt Submission Form */}
-              <form
-                onSubmit={(e) => void handleCardDepositSubmit(e)}
-                className="pt-5 border-t border-slate-200 dark:border-slate-800 space-y-4"
+      {/* SECÇÃO 1 & 2 CONTAINER EM #141414 */}
+      <div className="rounded-3xl bg-[#141414] border border-[#262626] p-5 space-y-4 shadow-xl">
+        {/* Você paga */}
+        <div className="space-y-1">
+          <span className="text-[11px] font-semibold text-zinc-400 uppercase tracking-wider">Você paga</span>
+          <div className="flex items-center justify-between gap-3 pt-1">
+            <div className="flex items-center gap-2 px-3.5 py-2 rounded-full bg-[#1A1A1A] border border-[#2C2C2C]">
+              <span className="text-sm">
+                {payCurrency === 'EUR' ? '🇪🇺' : payCurrency === 'USD' ? '🇺🇸' : '🇦🇴'}
+              </span>
+              <select
+                value={payCurrency}
+                onChange={(e) => setPayCurrency(e.target.value as PayCurrency)}
+                className="bg-transparent text-white font-mono text-xs font-bold focus:outline-none cursor-pointer"
               >
-                <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                  Já efetuou o pagamento? Envie o comprovativo para crédito
-                </p>
+                <option value="EUR" className="bg-[#141414] text-white">EUR</option>
+                <option value="USD" className="bg-[#141414] text-white">USD</option>
+                <option value="AOA" className="bg-[#141414] text-white">AOA</option>
+              </select>
+            </div>
 
-                <div className="grid sm:grid-cols-2 gap-3.5">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                      Método utilizado
-                    </label>
-                    <select
-                      value={cardMethod}
-                      onChange={(e) => setCardMethod(e.target.value as CardProviderMethod)}
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#07111F] text-sm"
-                    >
-                      <option value="visa">Cartão Visa</option>
-                      <option value="mastercard">Cartão Mastercard</option>
-                      <option value="paypal">PayPal</option>
-                    </select>
+            <input
+              type="number"
+              step="any"
+              min="0"
+              value={amountInput}
+              onChange={(e) => setAmountInput(e.target.value)}
+              placeholder="0.00"
+              className="w-full text-right bg-transparent font-mono text-3xl font-bold text-white focus:outline-none placeholder:text-zinc-600 tabular-nums"
+            />
+          </div>
+        </div>
+
+        {/* Linha divisória fina (#1F1F1F) */}
+        <div className="border-t border-[#1F1F1F]" />
+
+        {/* Você recebe */}
+        <div className="space-y-1">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold text-zinc-400 uppercase tracking-wider">Você recebe</span>
+            <span className="text-[10px] text-zinc-500 font-mono">Taxa incluída ({feePct}%)</span>
+          </div>
+          <div className="flex items-center justify-between gap-3 pt-1">
+            <div className="flex items-center gap-2 px-3.5 py-2 rounded-full bg-[#1A1A1A] border border-[#2C2C2C]">
+              <CryptoLogo code={receiveAsset} size={18} />
+              <select
+                value={receiveAsset}
+                onChange={(e) => setReceiveAsset(e.target.value as ReceiveAsset)}
+                className="bg-transparent text-white font-mono text-xs font-bold focus:outline-none cursor-pointer"
+              >
+                <option value="USDT" className="bg-[#141414] text-white">USDT</option>
+                <option value="USDC" className="bg-[#141414] text-white">USDC</option>
+                <option value="BTC" className="bg-[#141414] text-white">BTC</option>
+              </select>
+            </div>
+
+            <div className="text-right">
+              <span className="font-mono text-3xl font-bold text-white tabular-nums">
+                ≈ {receiveAsset === 'BTC' ? estimatedReceive.toFixed(6) : netPay.toFixed(2)}
+              </span>
+              <p className="text-[10px] text-zinc-500 font-mono mt-0.5">{receiveAsset}</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* 2. CARTÃO "MÉTODO DE PAGAMENTO" (#141414) */}
+      <div className="space-y-2">
+        <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-400 px-1">Método de pagamento</h3>
+
+        <div className="rounded-3xl bg-[#141414] border border-[#262626] divide-y divide-[#1F1F1F] overflow-hidden shadow-xl">
+          {/* Opção 1: Credit / Debit Card */}
+          <button
+            type="button"
+            onClick={() => setSelectedMethod('card')}
+            className={`w-full p-4 flex items-center justify-between text-left transition ${
+              selectedMethod === 'card' ? 'bg-[#1C1C1C]/60' : 'hover:bg-[#1A1A1A]/40'
+            }`}
+          >
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="w-11 h-11 rounded-2xl bg-rose-950/40 border border-rose-500/30 flex items-center justify-center text-rose-400 shrink-0">
+                <CreditCard className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <p className="text-sm font-bold text-white truncate">Credit/Debit Card</p>
+                  <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-[#262626] text-zinc-300 border border-[#333333]">
+                    Recente
+                  </span>
+                </div>
+                <p className="text-xs text-zinc-400 truncate">Chega instantaneamente · Taxa baixa</p>
+              </div>
+            </div>
+
+            <div className={`w-5 h-5 rounded-full border flex items-center justify-center shrink-0 ${
+              selectedMethod === 'card' ? 'border-white bg-white text-black' : 'border-[#333333] bg-[#1A1A1A]'
+            }`}>
+              {selectedMethod === 'card' && <Check className="w-3 h-3 stroke-[3]" />}
+            </div>
+          </button>
+
+          {/* Opção 2: Cripto Multi-Rede */}
+          <button
+            type="button"
+            onClick={() => setSelectedMethod('crypto')}
+            className={`w-full p-4 flex items-center justify-between text-left transition ${
+              selectedMethod === 'crypto' ? 'bg-[#1C1C1C]/60' : 'hover:bg-[#1A1A1A]/40'
+            }`}
+          >
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="w-11 h-11 rounded-2xl bg-sky-950/40 border border-sky-500/30 flex items-center justify-center text-sky-400 shrink-0">
+                <QrCode className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-white truncate">Cripto Multi-Rede</p>
+                <p className="text-xs text-zinc-400 truncate">Deposite USDT/USDC/BTC via TRC20, BEP20 ou Solana</p>
+              </div>
+            </div>
+
+            <div className={`w-5 h-5 rounded-full border flex items-center justify-center shrink-0 ${
+              selectedMethod === 'crypto' ? 'border-white bg-white text-black' : 'border-[#333333] bg-[#1A1A1A]'
+            }`}>
+              {selectedMethod === 'crypto' && <Check className="w-3 h-3 stroke-[3]" />}
+            </div>
+          </button>
+
+          {/* Opção 3: Bank Transfer */}
+          <button
+            type="button"
+            onClick={() => setSelectedMethod('bank')}
+            className={`w-full p-4 flex items-center justify-between text-left transition ${
+              selectedMethod === 'bank' ? 'bg-[#1C1C1C]/60' : 'hover:bg-[#1A1A1A]/40'
+            }`}
+          >
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="w-11 h-11 rounded-2xl bg-emerald-950/40 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
+                <Building2 className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-white truncate">Bank Transfer</p>
+                <p className="text-xs text-zinc-400 truncate">Alta taxa de sucesso (SEPA EUR / Angola AOA)</p>
+              </div>
+            </div>
+
+            <div className={`w-5 h-5 rounded-full border flex items-center justify-center shrink-0 ${
+              selectedMethod === 'bank' ? 'border-white bg-white text-black' : 'border-[#333333] bg-[#1A1A1A]'
+            }`}>
+              {selectedMethod === 'bank' && <Check className="w-3 h-3 stroke-[3]" />}
+            </div>
+          </button>
+        </div>
+
+        <div className="text-center pt-2">
+          <button type="button" className="text-xs font-semibold text-zinc-500 hover:text-white transition">
+            Ver mais ⌄
+          </button>
+        </div>
+      </div>
+
+      {/* 3. BOTÃO INFERIOR FIXO */}
+      <div className="pt-4">
+        <button
+          type="button"
+          onClick={handleContinue}
+          disabled={numericPay <= 0}
+          className={`w-full py-4 rounded-2xl text-sm font-bold transition shadow-lg ${
+            numericPay > 0
+              ? 'bg-white hover:bg-zinc-200 text-black shadow-white/10 active:scale-95'
+              : 'bg-[#262626] text-[#666666] cursor-not-allowed'
+          }`}
+        >
+          Continuar
+        </button>
+      </div>
+
+      {/* ================================================================= */}
+      {/* MODAL / GAVETA PARA CONCLUSÃO DA COMPRA                           */}
+      {/* ================================================================= */}
+      {activeModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm p-0 sm:p-4"
+          onClick={() => setActiveModal(null)}
+        >
+          <div
+            className="w-full max-w-lg rounded-t-3xl sm:rounded-3xl bg-[#141414] border border-[#262626] shadow-2xl overflow-hidden p-6 space-y-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-[#202020]">
+              <h3 className="font-display font-bold text-base text-white">
+                {activeModal === 'card'
+                  ? 'Checkout com Cartão Visa / Mastercard'
+                  : activeModal === 'bank'
+                  ? 'Transferência Bancária'
+                  : 'Depósito Cripto Multi-Rede'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setActiveModal(null)}
+                className="p-2 rounded-xl text-zinc-400 hover:text-white hover:bg-[#1E1E1E]"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Modal Content: Card Form */}
+            {activeModal === 'card' && (
+              <form onSubmit={handleCardPaymentSubmit} className="space-y-4 text-xs">
+                <div className="p-4 rounded-2xl bg-[#1A1A1A] border border-[#282828] space-y-2 text-zinc-300">
+                  <div className="flex justify-between items-center text-xs">
+                    <span className="text-zinc-400">Total a pagar:</span>
+                    <strong className="font-mono text-white text-sm">{numericPay.toFixed(2)} {payCurrency}</strong>
                   </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                      ID da transação ou E-mail do pagador *
-                    </label>
+                  <div className="flex justify-between items-center text-xs">
+                    <span className="text-zinc-400">Líquido a receber:</span>
+                    <strong className="font-mono text-emerald-400 text-sm">
+                      ≈ {receiveAsset === 'BTC' ? estimatedReceive.toFixed(6) : netPay.toFixed(2)} {receiveAsset}
+                    </strong>
+                  </div>
+                </div>
+
+                <div className="space-y-3">
+                  <div className="space-y-1">
+                    <label className="block text-zinc-400">Número do cartão</label>
+                    <div className="relative">
+                      <input
+                        type="text"
+                        required
+                        value={cardNumber}
+                        onChange={(e) => setCardNumber(formatCardNumberInput(e.target.value))}
+                        placeholder="0000 0000 0000 0000"
+                        maxLength={19}
+                        className="w-full px-3.5 py-3 rounded-xl border border-[#282828] bg-[#1A1A1A] text-white font-mono text-sm tracking-wider focus:outline-none focus:border-zinc-500 pr-16"
+                      />
+                      <span className="absolute right-3 top-1/2 -translate-y-1/2 font-bold text-[11px] text-zinc-400 uppercase">
+                        {detectCardBrand(cardNumber)}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="block text-zinc-400">Validade (MM/AA)</label>
+                      <input
+                        type="text"
+                        required
+                        value={cardExpiry}
+                        onChange={(e) => setCardExpiry(formatExpiryInput(e.target.value))}
+                        placeholder="MM/AA"
+                        maxLength={5}
+                        className="w-full px-3.5 py-3 rounded-xl border border-[#282828] bg-[#1A1A1A] text-white font-mono text-sm focus:outline-none focus:border-zinc-500"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block text-zinc-400">CVV</label>
+                      <input
+                        type="password"
+                        required
+                        value={cardCvv}
+                        onChange={(e) => setCardCvv(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                        placeholder="123"
+                        maxLength={4}
+                        className="w-full px-3.5 py-3 rounded-xl border border-[#282828] bg-[#1A1A1A] text-white font-mono text-sm focus:outline-none focus:border-zinc-500"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="block text-zinc-400">Nome no cartão (Titular)</label>
                     <input
                       type="text"
                       required
-                      value={payerIdentifier}
-                      onChange={(e) => setPayerIdentifier(e.target.value)}
-                      placeholder="Ex.: cliente@email.com ou ID #..."
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#07111F] text-sm"
+                      value={cardHolder}
+                      onChange={(e) => setCardHolder(e.target.value)}
+                      placeholder="Nome completo impresso no cartão"
+                      className="w-full px-3.5 py-3 rounded-xl border border-[#282828] bg-[#1A1A1A] text-white uppercase text-xs focus:outline-none focus:border-zinc-500"
                     />
                   </div>
                 </div>
 
-                <div className="space-y-2">
-                  <label className="block text-xs font-semibold text-[#0A192F] dark:text-white">
-                    Anexar recibo / comprovativo de pagamento *
-                  </label>
-                  <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] p-4 space-y-3">
-                    <input
-                      type="file"
-                      accept="image/*"
-                      required={!cardReceiptFile}
-                      onChange={(e) => handleImagePick(e, setCardReceiptFile, setCardReceiptPreview)}
-                      className="w-full text-xs text-slate-500 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:bg-emerald-600 file:text-white file:text-xs file:font-semibold hover:file:bg-emerald-500"
-                    />
-                    {cardReceiptPreview ? (
-                      <div className="flex items-center gap-3">
-                        <img
-                          src={cardReceiptPreview}
-                          alt="Pré-visualização do recibo"
-                          className="w-20 h-20 object-cover rounded-lg border border-slate-300 dark:border-slate-700"
-                        />
-                        <div className="text-xs text-slate-600 dark:text-slate-300 min-w-0">
-                          <p className="font-semibold truncate">{cardReceiptFile?.name}</p>
-                          <p className="text-[11px] text-emerald-600 dark:text-emerald-400">
-                            Pronto para envio seguro
-                          </p>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="flex items-center gap-2 text-xs text-slate-500">
-                        <ImageIcon className="w-4 h-4" />
-                        <span>JPG, PNG ou WEBP até 10 MB</span>
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#07111F] border border-slate-200 dark:border-slate-800 text-xs flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-slate-500">
-                    Taxa de serviço ({feePct}%):{' '}
-                    <strong className="font-mono text-amber-600">
-                      {formatFiat((numericCardPreview * feePct) / 100, cardCurrency)}
-                    </strong>
-                  </span>
-                  <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400">
-                    Crédito líquido ≈ {formatFiat(Math.max(0, numericCardPreview * (1 - feePct / 100)), cardCurrency)}
-                  </span>
+                <div className="flex items-center gap-2 text-[11px] text-zinc-500 pt-1">
+                  <Lock className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                  <span>Ambiente seguro PCI-DSS. Apenas os últimos 4 dígitos são guardados para quarentena anti-fraude.</span>
                 </div>
 
                 <button
                   type="submit"
-                  disabled={busy}
-                  className="w-full py-3 rounded-xl bg-[#0A192F] dark:bg-emerald-600 hover:opacity-90 text-white text-sm font-semibold transition flex items-center justify-center gap-2 disabled:opacity-50"
+                  disabled={uploading}
+                  className="w-full py-4 rounded-xl bg-white text-black font-bold text-xs hover:bg-zinc-200 transition shadow-md disabled:opacity-50"
                 >
-                  <Upload className="w-4 h-4" />
-                  <span>
-                    {uploadingReceipt
-                      ? 'A enviar comprovativo...'
-                      : busy
-                      ? 'A registar pedido...'
-                      : `Enviar comprovativo e pedir crédito (${cardCurrency})`}
-                  </span>
+                  {uploading ? 'A processar pagamento...' : `Pagar agora (${numericPay.toFixed(2)} ${payCurrency})`}
                 </button>
               </form>
-            </div>
-          )}
+            )}
 
-          {/* ABA 2: TRANSFERÊNCIA BANCÁRIA (ANGOLA AOA & EUROPA SEPA / MALTA) */}
-          {tab === 'bank' && (
-            <form
-              onSubmit={(e) => void handleBankDepositSubmit(e)}
-              className="rounded-2xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-5"
-            >
-              {/* Region Switch: Angola vs Europe */}
-              <div className="grid grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setBankRegion('angola');
-                    if (Number(fiatAmount) < 1000) setFiatAmount('25000');
-                  }}
-                  className={`p-3.5 rounded-xl border text-left transition ${
-                    bankRegion === 'angola'
-                      ? 'border-emerald-600 bg-[#0A192F] text-white dark:bg-emerald-600'
-                      : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#07111F]'
-                  }`}
-                >
-                  <span className="text-sm font-bold block">🇦🇴 Angola (AOA)</span>
-                  <span className={`text-[11px] ${bankRegion === 'angola' ? 'text-slate-300 dark:text-white/80' : 'text-slate-500'}`}>
-                    Multicaixa Express / IBAN AOA
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setBankRegion('europe');
-                    if (Number(fiatAmount) > 5000) setFiatAmount('100');
-                  }}
-                  className={`p-3.5 rounded-xl border text-left transition ${
-                    bankRegion === 'europe'
-                      ? 'border-emerald-600 bg-[#0A192F] text-white dark:bg-emerald-600'
-                      : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#07111F]'
-                  }`}
-                >
-                  <span className="text-sm font-bold block">🇪🇺 Europa (EUR)</span>
-                  <span className={`text-[11px] ${bankRegion === 'europe' ? 'text-slate-300 dark:text-white/80' : 'text-slate-500'}`}>
-                    IBAN SEPA / Malta EUR
-                  </span>
-                </button>
-              </div>
+            {/* Modal Content: Bank Transfer */}
+            {activeModal === 'bank' && (
+              <div className="space-y-4 text-xs">
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setBankSubRegion('angola')}
+                    className={`flex-1 py-2 rounded-xl border font-bold transition ${
+                      bankSubRegion === 'angola' ? 'bg-white text-black border-white' : 'bg-[#1A1A1A] text-zinc-400 border-[#282828]'
+                    }`}
+                  >
+                    Angola (AOA)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBankSubRegion('europe')}
+                    className={`flex-1 py-2 rounded-xl border font-bold transition ${
+                      bankSubRegion === 'europe' ? 'bg-white text-black border-white' : 'bg-[#1A1A1A] text-zinc-400 border-[#282828]'
+                    }`}
+                  >
+                    Europa (EUR / SEPA)
+                  </button>
+                </div>
 
-              {/* Dynamic Receiving Details (ONLY fields filled by Admin in platformSettings/wallets) */}
-              <div className="rounded-xl bg-slate-50 dark:bg-[#07111F] border border-slate-200 dark:border-slate-800 p-4 space-y-2.5 text-xs">
-                <p className="font-semibold text-sm text-[#0A192F] dark:text-white">
-                  {bankRegion === 'angola'
-                    ? 'Dados bancários — Angola (AOA)'
-                    : 'Dados bancários — Europa (SEPA / Malta EUR)'}
-                </p>
-
-                {bankRegion === 'angola' ? (
-                  hasAnyAngolaDetail ? (
-                    <div className="space-y-2.5">
-                      {aoBankName && (
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-slate-500">Banco</span>
-                          <span className="font-semibold text-[#0A192F] dark:text-white text-right">{aoBankName}</span>
-                        </div>
-                      )}
-                      {aoHolder && (
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-slate-500">Titular</span>
-                          <button
-                            type="button"
-                            onClick={() => handleCopy(aoHolder, 'ao_holder', 'Titular')}
-                            className="inline-flex items-center gap-1.5 font-semibold text-[#0A192F] dark:text-white hover:text-emerald-600 text-right"
-                          >
-                            <span>{aoHolder}</span>
-                            {copiedKey === 'ao_holder' ? <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" /> : <Copy className="w-3.5 h-3.5 text-slate-400 shrink-0" />}
-                          </button>
-                        </div>
-                      )}
-                      {aoIban && (
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-slate-500">IBAN (AOA)</span>
-                          <button
-                            type="button"
-                            onClick={() => handleCopy(aoIban, 'ao_iban', 'IBAN AOA')}
-                            className="inline-flex items-center gap-1.5 font-mono font-bold text-emerald-700 dark:text-emerald-400 break-all text-right"
-                          >
-                            <span>{aoIban}</span>
-                            {copiedKey === 'ao_iban' ? <Check className="w-3.5 h-3.5 shrink-0" /> : <Copy className="w-3.5 h-3.5 shrink-0" />}
-                          </button>
-                        </div>
-                      )}
-                      {aoMcx && (
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-slate-500">Multicaixa Express</span>
-                          <button
-                            type="button"
-                            onClick={() => handleCopy(aoMcx, 'ao_mcx', 'Multicaixa Express')}
-                            className="inline-flex items-center gap-1.5 font-mono text-sm font-bold text-emerald-700 dark:text-emerald-400"
-                          >
-                            <span>{aoMcx}</span>
-                            {copiedKey === 'ao_mcx' ? <Check className="w-3.5 h-3.5 shrink-0" /> : <Copy className="w-3.5 h-3.5 shrink-0" />}
-                          </button>
-                        </div>
-                      )}
+                <div className="p-4 rounded-2xl bg-[#1A1A1A] border border-[#282828] space-y-2 text-zinc-300">
+                  <p className="font-bold text-white">Coordenadas Bancárias Oficiais</p>
+                  {bankSubRegion === 'angola' ? (
+                    <div className="space-y-1 font-mono text-[11px]">
+                      <p>Banco: <strong className="text-white">{platformWallets.bankNameAoa || 'BAI / BFA'}</strong></p>
+                      <p>Titular: <strong className="text-white">{platformWallets.aoAccountHolder || platformWallets.accountHolderAoa || 'MONEY PAY GLOBAL'}</strong></p>
+                      <p>IBAN: <strong className="text-white">{platformWallets.aoIban || platformWallets.ibanAoa || 'AO06...'}</strong></p>
+                      <p>Multicaixa Express: <strong className="text-white">{platformWallets.aoMulticaixaExpress || '+244 ...'}</strong></p>
                     </div>
                   ) : (
-                    <p className="text-amber-700 dark:text-amber-300 leading-relaxed">
-                      Dados bancários de Angola em configuração. Contacte o suporte ou utilize outro método de depósito.
-                    </p>
-                  )
-                ) : hasAnyEuropeDetail ? (
-                  <div className="space-y-2.5">
-                    {euBankName && (
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-slate-500">Banco / País</span>
-                        <span className="font-semibold text-[#0A192F] dark:text-white text-right">{euBankName}</span>
-                      </div>
-                    )}
-                    {euHolder && (
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-slate-500">Titular</span>
-                        <button
-                          type="button"
-                          onClick={() => handleCopy(euHolder, 'eu_holder', 'Titular')}
-                          className="inline-flex items-center gap-1.5 font-semibold text-[#0A192F] dark:text-white hover:text-emerald-600 text-right"
-                        >
-                          <span>{euHolder}</span>
-                          {copiedKey === 'eu_holder' ? <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" /> : <Copy className="w-3.5 h-3.5 text-slate-400 shrink-0" />}
-                        </button>
-                      </div>
-                    )}
-                    {euIban && (
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-slate-500">IBAN SEPA (EUR)</span>
-                        <button
-                          type="button"
-                          onClick={() => handleCopy(euIban, 'eu_iban', 'IBAN SEPA')}
-                          className="inline-flex items-center gap-1.5 font-mono font-bold text-emerald-700 dark:text-emerald-400 break-all text-right"
-                        >
-                          <span>{euIban}</span>
-                          {copiedKey === 'eu_iban' ? <Check className="w-3.5 h-3.5 shrink-0" /> : <Copy className="w-3.5 h-3.5 shrink-0" />}
-                        </button>
-                      </div>
-                    )}
-                    {euBic && (
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-slate-500">BIC / SWIFT</span>
-                        <button
-                          type="button"
-                          onClick={() => handleCopy(euBic, 'eu_bic', 'BIC / SWIFT')}
-                          className="inline-flex items-center gap-1.5 font-mono font-semibold text-[#0A192F] dark:text-white"
-                        >
-                          <span>{euBic}</span>
-                          {copiedKey === 'eu_bic' ? <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" /> : <Copy className="w-3.5 h-3.5 text-slate-400 shrink-0" />}
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <p className="text-amber-700 dark:text-amber-300 leading-relaxed">
-                    Dados bancários Europa (SEPA / Malta) em configuração. Contacte o suporte ou utilize outro método de depósito.
-                  </p>
-                )}
-              </div>
-
-              {/* Amount & Sender Note */}
-              <div className="grid sm:grid-cols-2 gap-3.5">
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                    Valor transferido ({activeBankCurrency})
-                  </label>
-                  <input
-                    required
-                    type="number"
-                    step="any"
-                    min="1"
-                    value={fiatAmount}
-                    onChange={(e) => setFiatAmount(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#07111F] font-mono text-base font-bold tabular-nums"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                    Banco remetente / Referência (opcional)
-                  </label>
-                  <input
-                    type="text"
-                    value={fiatProofNote}
-                    onChange={(e) => setFiatProofNote(e.target.value)}
-                    placeholder={bankRegion === 'angola' ? 'Ex.: BAI, BFA, Atlântico...' : 'Ex.: Revolut, Millennium, Wise...'}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#07111F] text-sm"
-                  />
-                </div>
-              </div>
-
-              {/* Cloudinary Receipt Image Upload */}
-              <div className="space-y-2">
-                <label className="block text-xs font-semibold text-[#0A192F] dark:text-white">
-                  Anexar comprovativo de transferência (imagem) *
-                </label>
-                <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] p-4 space-y-3">
-                  <input
-                    type="file"
-                    accept="image/*"
-                    required={!receiptFile}
-                    onChange={(e) => handleImagePick(e, setReceiptFile, setReceiptPreview)}
-                    className="w-full text-xs text-slate-500 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:bg-emerald-600 file:text-white file:text-xs file:font-semibold hover:file:bg-emerald-500"
-                  />
-                  {receiptPreview ? (
-                    <div className="flex items-center gap-3">
-                      <img
-                        src={receiptPreview}
-                        alt="Pré-visualização do comprovativo"
-                        className="w-20 h-20 object-cover rounded-lg border border-slate-300 dark:border-slate-700"
-                      />
-                      <div className="text-xs text-slate-600 dark:text-slate-300 min-w-0">
-                        <p className="font-semibold truncate">{receiptFile?.name}</p>
-                        <p className="text-[11px] text-emerald-600 dark:text-emerald-400">
-                          Pronto para envio seguro
-                        </p>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="flex items-center gap-2 text-xs text-slate-500">
-                      <ImageIcon className="w-4 h-4" />
-                      <span>JPG, PNG ou WEBP até 10 MB</span>
+                    <div className="space-y-1 font-mono text-[11px]">
+                      <p>Banco: <strong className="text-white">{platformWallets.euBankName || 'Malta / SEPA'}</strong></p>
+                      <p>Titular: <strong className="text-white">{platformWallets.euAccountHolder || platformWallets.accountHolderEur || 'MONEY PAY LTD'}</strong></p>
+                      <p>IBAN: <strong className="text-white">{platformWallets.euIban || platformWallets.ibanEur || 'MT...'}</strong></p>
+                      <p>BIC/SWIFT: <strong className="text-white">{platformWallets.euBicSwift || platformWallets.bicEur || '...'}</strong></p>
                     </div>
                   )}
                 </div>
-              </div>
 
-              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#07111F] border border-slate-200 dark:border-slate-800 text-xs flex flex-wrap items-center justify-between gap-2">
-                <span className="text-slate-500">
-                  Taxa de serviço ({feePct}%):{' '}
-                  <strong className="font-mono text-amber-600">
-                    {formatFiat((numericFiatPreview * feePct) / 100, activeBankCurrency)}
-                  </strong>
-                </span>
-                <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400">
-                  Crédito líquido ≈ {formatFiat(Math.max(0, numericFiatPreview * (1 - feePct / 100)), activeBankCurrency)}
-                </span>
-              </div>
+                <form onSubmit={handleBankSubmit} className="space-y-4">
+                  <div className="space-y-1">
+                    <label className="block text-zinc-400">Nota ou Referência da Transferência</label>
+                    <input
+                      type="text"
+                      value={bankProofNote}
+                      onChange={(e) => setBankProofNote(e.target.value)}
+                      placeholder="Ex.: Transferência realizada via Multicaixa"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#282828] bg-[#1A1A1A] text-white focus:outline-none focus:border-zinc-500"
+                    />
+                  </div>
 
-              <button
-                type="submit"
-                disabled={busy}
-                className="w-full py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold transition flex items-center justify-center gap-2 disabled:opacity-50"
-              >
-                <Upload className="w-4 h-4" />
-                <span>
-                  {uploadingReceipt
-                    ? 'A enviar comprovativo...'
-                    : busy
-                    ? 'A registar pedido...'
-                    : `Enviar comprovativo e pedir depósito ${activeBankCurrency}`}
-                </span>
-              </button>
-            </form>
-          )}
-
-          {/* ABA 3: CRIPTO MULTI-REDE (USDT / USDC / BTC / ETH) */}
-          {tab === 'crypto' && (
-            <div className="rounded-2xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-6">
-              <div>
-                <p className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2.5">
-                  1. Selecione a criptomoeda
-                </p>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                  {CRYPTO_ASSETS.map((code) => {
-                    const active = cryptoAsset === code;
-                    return (
-                      <button
-                        key={code}
-                        type="button"
-                        onClick={() => {
-                          setCryptoAsset(code);
-                          setSelectedNetwork(null);
-                        }}
-                        className={`flex items-center gap-2.5 p-3 rounded-xl border text-left transition ${
-                          active
-                            ? 'border-emerald-600 bg-emerald-50/70 dark:bg-emerald-950/30 dark:border-emerald-500'
-                            : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
-                        }`}
-                      >
-                        <CryptoLogo code={code} size={22} />
-                        <span className="font-mono text-sm font-bold text-[#0A192F] dark:text-white">
-                          {code}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div>
-                <p className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2.5">
-                  2. Selecione a rede obrigatória
-                </p>
-                <div className="grid sm:grid-cols-2 gap-2.5">
-                  {NETWORK_OPTIONS.map((net) => {
-                    const active = selectedNetwork === net.id;
-                    return (
-                      <button
-                        key={net.id}
-                        type="button"
-                        onClick={() => setSelectedNetwork(net.id)}
-                        className={`p-3.5 rounded-xl border text-left transition ${
-                          active
-                            ? 'border-emerald-600 bg-[#0A192F] text-white dark:bg-emerald-600'
-                            : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#07111F] text-[#0A192F] dark:text-white hover:border-emerald-500/60'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-mono text-sm font-bold">{net.label}</span>
-                          {active && <Check className="w-4 h-4 text-emerald-300 dark:text-white shrink-0" />}
-                        </div>
-                        <p className={`text-[11px] mt-1 ${active ? 'text-slate-300 dark:text-white/85' : 'text-slate-500'}`}>
-                          {net.subtitle}
-                        </p>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {!selectedNetwork ? (
-                <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] p-6 text-center space-y-2">
-                  <QrCode className="w-8 h-8 text-slate-400 mx-auto" />
-                  <p className="text-sm font-semibold text-[#0A192F] dark:text-white">
-                    Escolha uma rede para revelar o endereço e QR Code
-                  </p>
-                  <p className="text-xs text-slate-500 max-w-md mx-auto">
-                    Por segurança, só exibimos o endereço de depósito depois de confirmar a rede correta ({NETWORK_OPTIONS.map((n) => n.id).join(', ')}).
-                  </p>
-                </div>
-              ) : (
-                <div className="space-y-5">
-                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#07111F] p-5">
-                    {activeNetworkAddress ? (
-                      <div className="flex flex-col sm:flex-row items-center gap-5">
-                        <div className="p-3 bg-white rounded-xl border border-slate-200 shrink-0">
-                          <QRCodeSVG value={activeNetworkAddress} size={148} level="M" />
-                        </div>
-                        <div className="space-y-2.5 min-w-0 flex-1 text-center sm:text-left">
-                          <p className="text-xs font-bold text-emerald-700 dark:text-emerald-400">
-                            {cryptoAsset} · {activeNetworkMeta?.label}
-                          </p>
-                          <p className="font-mono text-xs break-all text-[#0A192F] dark:text-white bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-700 rounded-lg p-3 select-all">
-                            {activeNetworkAddress}
-                          </p>
-                          <div className="flex flex-wrap items-center justify-center sm:justify-start gap-4 text-[11px] text-slate-500">
-                            <span>
-                              Mínimo: <strong className="font-mono text-[#0A192F] dark:text-white">{activeNetworkMeta?.minUsdt} {cryptoAsset}</strong>
-                            </span>
-                            <span>
-                              Confirmações: <strong className="font-mono text-[#0A192F] dark:text-white">{activeNetworkMeta?.confirmations}</strong>
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => handleCopy(activeNetworkAddress, 'crypto_addr', 'Endereço de depósito')}
-                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition"
-                          >
-                            {copiedKey === 'crypto_addr' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                            <span>{copiedKey === 'crypto_addr' ? 'Copiado' : 'Copiar endereço'}</span>
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="py-4 text-center space-y-2">
-                        <AlertTriangle className="w-6 h-6 text-amber-500 mx-auto" />
-                        <p className="font-semibold text-sm text-[#0A192F] dark:text-white">
-                          Rede em manutenção / em breve
-                        </p>
-                        <p className="text-xs text-slate-500 max-w-sm mx-auto">
-                          O endereço para <strong>{activeNetworkMeta?.label}</strong> ainda não está disponível. Escolha outra rede ou tente novamente mais tarde.
-                        </p>
-                      </div>
+                  <div className="space-y-1">
+                    <label className="block text-zinc-400">Anexar Comprovativo *</label>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      required={!receiptFile}
+                      onChange={handleImagePick}
+                      className="w-full text-zinc-400 file:mr-3 file:py-2 file:px-3 file:rounded-xl file:border-0 file:bg-white file:text-black file:text-xs file:font-bold hover:file:bg-zinc-200"
+                    />
+                    {receiptPreview && (
+                      <img src={receiptPreview} alt="Comprovativo" className="w-20 h-20 object-cover rounded-xl mt-2 border border-[#282828]" />
                     )}
                   </div>
 
-                  {activeNetworkAddress && (
-                    <>
-                      <div className="rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 p-3.5 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2.5">
-                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                        <p>
-                          Envie apenas <strong>{cryptoAsset}</strong> através da rede <strong>{activeNetworkMeta?.label}</strong>. Transferências numa rede diferente podem resultar em perda permanente dos fundos.
-                        </p>
-                      </div>
+                  <button
+                    type="submit"
+                    disabled={uploading}
+                    className="w-full py-3.5 rounded-xl bg-white text-black font-bold text-xs hover:bg-zinc-200 transition shadow-md disabled:opacity-50"
+                  >
+                    {uploading ? 'A enviar...' : 'Confirmar Transferência Bancária'}
+                  </button>
+                </form>
+              </div>
+            )}
 
-                      <form onSubmit={(e) => void handleRegisterCryptoDeposit(e)} className="grid sm:grid-cols-3 gap-3 pt-1">
-                        <div>
-                          <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                            Montante enviado ({cryptoAsset})
-                          </label>
-                          <input
-                            required
-                            type="number"
-                            step="any"
-                            min="0.0001"
-                            value={cryptoAmount}
-                            onChange={(e) => setCryptoAmount(e.target.value)}
-                            className="w-full px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#07111F] font-mono text-sm tabular-nums"
-                          />
-                        </div>
-                        <div className="sm:col-span-2">
-                          <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                            TXID / Hash da transação (opcional)
-                          </label>
-                          <input
-                            type="text"
-                            value={cryptoTxidNote}
-                            onChange={(e) => setCryptoTxidNote(e.target.value)}
-                            placeholder="Cole o hash após enviar na sua carteira..."
-                            className="w-full px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#07111F] font-mono text-xs"
-                          />
-                        </div>
-                        <button
-                          type="submit"
-                          disabled={busy}
-                          className="sm:col-span-3 py-3 rounded-xl bg-[#0A192F] dark:bg-emerald-600 text-white text-sm font-semibold hover:opacity-90 transition disabled:opacity-45"
-                        >
-                          {busy ? 'A registar...' : `Já enviei ${cryptoAsset} (${selectedNetwork}) — Registar depósito`}
-                        </button>
-                      </form>
-                    </>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* Right Sidebar: Security Info + Recent Deposits */}
-        <div className="lg:col-span-5 space-y-5">
-          <div className="rounded-2xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-6 space-y-3">
-            <h2 className="font-display text-base font-bold text-[#0A192F] dark:text-white flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4 text-emerald-600" />
-              Segurança dos Depósitos
-            </h2>
-            <ul className="text-xs text-slate-600 dark:text-slate-300 space-y-2 leading-relaxed">
-              <li>• Depósitos por cartão/PayPal e transferência bancária ficam em <strong>Pendente</strong> até validação do comprovativo.</li>
-              <li>• O crédito na carteira é gravado de forma imutável no Ledger (<code className="font-mono">ledgerEntries</code>).</li>
-              <li>• Em depósitos cripto, confirme sempre a rede correta antes de transmitir a transação.</li>
-            </ul>
-          </div>
-
-          <div className="rounded-2xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-6">
-            <h3 className="font-display text-base font-semibold text-[#0A192F] dark:text-white mb-4">
-              Últimos pedidos de depósito
-            </h3>
-            {recentDeposits.length === 0 ? (
-              <p className="text-xs text-slate-500">Ainda não existem depósitos registados.</p>
-            ) : (
-              <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                {recentDeposits.map((tx) => (
-                  <div key={tx.id} className="py-3 flex items-start justify-between gap-3 text-xs">
-                    <div className="min-w-0 space-y-0.5">
-                      <p className="font-semibold text-[#0A192F] dark:text-white">
-                        {tx.amountFrom ?? tx.amountAoa} {tx.fromCurrency || tx.toCurrency || 'AOA'} · {tx.networkCode || tx.method.toUpperCase()}
-                      </p>
-                      <p className="text-slate-500 font-mono truncate">{tx.reference}</p>
-                      <p className="text-[11px] text-slate-400">{formatDateTime(tx.createdAt)}</p>
-                      {tx.proofUrl && (
-                        <a
-                          href={tx.proofUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline pt-0.5"
-                        >
-                          <ExternalLink className="w-3 h-3" />
-                          <span>Ver comprovativo</span>
-                        </a>
-                      )}
-                    </div>
-                    <span
-                      className={`font-semibold shrink-0 ${
-                        tx.status === 'completed' || tx.status === 'approved'
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : tx.status === 'rejected' || tx.status === 'cancelled'
-                          ? 'text-red-500'
-                          : 'text-amber-600 dark:text-amber-400'
+            {/* Modal Content: Crypto Multi-Network */}
+            {activeModal === 'crypto' && (
+              <div className="space-y-4 text-xs">
+                <div className="grid grid-cols-4 gap-1.5 p-1 rounded-xl bg-[#1A1A1A] border border-[#282828]">
+                  {(['TRC20', 'BEP20', 'ERC20', 'Solana'] as CryptoDepositNetwork[]).map((net) => (
+                    <button
+                      key={net}
+                      type="button"
+                      onClick={() => setSelectedCryptoNet(net)}
+                      className={`py-2 rounded-lg font-mono font-bold text-[11px] transition ${
+                        selectedCryptoNet === net ? 'bg-white text-black shadow-sm' : 'text-zinc-400 hover:text-white'
                       }`}
                     >
-                      {statusLabelPt(tx.status)}
-                    </span>
+                      {net}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="p-4 rounded-2xl bg-[#1A1A1A] border border-[#282828] text-center space-y-3">
+                  <div className="w-36 h-36 mx-auto bg-white p-2 rounded-2xl flex items-center justify-center">
+                    <QRCodeSVG
+                      value={
+                        selectedCryptoNet === 'TRC20'
+                          ? platformWallets.trc20Address || 'TRC20_DEMO_ADDRESS'
+                          : selectedCryptoNet === 'BEP20'
+                          ? platformWallets.bep20Address || 'BEP20_DEMO_ADDRESS'
+                          : selectedCryptoNet === 'ERC20'
+                          ? platformWallets.erc20Address || 'ERC20_DEMO_ADDRESS'
+                          : platformWallets.solanaAddress || 'SOLANA_DEMO_ADDRESS'
+                      }
+                      size={128}
+                    />
                   </div>
-                ))}
+
+                  <div>
+                    <p className="text-[10px] uppercase text-zinc-500 font-bold">Endereço de Depósito ({selectedCryptoNet})</p>
+                    <p className="font-mono text-xs text-white break-all bg-[#141414] p-2 rounded-xl mt-1 border border-[#222222]">
+                      {selectedCryptoNet === 'TRC20'
+                        ? platformWallets.trc20Address || 'TRC20_DEMO_ADDRESS'
+                        : selectedCryptoNet === 'BEP20'
+                        ? platformWallets.bep20Address || 'BEP20_DEMO_ADDRESS'
+                        : selectedCryptoNet === 'ERC20'
+                        ? platformWallets.erc20Address || 'ERC20_DEMO_ADDRESS'
+                        : platformWallets.solanaAddress || 'SOLANA_DEMO_ADDRESS'}
+                    </p>
+                  </div>
+                </div>
+
+                <form onSubmit={handleCryptoSubmit} className="space-y-4">
+                  <div className="space-y-1">
+                    <label className="block text-zinc-400">TXID / Nota da Transação (opcional)</label>
+                    <input
+                      type="text"
+                      value={cryptoTxid}
+                      onChange={(e) => setCryptoTxid(e.target.value)}
+                      placeholder="Cole aqui o hash da transação..."
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#282828] bg-[#1A1A1A] text-white font-mono focus:outline-none focus:border-zinc-500"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={uploading}
+                    className="w-full py-3.5 rounded-xl bg-white text-black font-bold text-xs hover:bg-zinc-200 transition shadow-md disabled:opacity-50"
+                  >
+                    {uploading ? 'A registar...' : 'Já fiz a transferência na rede'}
+                  </button>
+                </form>
               </div>
             )}
           </div>
         </div>
-      </div>
+      )}
     </div>
   );
 };

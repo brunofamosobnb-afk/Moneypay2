@@ -1,17 +1,42 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDownLeft,
+  ArrowLeft,
   ArrowLeftRight,
   ArrowRight,
+  ArrowUpRight,
+  Bell,
   Building2,
   Check,
   ChevronDown,
+  Coins,
   CreditCard,
   Eye,
   EyeOff,
+  Gift,
+  Globe,
+  Headphones,
+  HelpCircle,
+  Landmark,
+  MoreHorizontal,
+  Percent,
   PlusCircle,
   QrCode,
+  Scan,
+  Search,
   Send,
+  Shield,
+  ShieldAlert,
+  ShieldCheck,
+  ShoppingBag,
+  Sliders,
+  Smartphone,
+  Sparkles,
+  TrendingDown,
+  TrendingUp,
   Users,
+  Wallet,
+  X,
 } from 'lucide-react';
 import {
   Area,
@@ -36,6 +61,7 @@ import {
 } from '../../lib/format';
 import { CryptoLogo, MoneyPayDigitalCard } from '../AssetLogos';
 import { FrozenAccountBanner } from '../FrozenAccountBanner';
+import { ASSETS } from '../../lib/constants';
 
 interface OverviewViewProps {
   onNavigate: (view: AppView) => void;
@@ -43,7 +69,10 @@ interface OverviewViewProps {
 
 const ALL_CURRENCIES: WalletCurrency[] = ['USD', 'AOA', 'USDT', 'USDC', 'EUR', 'BTC'];
 
-const CURRENCY_META: Record<WalletCurrency, { label: string; isCrypto: boolean; flag?: string; decimals: number }> = {
+const CURRENCY_META: Record<
+  WalletCurrency,
+  { label: string; isCrypto: boolean; flag?: string; decimals: number }
+> = {
   USD: { label: 'Dólar Americano', isCrypto: false, flag: '🇺🇸', decimals: 2 },
   AOA: { label: 'Kwanza Angolano', isCrypto: false, flag: '🇦🇴', decimals: 2 },
   USDT: { label: 'Tether USD', isCrypto: true, decimals: 2 },
@@ -53,16 +82,36 @@ const CURRENCY_META: Record<WalletCurrency, { label: string; isCrypto: boolean; 
 };
 
 export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
-  const { profile, exchangeConfig, integrations, transactions, environment } = useApp();
+  const {
+    profile,
+    user,
+    isAdmin,
+    exchangeConfig,
+    integrations,
+    transactions,
+    environment,
+    notifications,
+    markNotificationRead,
+    markAllNotificationsRead,
+  } = useApp();
+
   const [selectedCurrency, setSelectedCurrency] = useState<WalletCurrency>('USD');
   const [privacyHidden, setPrivacyHidden] = useState<boolean>(false);
   const [currencyMenuOpen, setCurrencyMenuOpen] = useState<boolean>(false);
+  const [showMoreServices, setShowMoreServices] = useState<boolean>(false);
+  const [moreSearch, setMoreSearch] = useState<string>('');
+  const [notifDropdownOpen, setNotifDropdownOpen] = useState<boolean>(false);
+
   const currencyMenuRef = useRef<HTMLDivElement | null>(null);
+  const notifDropdownRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
       if (currencyMenuRef.current && !currencyMenuRef.current.contains(e.target as Node)) {
         setCurrencyMenuOpen(false);
+      }
+      if (notifDropdownRef.current && !notifDropdownRef.current.contains(e.target as Node)) {
+        setNotifDropdownOpen(false);
       }
     };
     document.addEventListener('mousedown', onDocClick);
@@ -73,7 +122,8 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
     (i) => i.id === 'apple_pay' && i.enabled && i.connectionState === 'connected',
   );
 
-  const recentTx = transactions.slice(0, 6);
+  const unreadNotifsCount = notifications.filter((n) => !n.read).length;
+  const recentTx = transactions.slice(0, 8);
 
   // Conversion rates baseline
   const aoaRate = ((exchangeConfig.buyRateAoa || 920) + (exchangeConfig.sellRateAoa || 1000)) / 2;
@@ -105,7 +155,6 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
       const btcPriceUsd = exchangeConfig.btcPriceUsd || 92000;
       return btcPriceUsd > 0 ? usd / btcPriceUsd : 0;
     }
-    // For USDT / USDC
     if (cur === 'USDT' || cur === 'USDC') return usd;
     return usd;
   };
@@ -147,222 +196,548 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
     ];
   }, [exchangeConfig.sellRateAoa]);
 
+  // Handle service navigation from "Mais Serviços"
+  const handleServiceClick = (view: AppView) => {
+    setShowMoreServices(false);
+    onNavigate(view);
+  };
+
+  // Define categorized services for "Mais Serviços"
+  const popularServices = [
+    { id: 'earn', label: 'Earn', icon: TrendingUp, view: 'earn' as AppView, desc: 'Rendimentos passivos flexíveis' },
+    { id: 'credito', label: 'Crédito', icon: Coins, view: 'earn' as AppView, desc: 'Empréstimos com colateral cripto' },
+    { id: 'convide', label: 'Convide amigos', icon: Gift, view: 'referrals' as AppView, desc: 'Até 15% de comissão' },
+    { id: 'p2p', label: 'P2P', icon: Users, view: 'p2p' as AppView, desc: 'Negociação direta com custódia escrow' },
+    { id: 'lifestyle', label: 'Estilo de vida', icon: ShoppingBag, view: 'lifestyle' as AppView, desc: 'Compras e cartões digitais' },
+    { id: 'esim', label: 'eSIM', icon: Smartphone, view: 'lifestyle' as AppView, desc: 'Internet global instantânea' },
+    { id: 'giftcard', label: 'Cartão-presente', icon: CreditCard, view: 'lifestyle' as AppView, desc: 'Vales PlayStation, Steam e Apple' },
+    { id: 'suporte', label: 'Suporte IA', icon: Sparkles, view: 'support' as AppView, desc: 'Assistente 24/7 e equipa humana' },
+  ];
+
+  const transacaoServices = [
+    { id: 'recarregar', label: 'Recarregar', icon: PlusCircle, view: 'deposit' as AppView },
+    { id: 'comprar_cripto', label: 'Comprar Cripto', icon: Coins, view: 'deposit' as AppView },
+    { id: 'p2p_tx', label: 'P2P', icon: Users, view: 'p2p' as AppView },
+    { id: 'transferir', label: 'Transferir', icon: Send, view: 'pay' as AppView },
+    { id: 'sacar', label: 'Sacar dinheiro', icon: ArrowUpRight, view: 'withdraw' as AppView },
+    { id: 'swap', label: 'Intercâmbio (Swap)', icon: ArrowLeftRight, view: 'converter' as AppView },
+    { id: 'scan', label: 'Scan', icon: Scan, view: 'pay' as AppView },
+    { id: 'receber', label: 'Receber', icon: ArrowDownLeft, view: 'deposit' as AppView },
+  ];
+
+  const financasServices = [
+    { id: 'fin_credito', label: 'Crédito', icon: Coins, view: 'earn' as AppView },
+    { id: 'fin_loan', label: 'Loan', icon: Landmark, view: 'earn' as AppView },
+    { id: 'fin_earn', label: 'Earn', icon: Percent, view: 'earn' as AppView },
+  ];
+
+  const cartaoServices = [
+    { id: 'card_virtual', label: 'Cartão Virtual/Metal', icon: CreditCard, view: 'card' as AppView },
+    { id: 'card_limits', label: 'Limites & PIN', icon: Sliders, view: 'card' as AppView },
+  ];
+
+  // =========================================================================
+  // VIEW: 2. MENU "MAIS SERVIÇOS" (FULL-SCREEN PURE BLACK #000000)
+  // =========================================================================
+  if (showMoreServices) {
+    const filterText = moreSearch.toLowerCase().trim();
+    const filterList = <T extends { label: string }>(items: T[]) =>
+      filterText ? items.filter((i) => i.label.toLowerCase().includes(filterText)) : items;
+
+    return (
+      <div className="min-h-screen bg-black text-white p-4 sm:p-6 pb-28 space-y-6 animate-fadeIn">
+        {/* Top Bar with Back Arrow */}
+        <div className="flex items-center justify-between gap-3 pt-1 pb-3 border-b border-[#1E1E1E]">
+          <button
+            type="button"
+            onClick={() => setShowMoreServices(false)}
+            className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-[#161616] hover:bg-[#222222] border border-[#262626] text-xs font-semibold text-white transition active:scale-95"
+          >
+            <ArrowLeft className="w-4 h-4 text-white" />
+            <span>Voltar ao Início</span>
+          </button>
+          <h1 className="font-display text-base font-bold text-white tracking-tight">
+            Mais Serviços
+          </h1>
+          <div className="w-20 text-right">
+            <span className="text-[11px] font-mono text-zinc-500">MONEY PAY</span>
+          </div>
+        </div>
+
+        {/* Search input */}
+        <div className="relative">
+          <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-400" />
+          <input
+            type="text"
+            value={moreSearch}
+            onChange={(e) => setMoreSearch(e.target.value)}
+            placeholder="Pesquisar serviço (ex: Earn, P2P, Cartão, Transferir)..."
+            className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-[#121212] border border-[#222222] text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-zinc-500 transition"
+          />
+          {moreSearch && (
+            <button
+              type="button"
+              onClick={() => setMoreSearch('')}
+              className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-zinc-400 hover:text-white"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+
+        {/* Category 1: Popular */}
+        <div className="space-y-3">
+          <div className="flex items-center gap-2">
+            <span className="w-1.5 h-3.5 rounded-full bg-zinc-400" />
+            <h2 className="text-xs font-bold uppercase tracking-wider text-zinc-400">Popular</h2>
+          </div>
+          <div className="grid grid-cols-4 gap-3 sm:gap-4">
+            {filterList(popularServices).map((svc) => {
+              const Icon = svc.icon;
+              return (
+                <button
+                  key={svc.id}
+                  type="button"
+                  onClick={() => handleServiceClick(svc.view)}
+                  className="flex flex-col items-center group text-center focus:outline-none"
+                >
+                  <div className="w-14 h-14 rounded-full bg-[#161616] group-hover:bg-[#202020] border border-[#242424] group-hover:border-zinc-500 flex items-center justify-center transition-all duration-200 group-active:scale-95 shadow-md">
+                    <Icon className="w-6 h-6 text-zinc-200 group-hover:text-white transition-colors" />
+                  </div>
+                  <span className="mt-2 text-[11px] sm:text-xs font-medium text-zinc-300 group-hover:text-white line-clamp-1">
+                    {svc.label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Category 2: Transação */}
+        <div className="space-y-3 pt-2">
+          <div className="flex items-center gap-2">
+            <span className="w-1.5 h-3.5 rounded-full bg-zinc-400" />
+            <h2 className="text-xs font-bold uppercase tracking-wider text-zinc-400">Transação</h2>
+          </div>
+          <div className="grid grid-cols-4 gap-3 sm:gap-4">
+            {filterList(transacaoServices).map((svc) => {
+              const Icon = svc.icon;
+              return (
+                <button
+                  key={svc.id}
+                  type="button"
+                  onClick={() => handleServiceClick(svc.view)}
+                  className="flex flex-col items-center group text-center focus:outline-none"
+                >
+                  <div className="w-14 h-14 rounded-full bg-[#161616] group-hover:bg-[#202020] border border-[#242424] group-hover:border-zinc-500 flex items-center justify-center transition-all duration-200 group-active:scale-95 shadow-md">
+                    <Icon className="w-6 h-6 text-zinc-200 group-hover:text-white transition-colors" />
+                  </div>
+                  <span className="mt-2 text-[11px] sm:text-xs font-medium text-zinc-300 group-hover:text-white line-clamp-1">
+                    {svc.label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Category 3: Finanças */}
+        <div className="space-y-3 pt-2">
+          <div className="flex items-center gap-2">
+            <span className="w-1.5 h-3.5 rounded-full bg-zinc-400" />
+            <h2 className="text-xs font-bold uppercase tracking-wider text-zinc-400">Finanças</h2>
+          </div>
+          <div className="grid grid-cols-4 gap-3 sm:gap-4">
+            {filterList(financasServices).map((svc) => {
+              const Icon = svc.icon;
+              return (
+                <button
+                  key={svc.id}
+                  type="button"
+                  onClick={() => handleServiceClick(svc.view)}
+                  className="flex flex-col items-center group text-center focus:outline-none"
+                >
+                  <div className="w-14 h-14 rounded-full bg-[#161616] group-hover:bg-[#202020] border border-[#242424] group-hover:border-zinc-500 flex items-center justify-center transition-all duration-200 group-active:scale-95 shadow-md">
+                    <Icon className="w-6 h-6 text-zinc-200 group-hover:text-white transition-colors" />
+                  </div>
+                  <span className="mt-2 text-[11px] sm:text-xs font-medium text-zinc-300 group-hover:text-white line-clamp-1">
+                    {svc.label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Category 4: Cartão */}
+        <div className="space-y-3 pt-2">
+          <div className="flex items-center gap-2">
+            <span className="w-1.5 h-3.5 rounded-full bg-zinc-400" />
+            <h2 className="text-xs font-bold uppercase tracking-wider text-zinc-400">Cartão</h2>
+          </div>
+          <div className="grid grid-cols-4 gap-3 sm:gap-4">
+            {filterList(cartaoServices).map((svc) => {
+              const Icon = svc.icon;
+              return (
+                <button
+                  key={svc.id}
+                  type="button"
+                  onClick={() => handleServiceClick(svc.view)}
+                  className="flex flex-col items-center group text-center focus:outline-none"
+                >
+                  <div className="w-14 h-14 rounded-full bg-[#161616] group-hover:bg-[#202020] border border-[#242424] group-hover:border-zinc-500 flex items-center justify-center transition-all duration-200 group-active:scale-95 shadow-md">
+                    <Icon className="w-6 h-6 text-zinc-200 group-hover:text-white transition-colors" />
+                  </div>
+                  <span className="mt-2 text-[11px] sm:text-xs font-medium text-zinc-300 group-hover:text-white line-clamp-1">
+                    {svc.label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // VIEW: 1. ECRÃ PRINCIPAL (HOME / INÍCIO - TEMA FINTECH ESCURO #000000)
+  // =========================================================================
+  const avatarSrc =
+    user?.photoURL ||
+    (isAdmin ? ASSETS.adminAvatar : ASSETS.adminAvatar);
+
+  const clientFirstName =
+    profile?.fullName?.split(' ')[0] || user?.displayName?.split(' ')[0] || 'Cliente';
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5 text-white">
       {profile?.accountFrozen && (
         <FrozenAccountBanner
           reason={profile.freezeReason}
           onContactSupport={() => onNavigate('support')}
         />
       )}
-      {/* Funding & Card Wallet Hero + Digital Card */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-        <div className="lg:col-span-8 rounded-2xl bg-[#0A192F] text-white p-6 lg:p-8 border border-slate-800 flex flex-col justify-between gap-6">
-          <div className="space-y-3">
-            {/* Upper label + Eye/EyeOff toggle right next to PATRIMÓNIO TOTAL */}
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
-                PATRIMÓNIO TOTAL
-              </span>
-              <button
-                type="button"
-                onClick={() => setPrivacyHidden((v) => !v)}
-                className="p-1 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 transition"
-                aria-label={privacyHidden ? 'Mostrar saldos' : 'Ocultar saldos'}
-                title={privacyHidden ? 'Mostrar saldos' : 'Ocultar saldos'}
-              >
-                {privacyHidden ? (
-                  <EyeOff className="w-4 h-4 text-amber-400" />
-                ) : (
-                  <Eye className="w-4 h-4 text-slate-300" />
-                )}
-              </button>
-            </div>
 
-            {/* Main Balance + Compact Currency Dropdown [ USD ▾ ] */}
-            <div className="flex flex-wrap items-center gap-3">
-              <h1 className="font-mono text-3xl sm:text-4xl font-bold tracking-tight tabular-nums text-white">
-                {formatBalanceNumber(currentTotal)}
-              </h1>
-
-              <div className="relative" ref={currencyMenuRef}>
-                <button
-                  type="button"
-                  onClick={() => setCurrencyMenuOpen((o) => !o)}
-                  aria-haspopup="listbox"
-                  aria-expanded={currencyMenuOpen}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-mono font-bold text-white transition"
-                >
-                  <span>{selectedCurrency}</span>
-                  <ChevronDown className={`w-3.5 h-3.5 text-slate-300 transition-transform ${currencyMenuOpen ? 'rotate-180' : ''}`} />
-                </button>
-
-                {currencyMenuOpen && (
-                  <div
-                    role="listbox"
-                    className="absolute left-0 mt-2 w-48 rounded-xl bg-[#07111F] border border-slate-700 shadow-2xl py-1.5 z-30"
-                  >
-                    {ALL_CURRENCIES.map((code) => {
-                      const meta = CURRENCY_META[code];
-                      const active = selectedCurrency === code;
-                      return (
-                        <button
-                          key={code}
-                          type="button"
-                          role="option"
-                          aria-selected={active}
-                          onClick={() => {
-                            setSelectedCurrency(code);
-                            setCurrencyMenuOpen(false);
-                          }}
-                          className={`w-full px-3.5 py-2 flex items-center justify-between text-left text-xs transition ${
-                            active
-                              ? 'bg-emerald-500/15 text-emerald-300'
-                              : 'text-slate-200 hover:bg-white/5'
-                          }`}
-                        >
-                          <span className="flex items-center gap-2">
-                            {meta.isCrypto ? (
-                              <CryptoLogo code={code as CryptoCode} size={16} />
-                            ) : (
-                              <span className="text-sm">{meta.flag}</span>
-                            )}
-                            <span className="font-mono font-bold">{code}</span>
-                          </span>
-                          {active && <Check className="w-3.5 h-3.5 text-emerald-400" />}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {!privacyHidden && selectedCurrency !== 'USD' && (
-              <p className="font-mono text-xs text-slate-400 tabular-nums">
-                ≈ ${portfolioSummary.totalUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD
-              </p>
-            )}
+      {/* 1. CABEÇALHO SUPERIOR (Avatar à esquerda, Convidar + Sino à direita) */}
+      <div className="flex items-center justify-between gap-3 pt-1">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="relative shrink-0">
+            <img
+              src={avatarSrc}
+              alt={clientFirstName}
+              referrerPolicy="no-referrer"
+              className="w-10 h-10 rounded-full object-cover border border-[#2E2E2E] bg-[#141414]"
+            />
+            <span
+              className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full ring-2 ring-black ${
+                profile?.kycStatus === 'verified' || profile?.kycStatus === 'approved'
+                  ? 'bg-emerald-500'
+                  : 'bg-amber-500'
+              }`}
+            />
           </div>
-
-          {/* Available vs Locked Breakdown in Selected Currency */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 py-3 border-y border-white/10">
-            <div>
-              <p className="text-[11px] uppercase tracking-wider text-slate-400">Saldo disponível</p>
-              <p className="mt-1 font-mono text-base font-bold text-emerald-300 tabular-nums">
-                {privacyHidden ? '••••••••' : formatBalanceNumber(currentAvail)}
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <p className="text-sm font-display font-bold text-white truncate">
+                {clientFirstName}
               </p>
-            </div>
-            <div>
-              <p className="text-[11px] uppercase tracking-wider text-slate-400">Saldo bloqueado</p>
-              <p className="mt-1 font-mono text-base font-bold text-amber-300 tabular-nums">
-                {privacyHidden ? '••••••••' : formatBalanceNumber(currentLocked)}
-              </p>
-              {Object.values(profile?.cardQuarantineAmounts || {}).some((v) => Number(v) > 0) && (
-                <span className="mt-1 inline-block px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-400/30">
-                  Em análise de segurança (Cartão)
+              {profile?.accountFrozen && (
+                <span className="px-1.5 py-0.2 rounded text-[10px] font-bold bg-rose-950 text-rose-300 border border-rose-800">
+                  Bloqueada
                 </span>
               )}
             </div>
-            <div className="col-span-2 sm:col-span-1">
-              <p className="text-[11px] uppercase tracking-wider text-slate-400">Taxa de referência</p>
-              <p className="mt-1 font-mono text-sm font-semibold text-white tabular-nums">
-                1 USDT = {formatRate(exchangeConfig.sellRateAoa)}
-              </p>
-            </div>
-          </div>
-
-          {/* 2x3 Grid Quick Actions */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-            <button
-              type="button"
-              onClick={() => onNavigate('deposit')}
-              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500 text-[#050C17] text-xs font-bold hover:bg-emerald-400 transition shadow-sm"
-            >
-              <PlusCircle className="w-4 h-4" />
-              Depositar
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('withdraw')}
-              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-white/20 text-white text-xs font-semibold hover:bg-white/10 transition"
-            >
-              <Send className="w-4 h-4" />
-              Enviar
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('converter')}
-              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-white/20 text-white text-xs font-semibold hover:bg-white/10 transition"
-            >
-              <ArrowLeftRight className="w-4 h-4" />
-              Converter
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('card')}
-              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-white/20 text-white text-xs font-semibold hover:bg-white/10 transition"
-            >
-              <CreditCard className="w-4 h-4 text-emerald-400" />
-              Cartão
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('pay')}
-              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500/20 text-emerald-200 border border-emerald-400/30 text-xs font-bold hover:bg-emerald-500/30 transition"
-            >
-              <QrCode className="w-4 h-4 text-emerald-300" />
-              MONEY PAY Pay
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('p2p')}
-              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white/5 text-emerald-300 border border-emerald-500/30 text-xs font-bold hover:bg-white/10 transition"
-            >
-              <Users className="w-4 h-4 text-emerald-400" />
-              Mercado P2P
-            </button>
+            <p className="text-[11px] font-mono text-zinc-400 truncate">
+              ID: {(profile?.payId || user?.uid?.slice(0, 8) || 'MONEY-PAY').toUpperCase()}
+            </p>
           </div>
         </div>
 
+        <div className="flex items-center gap-2 shrink-0">
+          {/* Botão Pílula "Convidar" (abre Indique e Ganhe) */}
+          <button
+            type="button"
+            onClick={() => onNavigate('referrals')}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white hover:bg-zinc-200 border border-white text-xs font-bold text-black transition active:scale-95 shadow-sm"
+          >
+            <Gift className="w-3.5 h-3.5 text-black" />
+            <span>Convidar</span>
+          </button>
+
+          {/* Ícone de sino de notificações com indicador vermelho */}
+          <div className="relative" ref={notifDropdownRef}>
+            <button
+              type="button"
+              onClick={() => setNotifDropdownOpen((o) => !o)}
+              aria-label="Notificações"
+              className="relative w-9 h-9 rounded-full bg-[#181818] hover:bg-[#222222] border border-[#2C2C2C] flex items-center justify-center text-zinc-300 hover:text-white transition active:scale-95"
+            >
+              <Bell className="w-4 h-4" />
+              {unreadNotifsCount > 0 && (
+                <span className="absolute top-1 right-1 w-2.5 h-2.5 rounded-full bg-[#E11D48] ring-2 ring-black" />
+              )}
+            </button>
+
+            {/* Notification Dropdown */}
+            {notifDropdownOpen && (
+              <div className="absolute right-0 mt-2 w-80 max-w-[90vw] rounded-2xl bg-[#121212] border border-[#242424] shadow-2xl z-40 overflow-hidden">
+                <div className="px-4 py-3 border-b border-[#202020] flex items-center justify-between">
+                  <span className="text-xs font-bold text-white">Notificações</span>
+                  {unreadNotifsCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void markAllNotificationsRead()}
+                      className="text-xs text-zinc-400 hover:text-white transition"
+                    >
+                      Marcar lidas
+                    </button>
+                  )}
+                </div>
+                <div className="max-h-72 overflow-y-auto divide-y divide-[#1C1C1C]">
+                  {notifications.length === 0 ? (
+                    <p className="p-5 text-xs text-zinc-500 text-center">Sem notificações.</p>
+                  ) : (
+                    notifications.slice(0, 8).map((n) => (
+                      <button
+                        key={n.id}
+                        type="button"
+                        onClick={() => void markNotificationRead(n.id)}
+                        className={`w-full text-left px-4 py-3 hover:bg-[#181818] transition ${
+                          !n.read ? 'bg-[#181818]/70' : ''
+                        }`}
+                      >
+                        <p className="text-xs font-semibold text-white">{n.title}</p>
+                        <p className="text-[11px] text-zinc-400 mt-0.5 line-clamp-2">{n.message}</p>
+                        <p className="text-[10px] text-zinc-500 mt-1">{formatDateTime(n.createdAt)}</p>
+                      </button>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* 2. SECÇÃO DE SALDO (Valor Total Estimado, Dropdown das 6 Moedas e Botão Depositar) */}
+      <section className="rounded-3xl bg-[#121212] border border-[#202020] p-5 sm:p-6 space-y-4 shadow-xl">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-medium text-zinc-400 tracking-wide">
+              Valor Total Estimado
+            </span>
+            <button
+              type="button"
+              onClick={() => setPrivacyHidden((v) => !v)}
+              className="p-1 rounded-lg text-zinc-400 hover:text-white transition"
+              aria-label={privacyHidden ? 'Mostrar saldos' : 'Ocultar saldos'}
+            >
+              {privacyHidden ? (
+                <EyeOff className="w-4 h-4 text-zinc-400" />
+              ) : (
+                <Eye className="w-4 h-4 text-zinc-400" />
+              )}
+            </button>
+          </div>
+
+          {/* Botão pílula "Depositar" em branco puro com texto preto */}
+          <button
+            type="button"
+            onClick={() => onNavigate('deposit')}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white hover:bg-zinc-200 text-black text-xs font-bold transition shadow-md active:scale-95"
+          >
+            <PlusCircle className="w-3.5 h-3.5 text-black" />
+            <span>Depositar</span>
+          </button>
+        </div>
+
+        {/* Linha do Valor Total + Dropdown Único das 6 Moedas */}
+        <div className="flex flex-wrap items-center gap-3">
+          <h2 className="font-mono text-3xl sm:text-4xl font-extrabold tracking-tight tabular-nums text-white">
+            {formatBalanceNumber(currentTotal)}
+          </h2>
+
+          <div className="relative" ref={currencyMenuRef}>
+            <button
+              type="button"
+              onClick={() => setCurrencyMenuOpen((o) => !o)}
+              aria-haspopup="listbox"
+              aria-expanded={currencyMenuOpen}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#181818] hover:bg-[#202020] border border-[#2A2A2A] text-xs font-mono font-bold text-white transition active:scale-95"
+            >
+              <span>{CURRENCY_META[selectedCurrency]?.flag || '🪙'}</span>
+              <span>{selectedCurrency}</span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 text-zinc-400 transition-transform ${
+                  currencyMenuOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            {currencyMenuOpen && (
+              <div
+                role="listbox"
+                className="absolute left-0 mt-2 w-48 rounded-2xl bg-[#161616] border border-[#282828] shadow-2xl py-1.5 z-30"
+              >
+                {ALL_CURRENCIES.map((code) => {
+                  const meta = CURRENCY_META[code];
+                  const active = selectedCurrency === code;
+                  return (
+                    <button
+                      key={code}
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      onClick={() => {
+                        setSelectedCurrency(code);
+                        setCurrencyMenuOpen(false);
+                      }}
+                      className={`w-full px-3.5 py-2 flex items-center justify-between text-left text-xs transition ${
+                        active
+                          ? 'bg-white/10 text-white font-bold'
+                          : 'text-zinc-200 hover:bg-white/5'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2">
+                        {meta.isCrypto ? (
+                          <CryptoLogo code={code as CryptoCode} size={16} />
+                        ) : (
+                          <span className="text-sm">{meta.flag}</span>
+                        )}
+                        <span className="font-mono">{code}</span>
+                      </span>
+                      {active && <Check className="w-3.5 h-3.5 text-white" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Sub-informações de Saldo Disponível, Bloqueado e Taxa */}
+        <div className="pt-3 border-t border-[#1E1E1E] flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-3">
+            <span className="text-zinc-400">
+              Disponível:{' '}
+              <strong className="text-emerald-400 font-mono">
+                {privacyHidden ? '••••••' : formatBalanceNumber(currentAvail)}
+              </strong>
+            </span>
+            {currentLocked > 0 && (
+              <span className="text-zinc-400">
+                Bloqueado:{' '}
+                <strong className="text-amber-400 font-mono">
+                  {privacyHidden ? '••••••' : formatBalanceNumber(currentLocked)}
+                </strong>
+              </span>
+            )}
+          </div>
+          <span className="font-mono text-[11px] text-zinc-500">
+            1 USDT ≈ {formatRate(exchangeConfig.sellRateAoa)}
+          </span>
+        </div>
+      </section>
+
+      {/* 3. LINHA DE 4 BOTÕES CIRCULARES RÁPIDOS */}
+      {/* 1) Scan (#E11D48) | 2) Receber (#1A1A1A) | 3) Transferir (#1A1A1A) | 4) Mais (#1A1A1A) */}
+      <section className="grid grid-cols-4 gap-3 text-center py-1">
+        {/* 1) Scan - mantido exclusivamente em vermelho-coral */}
+        <div className="flex flex-col items-center">
+          <button
+            type="button"
+            onClick={() => onNavigate('pay')}
+            aria-label="Scan QR Code"
+            className="w-14 h-14 rounded-full bg-[#E11D48] hover:bg-[#BE123C] text-white flex items-center justify-center shadow-lg shadow-rose-950/50 transition-transform active:scale-95"
+          >
+            <Scan className="w-6 h-6 text-white" />
+          </button>
+          <span className="mt-2 text-xs font-medium text-zinc-200">Scan</span>
+        </div>
+
+        {/* 2) Receber */}
+        <div className="flex flex-col items-center">
+          <button
+            type="button"
+            onClick={() => onNavigate('deposit')}
+            aria-label="Receber fundos"
+            className="w-14 h-14 rounded-full bg-[#1A1A1A] hover:bg-[#252525] text-white border border-[#2B2B2B] flex items-center justify-center transition-transform active:scale-95 shadow-md"
+          >
+            <QrCode className="w-6 h-6 text-zinc-200" />
+          </button>
+          <span className="mt-2 text-xs font-medium text-zinc-200">Receber</span>
+        </div>
+
+        {/* 3) Transferir */}
+        <div className="flex flex-col items-center">
+          <button
+            type="button"
+            onClick={() => onNavigate('pay')}
+            aria-label="Transferir dinheiro"
+            className="w-14 h-14 rounded-full bg-[#1A1A1A] hover:bg-[#252525] text-white border border-[#2B2B2B] flex items-center justify-center transition-transform active:scale-95 shadow-md"
+          >
+            <ArrowRight className="w-6 h-6 text-zinc-200" />
+          </button>
+          <span className="mt-2 text-xs font-medium text-zinc-200">Transferir</span>
+        </div>
+
+        {/* 4) Mais */}
+        <div className="flex flex-col items-center">
+          <button
+            type="button"
+            onClick={() => setShowMoreServices(true)}
+            aria-label="Mais serviços"
+            className="w-14 h-14 rounded-full bg-[#1A1A1A] hover:bg-[#252525] text-white border border-[#2B2B2B] flex items-center justify-center transition-transform active:scale-95 shadow-md"
+          >
+            <MoreHorizontal className="w-6 h-6 text-zinc-200" />
+          </button>
+          <span className="mt-2 text-xs font-medium text-zinc-200">Mais</span>
+        </div>
+      </section>
+
+      {/* 4. BANNER HORIZONTAL EM GRADIENTE ESCURO PARA AFILIADOS / RECOMPENSAS */}
+      <section className="rounded-2xl p-4 sm:p-5 bg-gradient-to-r from-[#161616] via-[#1C1C1C] to-[#141414] border border-[#262626] flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xl">
+        <div className="space-y-1 min-w-0">
+          <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider text-zinc-300 bg-[#222222] border border-[#303030]">
+            Campanha de Afiliados
+          </span>
+          <h3 className="font-display text-sm sm:text-base font-bold text-white tracking-tight">
+            Ganhe até 15% de comissão instantânea
+          </h3>
+          <p className="text-xs text-zinc-400 max-w-md leading-relaxed">
+            Convide amigos com o seu link exclusivo e receba lucros em tempo real por cada câmbio ou recarga realizada.
+          </p>
+        </div>
         <button
           type="button"
-          onClick={() => onNavigate('card')}
-          className="lg:col-span-4 text-left rounded-2xl focus:outline-none focus:ring-2 focus:ring-emerald-500 flex flex-col justify-center"
+          onClick={() => onNavigate('referrals')}
+          className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full bg-white hover:bg-zinc-200 text-black text-xs font-bold transition shadow-md shrink-0 active:scale-95"
         >
-          <MoneyPayDigitalCard
-            holderName={profile?.fullName || 'Cliente MONEY PAY'}
-            status={profile?.cardStatus || 'not_issued'}
-            last4={profile?.cardLast4}
-            expiry={profile?.cardExpiry}
-            kycVerified={profile?.kycStatus === 'verified' || profile?.kycStatus === 'approved'}
-            issuerAuthorized={Boolean(profile?.cardIssuerAuthorized)}
-            isDemo={environment === 'demo'}
-            compact
-          />
+          <Gift className="w-3.5 h-3.5 text-black" />
+          <span>Convidar amigos</span>
         </button>
       </section>
 
-      {/* 6 Currencies Wallet Cards Grid */}
+      {/* 5. MOEDAS FUNDING & CARTÃO (6 Moedas) */}
       <section className="space-y-3">
         <div className="flex items-center justify-between">
-          <h2 className="font-display text-sm font-bold text-[#0A192F] dark:text-white">
-            Moedas Funding &amp; Cartão (USDT, USDC, BTC, EUR, USD, AOA)
-          </h2>
+          <h3 className="font-display text-xs font-bold uppercase tracking-wider text-zinc-400">
+            Carteiras &amp; Ativos Principais
+          </h3>
           <button
             type="button"
             onClick={() => onNavigate('wallets')}
-            className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline inline-flex items-center gap-1"
+            className="text-xs font-semibold text-zinc-400 hover:text-white transition inline-flex items-center gap-1"
           >
-            Ver todas as carteiras
+            Ver todos
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
           {ALL_CURRENCIES.map((code) => {
             const avail = getWalletBalance(profile, code);
-            const locked = getWalletLocked(profile, code);
             const meta = CURRENCY_META[code];
             const usdVal = avail * getAssetUsdValue(code, exchangeConfig);
 
@@ -371,50 +746,30 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
                 key={code}
                 type="button"
                 onClick={() => onNavigate('wallets')}
-                className="rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-4 text-left hover:border-emerald-500 transition flex flex-col justify-between gap-3 shadow-xs"
+                className="rounded-2xl bg-[#121212] hover:bg-[#181818] border border-[#202020] hover:border-[#2C2C2C] p-3 text-left transition flex flex-col justify-between gap-2 shadow-xs group"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
                     {meta.isCrypto ? (
-                      <CryptoLogo code={code as CryptoCode} size={26} />
+                      <CryptoLogo code={code as CryptoCode} size={22} />
                     ) : (
-                      <span className="text-lg leading-none" aria-hidden="true">
-                        {meta.flag}
-                      </span>
+                      <span className="text-base leading-none">{meta.flag}</span>
                     )}
-                    <div>
-                      <p className="font-mono text-sm font-bold text-[#0A192F] dark:text-white leading-none">
-                        {code}
-                      </p>
-                      <p className="text-[11px] text-slate-500 mt-0.5">{meta.label}</p>
-                    </div>
+                    <span className="font-mono font-bold text-xs text-white">{code}</span>
                   </div>
-                  <span className="font-mono text-xs text-slate-500 tabular-nums">
-                    {privacyHidden ? '••••••' : `≈ $${usdVal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
-                  </span>
                 </div>
 
-                <div className="flex items-end justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-                  <div>
-                    <p className="text-[10px] uppercase tracking-wider text-slate-400">Disponível</p>
-                    <p className="font-mono text-sm font-bold tabular-nums text-[#0A192F] dark:text-white">
-                      {privacyHidden
-                        ? '••••••••'
-                        : meta.isCrypto
-                        ? formatCrypto(avail, code as CryptoCode)
-                        : formatFiat(avail, code)}
-                    </p>
-                  </div>
-                  <div className="text-right">
-                    <p className="text-[10px] uppercase tracking-wider text-slate-400">Bloqueado</p>
-                    <p className="font-mono text-xs font-medium tabular-nums text-amber-600 dark:text-amber-400">
-                      {privacyHidden
-                        ? '••••••'
-                        : meta.isCrypto
-                        ? formatCrypto(locked, code as CryptoCode)
-                        : formatFiat(locked, code)}
-                    </p>
-                  </div>
+                <div className="pt-1">
+                  <p className="font-mono text-sm font-bold text-white tabular-nums truncate">
+                    {privacyHidden
+                      ? '••••'
+                      : meta.isCrypto
+                      ? formatCrypto(avail, code as CryptoCode)
+                      : formatFiat(avail, code)}
+                  </p>
+                  <p className="font-mono text-[10px] text-zinc-500 tabular-nums truncate">
+                    {privacyHidden ? '••••' : `≈ $${usdVal.toFixed(2)}`}
+                  </p>
                 </div>
               </button>
             );
@@ -422,193 +777,101 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
         </div>
       </section>
 
-      {/* Chart + Payment Methods */}
-      <section className="grid lg:grid-cols-12 gap-6">
-        <div className="lg:col-span-8 min-w-0 rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-6 shadow-xs">
-          <div className="flex items-center justify-between mb-4">
-            <div>
-              <h2 className="font-display text-base font-semibold text-[#0A192F] dark:text-white">
-                Evolução de referência AOA / USDT
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Baseada na cotação atual definida no Painel Master
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('deposit')}
-              className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline inline-flex items-center gap-1"
-            >
-              Depositar
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
-          <div className="h-56 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={chartData}>
-                <defs>
-                  <linearGradient id="mpRateGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#10B981" stopOpacity={0.28} />
-                    <stop offset="95%" stopColor="#10B981" stopOpacity={0.02} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.2)" />
-                <XAxis dataKey="day" tick={{ fontSize: 11, fill: '#94A3B8' }} axisLine={false} tickLine={false} />
-                <YAxis
-                  domain={['dataMin - 15', 'dataMax + 15']}
-                  tick={{ fontSize: 11, fill: '#94A3B8' }}
-                  axisLine={false}
-                  tickLine={false}
-                  width={54}
-                />
-                <Tooltip
-                  formatter={(v: unknown) => [`${Number(v)} Kz`, 'Cotação']}
-                  contentStyle={{
-                    backgroundColor: '#0A192F',
-                    border: '1px solid #1E293B',
-                    borderRadius: '8px',
-                    color: '#FFFFFF',
-                    fontSize: '12px',
-                  }}
-                />
-                <Area
-                  type="monotone"
-                  dataKey="rate"
-                  stroke="#10B981"
-                  strokeWidth={2}
-                  fill="url(#mpRateGrad)"
-                />
-              </AreaChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-
-        <div className="lg:col-span-4 rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-6 flex flex-col justify-between shadow-xs">
-          <div>
-            <h2 className="font-display text-base font-semibold text-[#0A192F] dark:text-white">
-              Canais de carregamento
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              Métodos suportados para financiar o cartão e carteiras
-            </p>
-
-            <div className="mt-5 divide-y divide-slate-100 dark:divide-slate-800">
-              {[
-                { name: 'Cartão Visa', fee: `Taxa ${exchangeConfig.feePurchasePct ?? 3}%`, icon: CreditCard },
-                { name: 'Cartão Mastercard', fee: `Taxa ${exchangeConfig.feePurchasePct ?? 3}%`, icon: CreditCard },
-                { name: 'Apple Pay', fee: applePayReady ? `Taxa ${exchangeConfig.feePurchasePct ?? 3}%` : 'Pendente', icon: CreditCard },
-                { name: 'Transferência / SEPA', fee: `Taxa ${exchangeConfig.feePurchasePct ?? 3}%`, icon: Building2 },
-                { name: 'Depósito Cripto On-Chain', fee: 'USDT · USDC · BTC', icon: QrCode },
-              ].map((m) => {
-                const Icon = m.icon;
-                return (
-                  <button
-                    key={m.name}
-                    type="button"
-                    onClick={() => onNavigate('deposit')}
-                    className="w-full py-3 flex items-center justify-between text-left hover:text-emerald-700 dark:hover:text-emerald-400 transition"
-                  >
-                    <span className="flex items-center gap-3 text-sm font-medium">
-                      <Icon className="w-4 h-4 text-slate-500" />
-                      {m.name}
-                    </span>
-                    <span className="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                      {m.fee}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => onNavigate('deposit')}
-            className="mt-4 w-full py-2.5 rounded-lg bg-[#0A192F] dark:bg-emerald-600 text-white text-xs font-semibold hover:opacity-90 transition"
-          >
-            Carregar carteira
-          </button>
-        </div>
-      </section>
-
-      {/* Recent Transactions */}
-      <section className="rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-6 shadow-xs">
-        <div className="flex items-center justify-between mb-4">
-          <h2 className="font-display text-base font-semibold text-[#0A192F] dark:text-white">
-            Atividade recente
-          </h2>
+      {/* 6. LISTA "TRANSAÇÕES RECENTES" LIMPA */}
+      <section className="rounded-3xl bg-[#121212] border border-[#202020] p-5 space-y-3.5 shadow-xl">
+        <div className="flex items-center justify-between pb-2 border-b border-[#1E1E1E]">
+          <h3 className="font-display text-sm font-bold text-white">Transações recentes</h3>
           <button
             type="button"
             onClick={() => onNavigate('wallets')}
-            className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
+            className="text-xs font-semibold text-zinc-400 hover:text-white transition inline-flex items-center gap-1"
           >
-            Ver histórico completo
+            Ver todas
+            <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </div>
 
         {recentTx.length === 0 ? (
-          <div className="py-10 text-center">
-            <p className="text-sm text-slate-500 dark:text-slate-400">Sem operações registadas ainda.</p>
+          <div className="py-8 text-center space-y-2">
+            <p className="text-xs text-zinc-500">Sem transações recentes.</p>
             <button
               type="button"
               onClick={() => onNavigate('deposit')}
-              className="mt-4 px-5 py-2.5 rounded-lg bg-[#0A192F] dark:bg-emerald-600 text-white text-xs font-semibold hover:opacity-90 transition"
+              className="px-4 py-2 rounded-full bg-[#181818] border border-[#2C2C2C] hover:border-zinc-500 text-xs font-semibold text-white transition"
             >
-              Depositar fundos
+              Fazer primeiro depósito
             </button>
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-500 dark:text-slate-400">
-                  <th className="py-3 pr-4">Operação</th>
-                  <th className="py-3 px-4">Referência</th>
-                  <th className="py-3 px-4">Data</th>
-                  <th className="py-3 px-4">Estado</th>
-                  <th className="py-3 pl-4 text-right">Montante</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-sm">
-                {recentTx.map((tx) => {
-                  const currencyLabel = tx.toCurrency || (tx.type === 'deposit' ? 'AOA' : 'USDT');
-                  const displayVal =
-                    currencyLabel === 'USDT' || currencyLabel === 'USDC' || currencyLabel === 'BTC' || currencyLabel === 'ETH'
-                      ? formatCrypto(tx.amountTo ?? tx.netAmount ?? tx.amountUsdt, currencyLabel as CryptoCode)
-                      : formatFiat(tx.amountTo ?? tx.netAmount ?? tx.amountAoa, currencyLabel);
-                  return (
-                    <tr key={tx.id} className="hover:bg-slate-50 dark:hover:bg-[#07111F]/50 transition">
-                      <td className="py-3 pr-4 font-medium text-[#0A192F] dark:text-white whitespace-nowrap">
+          <div className="divide-y divide-[#1A1A1A]">
+            {recentTx.map((tx) => {
+              const currencyLabel = tx.toCurrency || (tx.type === 'deposit' ? 'AOA' : 'USDT');
+              const displayVal =
+                currencyLabel === 'USDT' ||
+                currencyLabel === 'USDC' ||
+                currencyLabel === 'BTC' ||
+                currencyLabel === 'ETH'
+                  ? formatCrypto(tx.amountTo ?? tx.netAmount ?? tx.amountUsdt, currencyLabel as CryptoCode)
+                  : formatFiat(tx.amountTo ?? tx.netAmount ?? tx.amountAoa, currencyLabel);
+
+              const isSuccess = tx.status === 'completed' || tx.status === 'approved';
+              const isPending = tx.status === 'pending' || tx.status === 'processing';
+              const isReview = tx.status === 'under_review';
+
+              return (
+                <div
+                  key={tx.id}
+                  className="py-3 flex items-center justify-between gap-3 hover:bg-[#161616]/60 rounded-xl px-2 transition"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-full bg-[#181818] border border-[#242424] flex items-center justify-center shrink-0">
+                      {tx.type === 'deposit' ? (
+                        <PlusCircle className="w-5 h-5 text-emerald-400" />
+                      ) : tx.type.startsWith('withdrawal') ? (
+                        <ArrowUpRight className="w-5 h-5 text-rose-400" />
+                      ) : tx.type === 'conversion' ? (
+                        <ArrowLeftRight className="w-5 h-5 text-sky-400" />
+                      ) : (
+                        <Send className="w-5 h-5 text-zinc-300" />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-white truncate">
                         {txTypeLabelPt(tx.type)}
-                      </td>
-                      <td className="py-3 px-4 font-mono text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                        {tx.reference}
-                      </td>
-                      <td className="py-3 px-4 text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                      </p>
+                      <p className="text-[11px] text-zinc-500 truncate">
                         {formatDateTime(tx.createdAt)}
-                      </td>
-                      <td className="py-3 px-4 text-xs whitespace-nowrap">
-                        <span
-                          className={
-                            tx.status === 'completed' || tx.status === 'approved'
-                              ? 'text-emerald-700 dark:text-emerald-400 font-medium'
-                              : tx.status === 'pending' || tx.status === 'processing' || tx.status === 'under_review'
-                              ? 'text-amber-700 dark:text-amber-400 font-medium'
-                              : 'text-red-700 dark:text-red-400 font-medium'
-                          }
-                        >
-                          {statusLabelPt(tx.status)}
-                        </span>
-                        <span className="text-slate-400"> · {tx.environment === 'demo' ? 'Demo' : 'Prod'}</span>
-                      </td>
-                      <td className="py-3 pl-4 text-right font-mono tabular-nums font-medium text-[#0A192F] dark:text-white whitespace-nowrap">
-                        {privacyHidden ? '••••••' : displayVal}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="text-right shrink-0">
+                    <p className="font-mono text-xs font-bold text-white tabular-nums">
+                      {privacyHidden ? '••••••' : displayVal}
+                    </p>
+                    <p
+                      className={`text-[11px] font-semibold ${
+                        isSuccess
+                          ? 'text-emerald-400'
+                          : isPending
+                          ? 'text-amber-400'
+                          : isReview
+                          ? 'text-yellow-400'
+                          : 'text-rose-400'
+                      }`}
+                    >
+                      {isSuccess
+                        ? 'Sucesso'
+                        : isPending
+                        ? 'Pendente'
+                        : isReview
+                        ? 'Em análise'
+                        : statusLabelPt(tx.status)}
+                    </p>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
       </section>

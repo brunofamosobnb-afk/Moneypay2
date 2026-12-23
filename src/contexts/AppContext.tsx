@@ -631,8 +631,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const [theme, setTheme] = useState<ThemeMode>(() => {
-    if (typeof window === 'undefined') return 'light';
-    return window.localStorage.getItem('mp_theme') === 'dark' ? 'dark' : 'light';
+    if (typeof window === 'undefined') return 'dark';
+    return window.localStorage.getItem('mp_theme') === 'light' ? 'light' : 'dark';
   });
   const [lang, setLangState] = useState<LanguageCode>(() => {
     if (typeof window === 'undefined') return 'pt';

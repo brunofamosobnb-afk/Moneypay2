@@ -63,29 +63,29 @@ export const ConverterView: React.FC<ConverterViewProps> = ({ onNavigate }) => {
   return (
     <div className="max-w-3xl mx-auto space-y-6">
       <div>
-        <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#0A192F] dark:text-white">
+        <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
           Conversor universal multi-ativo
         </h1>
-        <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
+        <p className="text-sm text-zinc-400 mt-1">
           Converte entre AOA, EUR, USD, GBP, BRL, MZN, ZAR, CAD, CHF, CNY, JPY, USDT, USDC e ETH com transparência de taxa e cotação.
         </p>
       </div>
 
       {environment === 'production' && (
-        <div className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 p-4 flex items-start gap-3 text-xs text-amber-900 dark:text-amber-200">
+        <div className="rounded-xl border border-amber-500/30 bg-amber-950/20 p-4 flex items-start gap-3 text-xs text-amber-300">
           <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
           <span>Conversões reais aguardam liquidez institucional ativa no Modo Produção.</span>
         </div>
       )}
 
-      <form onSubmit={(e) => void handleConvert(e)} className="rounded-2xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-6 lg:p-8 space-y-4 shadow-sm">
-        <div className="rounded-xl bg-slate-50 dark:bg-[#07111F] border border-slate-200 dark:border-slate-800 p-5">
-          <div className="flex items-center justify-between text-xs text-slate-500 mb-2">
+      <form onSubmit={(e) => void handleConvert(e)} className="rounded-2xl bg-[#121212] border border-[#242424] p-6 lg:p-8 space-y-4 shadow-sm">
+        <div className="rounded-xl bg-[#161616] border border-[#262626] p-5">
+          <div className="flex items-center justify-between text-xs text-zinc-400 mb-2">
             <span className="font-semibold uppercase tracking-wide">De</span>
             <button
               type="button"
               onClick={() => setAmountInput(String(availFrom))}
-              className="font-mono text-emerald-700 dark:text-emerald-400 hover:underline tabular-nums"
+              className="font-mono text-zinc-300 hover:text-white hover:underline tabular-nums"
             >
               Disponível: {formatAmt(availFrom, fromCurrency)}
             </button>
@@ -98,7 +98,7 @@ export const ConverterView: React.FC<ConverterViewProps> = ({ onNavigate }) => {
               required
               value={amountInput}
               onChange={(e) => setAmountInput(e.target.value)}
-              className="w-full bg-transparent font-mono text-3xl font-semibold text-[#0A192F] dark:text-white tabular-nums focus:outline-none min-w-0"
+              className="w-full bg-transparent font-mono text-3xl font-semibold text-white tabular-nums focus:outline-none min-w-0"
             />
             <select
               value={fromCurrency}
@@ -107,7 +107,7 @@ export const ConverterView: React.FC<ConverterViewProps> = ({ onNavigate }) => {
                 if (next === toCurrency) setToCurrency(fromCurrency);
                 setFromCurrency(next);
               }}
-              className="px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0A192F] font-mono text-sm font-bold"
+              className="px-3.5 py-2.5 rounded-xl border border-[#282828] bg-[#1C1C1C] text-white font-mono text-sm font-bold focus:outline-none focus:border-zinc-500"
             >
               {ALL_WALLETS.map((c) => (
                 <option key={c} value={c}>{c}</option>
@@ -121,21 +121,21 @@ export const ConverterView: React.FC<ConverterViewProps> = ({ onNavigate }) => {
             type="button"
             onClick={swapPair}
             aria-label="Inverter moedas"
-            className="w-10 h-10 rounded-full bg-[#0A192F] dark:bg-emerald-600 text-white flex items-center justify-center border-4 border-white dark:border-[#0A192F] hover:scale-105 transition"
+            className="w-10 h-10 rounded-full bg-[#202020] text-white flex items-center justify-center border-4 border-[#121212] hover:bg-[#282828] hover:scale-105 transition shadow-md"
           >
             <Repeat className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="rounded-xl bg-slate-50 dark:bg-[#07111F] border border-slate-200 dark:border-slate-800 p-5">
-          <div className="flex items-center justify-between text-xs text-slate-500 mb-2">
+        <div className="rounded-xl bg-[#161616] border border-[#262626] p-5">
+          <div className="flex items-center justify-between text-xs text-zinc-400 mb-2">
             <span className="font-semibold uppercase tracking-wide">Para (líquido estimado)</span>
-            <span className="font-mono tabular-nums">
+            <span className="font-mono tabular-nums text-zinc-400">
               1 {fromCurrency} = {pairRate.toFixed(pairRate < 0.01 ? 6 : 4)} {toCurrency}
             </span>
           </div>
           <div className="flex items-center justify-between gap-3">
-            <span className="font-mono text-3xl font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums truncate">
+            <span className="font-mono text-3xl font-semibold text-white tabular-nums truncate">
               {netTo.toFixed(toDigits)}
             </span>
             <select
@@ -145,7 +145,7 @@ export const ConverterView: React.FC<ConverterViewProps> = ({ onNavigate }) => {
                 if (next === fromCurrency) setFromCurrency(toCurrency);
                 setToCurrency(next);
               }}
-              className="px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0A192F] font-mono text-sm font-bold"
+              className="px-3.5 py-2.5 rounded-xl border border-[#282828] bg-[#1C1C1C] text-white font-mono text-sm font-bold focus:outline-none focus:border-zinc-500"
             >
               {ALL_WALLETS.map((c) => (
                 <option key={c} value={c}>{c}</option>
@@ -154,30 +154,30 @@ export const ConverterView: React.FC<ConverterViewProps> = ({ onNavigate }) => {
           </div>
         </div>
 
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-2 text-xs">
+        <div className="rounded-xl border border-[#242424] bg-[#161616]/50 p-4 space-y-2 text-xs text-zinc-300">
           <div className="flex justify-between">
-            <span className="text-slate-500">Valor bruto</span>
-            <span className="font-mono tabular-nums">{formatAmt(grossTo, toCurrency)}</span>
+            <span className="text-zinc-400">Valor bruto</span>
+            <span className="font-mono tabular-nums text-white">{formatAmt(grossTo, toCurrency)}</span>
           </div>
           <div className="flex justify-between">
-            <span className="text-slate-500">Comissão ({feePct}%)</span>
-            <span className="font-mono tabular-nums">− {formatAmt(grossTo - netTo, toCurrency)}</span>
+            <span className="text-zinc-400">Comissão ({feePct}%)</span>
+            <span className="font-mono tabular-nums text-zinc-400">− {formatAmt(grossTo - netTo, toCurrency)}</span>
           </div>
-          <div className="flex justify-between font-bold text-sm pt-2 border-t border-slate-100 dark:border-slate-800">
-            <span>Líquido a creditar</span>
-            <span className="font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+          <div className="flex justify-between font-bold text-sm pt-2 border-t border-[#242424]">
+            <span className="text-white">Líquido a creditar</span>
+            <span className="font-mono tabular-nums text-white">
               {formatAmt(netTo, toCurrency)}
             </span>
           </div>
         </div>
 
         {insufficient && environment === 'demo' && (
-          <div className="flex items-center justify-between gap-3 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 p-3 text-xs text-amber-800 dark:text-amber-200">
+          <div className="flex items-center justify-between gap-3 rounded-lg bg-amber-950/20 border border-amber-500/30 p-3 text-xs text-amber-300">
             <span>Saldo {fromCurrency} insuficiente para este montante.</span>
             <button
               type="button"
               onClick={() => onNavigate('deposit')}
-              className="font-semibold underline shrink-0"
+              className="font-semibold underline shrink-0 text-amber-200 hover:text-white"
             >
               Adicionar fundos
             </button>
@@ -187,7 +187,7 @@ export const ConverterView: React.FC<ConverterViewProps> = ({ onNavigate }) => {
         <button
           type="submit"
           disabled={busy || !exchangeConfig.isActive || insufficient || environment === 'production' || amountFrom <= 0}
-          className="w-full py-3.5 rounded-lg bg-[#0A192F] dark:bg-emerald-600 text-white text-sm font-semibold hover:opacity-90 transition disabled:opacity-50 inline-flex items-center justify-center gap-2"
+          className="w-full py-3.5 rounded-xl bg-white hover:bg-zinc-200 text-black text-sm font-bold transition disabled:opacity-40 inline-flex items-center justify-center gap-2 shadow-sm"
         >
           <ArrowLeftRight className="w-4 h-4" />
           {busy
