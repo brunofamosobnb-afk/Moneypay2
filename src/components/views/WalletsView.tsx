@@ -17,6 +17,7 @@ import { AppView, CryptoCode, WalletProvider } from '../../types';
 import { FEATURED_FIAT_CODES, RECEIVE_CRYPTOS, WALLET_PROVIDERS } from '../../lib/constants';
 import { ISO_CURRENCIES, findCurrency } from '../../lib/isoCurrencies';
 import { CryptoLogo } from '../AssetLogos';
+import { FrozenAccountBanner } from '../FrozenAccountBanner';
 import {
   downloadTransactionReceipt,
   formatAOA,
@@ -198,6 +199,13 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
         </button>
       </div>
 
+      {profile?.accountFrozen && (
+        <FrozenAccountBanner
+          reason={profile.freezeReason}
+          onContactSupport={onNavigate ? () => onNavigate('support') : undefined}
+        />
+      )}
+
       {/* Portfolio Totals + Quick Select Core Currencies */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 px-5 py-4">
         <div className="flex flex-wrap items-center gap-6">
@@ -212,9 +220,16 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
           </div>
           <div>
             <p className="text-[11px] uppercase tracking-wider text-slate-500">Bloqueado total</p>
-            <p className="font-mono text-sm font-semibold text-amber-600 dark:text-amber-400 tabular-nums">
-              ${portfolioTotals.lockedUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD
-            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="font-mono text-sm font-semibold text-amber-600 dark:text-amber-400 tabular-nums">
+                ${portfolioTotals.lockedUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD
+              </p>
+              {Object.values(profile?.cardQuarantineAmounts || {}).some((v) => Number(v) > 0) && (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                  Em análise de segurança (Cartão)
+                </span>
+              )}
+            </div>
           </div>
         </div>
 

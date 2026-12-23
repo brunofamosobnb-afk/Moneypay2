@@ -26,6 +26,7 @@ import {
 import { getWalletBalance, useApp } from '../../contexts/AppContext';
 import { db } from '../../lib/firebase';
 import { statusLabelPt } from '../../lib/format';
+import { FrozenAccountBanner } from '../FrozenAccountBanner';
 import {
   P2PAsset,
   P2PFiatCurrency,
@@ -537,6 +538,7 @@ export const P2PMarketView: React.FC = () => {
 
   return (
     <div className="space-y-6 pb-12">
+      {profile?.accountFrozen && <FrozenAccountBanner reason={profile.freezeReason} />}
       {/* Header Banner */}
       <div className="rounded-2xl bg-gradient-to-br from-[#0A192F] via-[#0E2442] to-[#081528] p-6 lg:p-7 text-white border border-slate-800 shadow-lg">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">

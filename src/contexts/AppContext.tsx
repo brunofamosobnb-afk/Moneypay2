@@ -413,6 +413,18 @@ interface AppContextValue {
     cardStatus: CardStatus,
     options?: { last4?: string; expiry?: string; issuerAuthorized?: boolean },
   ) => Promise<void>;
+  adminToggleAccountFreeze: (
+    targetUid: string,
+    freeze: boolean,
+    reason: string,
+  ) => Promise<{ ok: boolean; note: string }>;
+  adminFraudBalanceAction: (params: {
+    targetUid: string;
+    currency: 'USD' | 'AOA' | 'USDT' | 'USDC' | 'EUR' | 'BTC';
+    amount: number;
+    mode: 'hold' | 'release';
+    reason: string;
+  }) => Promise<{ ok: boolean; note: string }>;
   adminRequestTreasuryWithdrawal: (params: {
     amountAoa: number;
     bankName: string;
@@ -675,6 +687,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     withdrawFeeErc20: 4.5,
     withdrawFeeSolana: 0.8,
     withdrawFeeFiatPercent: 0.5,
+    cardQuarantineEnabled: true,
+    cardQuarantineThresholdUsd: 50,
+    cardQuarantineHours: 24,
   });
   const [platformEarn, setPlatformEarn] = useState<PlatformEarnConfig>({
     usdtFlexibleApy: 4.5,
@@ -1445,6 +1460,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               withdrawFeeErc20: typeof d.withdrawFeeErc20 === 'number' ? d.withdrawFeeErc20 : 4.5,
               withdrawFeeSolana: typeof d.withdrawFeeSolana === 'number' ? d.withdrawFeeSolana : 0.8,
               withdrawFeeFiatPercent: typeof d.withdrawFeeFiatPercent === 'number' ? d.withdrawFeeFiatPercent : 0.5,
+              cardQuarantineEnabled: typeof d.cardQuarantineEnabled === 'boolean' ? d.cardQuarantineEnabled : true,
+              cardQuarantineThresholdUsd:
+                typeof d.cardQuarantineThresholdUsd === 'number' ? d.cardQuarantineThresholdUsd : 50,
+              cardQuarantineHours: typeof d.cardQuarantineHours === 'number' ? d.cardQuarantineHours : 24,
               updatedBy: d.updatedBy,
               updatedAt: d.updatedAt,
             });
@@ -2579,6 +2598,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       amount: number;
     }): Promise<TransactionRecord | null> => {
       if (!user || !profile) return null;
+      if (profile.accountFrozen === true) {
+        pushToast({
+          type: 'error',
+          title: 'Conta congelada por segurança',
+          description: 'Levantamentos estão bloqueados. Contacte o Suporte IA ou Humano.',
+        });
+        return null;
+      }
 
       if (asset === 'USDT') {
         const min = exchangeConfig.minWithdrawUsdt ?? 8;
@@ -2809,6 +2836,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       amountEur: number;
     }): Promise<TransactionRecord | null> => {
       if (!user || !profile) return null;
+      if (profile.accountFrozen === true) {
+        pushToast({
+          type: 'error',
+          title: 'Conta congelada por segurança',
+          description: 'Levantamentos SEPA estão bloqueados. Contacte o Suporte IA ou Humano.',
+        });
+        return null;
+      }
       const min = exchangeConfig.minWithdrawEur ?? 8;
       const max = exchangeConfig.maxWithdrawEur ?? 15000;
       if (amountEur < min || amountEur > max) {
@@ -3020,6 +3055,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       idempotencyKey?: string;
     }): Promise<{ ok: boolean; tx?: TransactionRecord; reason?: string }> => {
       if (!user || !profile) return { ok: false, reason: 'Sessão inválida.' };
+      if (profile.accountFrozen === true) {
+        const msg = 'A sua conta está congelada por segurança. Gastos no cartão bloqueados — contacte o Suporte IA ou Humano.';
+        pushToast({ type: 'error', title: 'Conta congelada', description: msg });
+        return { ok: false, reason: msg };
+      }
       const safeUsd = Number(Number(amountUsd).toFixed(2));
       const cleanMerchant = merchantName.trim().slice(0, 60) || 'Comerciante VISA';
       if (!Number.isFinite(safeUsd) || safeUsd <= 0) {
@@ -3122,6 +3162,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (!snap.exists()) throw new Error('Perfil não encontrado.');
           const cur = snap.data() as UserProfile;
 
+          if (cur.accountFrozen === true) {
+            throw new Error('DECLINED:Conta congelada por segurança. Contacte o Suporte IA ou Humano.');
+          }
           if (cur.cardStatus === 'frozen' || cur.cardFrozen) {
             throw new Error('DECLINED:Cartão congelado pelo titular.');
           }
@@ -3339,6 +3382,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       idempotencyKey?: string;
     }): Promise<{ ok: boolean; txId?: string; reference?: string; error?: string }> => {
       if (!user || !profile) return { ok: false, error: 'Sessão inválida.' };
+      if (profile.accountFrozen === true) {
+        const msg = 'A sua conta está congelada por segurança. Envios MONEY PAY Pay estão bloqueados — contacte o Suporte IA ou Humano.';
+        pushToast({ type: 'error', title: 'Conta congelada', description: msg });
+        return { ok: false, error: msg };
+      }
       const allowedCurrencies = ['USDT', 'USDC', 'EUR', 'USD', 'AOA'];
       const upper = currency.toUpperCase() as 'USDT' | 'USDC' | 'EUR' | 'USD' | 'AOA';
       if (!allowedCurrencies.includes(upper)) {
@@ -3374,6 +3422,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const senderSnap = await trx.get(senderRef);
           if (!senderSnap.exists()) throw new Error('Perfil do remetente não encontrado.');
           const curSender = senderSnap.data() as UserProfile;
+          if (curSender.accountFrozen === true) {
+            throw new Error('A sua conta está congelada por segurança. Contacte o Suporte IA ou Humano.');
+          }
 
           const senderAvail = getWalletBalance(curSender, upper);
           if (senderAvail < safeAmount) {
@@ -4278,6 +4329,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       options?: { txid?: string; notes?: string },
     ) => {
       if (!hasPermission('manage_deposits') && !hasPermission('manage_withdrawals')) return;
+      let quarantinedInfo: { amount: number; currency: string; hours: number } | null = null;
       try {
         await runTransaction(db, async (trx) => {
           const txRef = doc(db, 'transactions', tx.id);
@@ -4286,19 +4338,83 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (!userSnap.exists()) throw new Error('Cliente não encontrado.');
           const cur = userSnap.data() as UserProfile;
 
+          const targetCurr = (tx.toCurrency || (tx.type === 'deposit' ? 'AOA' : 'USDT')).toUpperCase();
+          const isExternalCardDeposit =
+            (tx.type === 'deposit' || tx.type === 'buy_crypto') &&
+            (tx.method === 'visa' || tx.method === 'mastercard');
+          const quarantineEnabled = platformFees.cardQuarantineEnabled !== false;
+          const quarantineThresholdUsd = Math.max(0, Number(platformFees.cardQuarantineThresholdUsd ?? 50));
+          const quarantineHours = Math.max(1, Number(platformFees.cardQuarantineHours ?? 24));
+          const usdEq = Number(tx.netAmount) * getAssetUsdValue(targetCurr, exchangeConfig);
+          const shouldQuarantine =
+            nextStatus === 'completed' &&
+            tx.status !== 'completed' &&
+            isExternalCardDeposit &&
+            quarantineEnabled &&
+            usdEq >= quarantineThresholdUsd;
+
           trx.update(txRef, {
             status: nextStatus,
             reviewedBy: (user?.email || user?.uid || 'admin').slice(0, 160),
             ...(options?.txid !== undefined ? { txid: options.txid.slice(0, 128) } : {}),
-            ...(options?.notes !== undefined ? { notes: options.notes.slice(0, 300) } : {}),
+            ...(options?.notes !== undefined
+              ? { notes: options.notes.slice(0, 300) }
+              : shouldQuarantine
+              ? { notes: `Em análise de segurança (Cartão · Quarentena ${quarantineHours}h)`.slice(0, 300) }
+              : {}),
             updatedAt: serverTimestamp(),
           });
 
-          const targetCurr = (tx.toCurrency || (tx.type === 'deposit' ? 'AOA' : 'USDT')).toUpperCase();
           if (tx.type === 'deposit' || tx.type === 'buy_crypto') {
             if (nextStatus === 'completed' && tx.status !== 'completed') {
-              const patch = buildWalletUpdate(cur, targetCurr, tx.netAmount, -tx.netAmount);
-              trx.update(userRef, { ...patch, updatedAt: serverTimestamp() });
+              if (shouldQuarantine) {
+                const patch = buildWalletUpdate(cur, targetCurr, 0, -tx.netAmount);
+                const digits = targetCurr === 'BTC' ? 8 : walletDecimals(targetCurr);
+                const nextLockedMap = { ...(cur.lockedBalances || {}) };
+                nextLockedMap[targetCurr] = Number(
+                  (Number(nextLockedMap[targetCurr] ?? 0) + tx.netAmount).toFixed(digits),
+                );
+                const nextQuarantineAmounts = { ...(cur.cardQuarantineAmounts || {}) };
+                nextQuarantineAmounts[targetCurr] = Number(
+                  (Number(nextQuarantineAmounts[targetCurr] ?? 0) + tx.netAmount).toFixed(digits),
+                );
+                const nextQuarantineUntil = { ...(cur.cardQuarantineUntil || {}) };
+                nextQuarantineUntil[targetCurr] = new Date(
+                  Date.now() + quarantineHours * 3600 * 1000,
+                ).toISOString();
+
+                trx.update(userRef, {
+                  ...patch,
+                  lockedBalances: nextLockedMap,
+                  cardQuarantineAmounts: nextQuarantineAmounts,
+                  cardQuarantineUntil: nextQuarantineUntil,
+                  updatedAt: serverTimestamp(),
+                });
+
+                const ledgerId = makeSafeId('ldg_quar');
+                trx.set(doc(db, 'ledgerEntries', ledgerId), {
+                  id: ledgerId,
+                  operationId: `quar_${tx.id}`.slice(0, 128),
+                  entryType: 'authorized_adjustment',
+                  direction: 'LOCK',
+                  channel: 'CARD_QUARANTINE',
+                  debitAccount: `card_clearing:${targetCurr}`,
+                  creditAccount: `user:${tx.ownerId}:${targetCurr}:locked`,
+                  asset: targetCurr.slice(0, 12),
+                  amount: Number(tx.netAmount),
+                  environment: tx.environment || environment,
+                  reference: `QUAR-${tx.reference}`.slice(0, 80),
+                  ownerId: tx.ownerId,
+                  description: `Quarentena automática de cartão (${tx.method.toUpperCase()} · ${quarantineHours}h) >= $${quarantineThresholdUsd} USD`.slice(0, 300),
+                  actorUid: user?.uid || 'admin',
+                  actorEmail: (user?.email || 'admin@moneypay').slice(0, 160),
+                  createdAt: serverTimestamp(),
+                });
+                quarantinedInfo = { amount: tx.netAmount, currency: targetCurr, hours: quarantineHours };
+              } else {
+                const patch = buildWalletUpdate(cur, targetCurr, tx.netAmount, -tx.netAmount);
+                trx.update(userRef, { ...patch, updatedAt: serverTimestamp() });
+              }
             } else if (
               (nextStatus === 'rejected' || nextStatus === 'failed' || nextStatus === 'cancelled') &&
               tx.status !== 'completed'
@@ -4324,18 +4440,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         await createNotification(
           tx.ownerId,
-          `Estado atualizado: ${tx.reference}`,
-          `A operação passou para "${nextStatus}".`,
+          quarantinedInfo
+            ? `Em análise de segurança: ${tx.reference}`
+            : `Estado atualizado: ${tx.reference}`,
+          quarantinedInfo
+            ? `Depósito via cartão de ${(quarantinedInfo as { amount: number; currency: string; hours: number }).amount} ${(quarantinedInfo as { amount: number; currency: string; hours: number }).currency} creditado em saldo bloqueado para revisão (${(quarantinedInfo as { amount: number; currency: string; hours: number }).hours}h).`
+            : `A operação passou para "${nextStatus}".`,
           tx.type.startsWith('withdrawal') ? 'withdrawal' : 'deposit',
         );
-        await writeAuditLog('ADMIN_TX_STATUS', `transactions/${tx.id}`, `${tx.status} -> ${nextStatus}`);
+        await writeAuditLog(
+          'ADMIN_TX_STATUS',
+          `transactions/${tx.id}`,
+          quarantinedInfo ? `${tx.status} -> ${nextStatus} (CARD_QUARANTINE)` : `${tx.status} -> ${nextStatus}`,
+        );
         await refreshAdminData();
-        pushToast({ type: 'success', title: `Operação ${tx.reference} atualizada.` });
+        pushToast({
+          type: quarantinedInfo ? 'warning' : 'success',
+          title: quarantinedInfo
+            ? `Operação ${tx.reference} aprovada em Quarentena de Cartão.`
+            : `Operação ${tx.reference} atualizada.`,
+        });
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, `transactions/${tx.id}`);
       }
     },
-    [hasPermission, user, createNotification, writeAuditLog, refreshAdminData, pushToast],
+    [hasPermission, user, platformFees, exchangeConfig, environment, createNotification, writeAuditLog, refreshAdminData, pushToast],
   );
 
   const adminUpdateRefundStatus = useCallback(
@@ -4461,6 +4590,191 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     },
     [isAdmin, createNotification, writeAuditLog, refreshAdminData, pushToast],
+  );
+
+  const adminToggleAccountFreeze = useCallback(
+    async (
+      targetUid: string,
+      freeze: boolean,
+      reason: string,
+    ): Promise<{ ok: boolean; note: string }> => {
+      if (!isAdmin || !user) {
+        return { ok: false, note: 'Apenas administradores podem congelar/descongelar contas.' };
+      }
+      const cleanReason = reason.trim().slice(0, 260);
+      if (freeze && !cleanReason) {
+        return { ok: false, note: 'Indique o motivo obrigatório para congelar a conta.' };
+      }
+      const staffEmail = (user.email || user.uid).slice(0, 160);
+      try {
+        await updateDoc(doc(db, 'users', targetUid), {
+          accountFrozen: freeze,
+          freezeReason: freeze ? cleanReason : '',
+          frozenAt: freeze ? serverTimestamp() : null,
+          frozenBy: freeze ? staffEmail : '',
+          updatedAt: serverTimestamp(),
+        });
+        await writeAuditLog(
+          freeze ? 'ACCOUNT_FROZEN' : 'ACCOUNT_UNFROZEN',
+          `users/${targetUid}`,
+          freeze ? cleanReason : `Descongelada por ${staffEmail}`,
+        );
+        await createNotification(
+          targetUid,
+          freeze ? 'Conta congelada por segurança' : 'Conta descongelada',
+          freeze
+            ? `A sua conta foi temporariamente congelada (${cleanReason}). Contacte o Suporte IA ou Humano.`
+            : 'A sua conta foi reativada e todas as operações estão novamente disponíveis.',
+          'security',
+        );
+        await refreshAdminData();
+        const note = freeze
+          ? 'Conta congelada com sucesso. Todas as saídas de fundos foram bloqueadas.'
+          : 'Conta descongelada com sucesso.';
+        pushToast({ type: freeze ? 'warning' : 'success', title: note });
+        return { ok: true, note };
+      } catch (err) {
+        const code = (err as { code?: string })?.code ? ` (${(err as { code?: string }).code})` : '';
+        const msg = err instanceof Error ? err.message : String(err);
+        const note = `Erro Firestore${code}: ${msg}`;
+        pushToast({ type: 'error', title: 'Falha ao atualizar estado da conta', description: note });
+        return { ok: false, note };
+      }
+    },
+    [isAdmin, user, writeAuditLog, createNotification, refreshAdminData, pushToast],
+  );
+
+  const adminFraudBalanceAction = useCallback(
+    async ({
+      targetUid,
+      currency,
+      amount,
+      mode,
+      reason,
+    }: {
+      targetUid: string;
+      currency: 'USD' | 'AOA' | 'USDT' | 'USDC' | 'EUR' | 'BTC';
+      amount: number;
+      mode: 'hold' | 'release';
+      reason: string;
+    }): Promise<{ ok: boolean; note: string }> => {
+      if (!isAdmin || !user) {
+        return { ok: false, note: 'Apenas administradores podem bloquear ou libertar saldos.' };
+      }
+      const cleanReason = reason.trim().slice(0, 220);
+      if (!cleanReason) {
+        return { ok: false, note: 'O motivo é obrigatório para registar no ledger imutável.' };
+      }
+      const digits = currency === 'BTC' ? 8 : 2;
+      const safeAmount = Number(Number(amount).toFixed(digits));
+      if (!Number.isFinite(safeAmount) || safeAmount <= 0) {
+        return { ok: false, note: 'Insira um montante válido superior a zero.' };
+      }
+
+      const staffEmail = (user.email || user.uid).slice(0, 160);
+      const fraudType = mode === 'hold' ? 'FRAUD_HOLD' : 'FRAUD_RELEASE';
+      const ledgerId = makeSafeId(mode === 'hold' ? 'fhold' : 'frel');
+      const refCode = `${mode === 'hold' ? 'FHOLD' : 'FREL'}-${Date.now().toString(36).toUpperCase()}`.slice(0, 80);
+
+      try {
+        await runTransaction(db, async (trx) => {
+          const userRef = doc(db, 'users', targetUid);
+          const userSnap = await trx.get(userRef);
+          if (!userSnap.exists()) throw new Error('Utilizador não encontrado.');
+          const cur = userSnap.data() as UserProfile;
+
+          const curAvail = getWalletBalance(cur, currency);
+          const curLockedMap = { ...(cur.lockedBalances || {}) };
+          const curLocked = Number(curLockedMap[currency] ?? 0);
+          const fields = walletFieldNames(currency);
+          if (!fields) throw new Error(`Moeda ${currency} não suportada.`);
+
+          const userPatch: Record<string, unknown> = { updatedAt: serverTimestamp() };
+
+          if (mode === 'hold') {
+            if (curAvail < safeAmount) {
+              throw new Error(`Saldo disponível insuficiente em ${currency} (${curAvail.toFixed(digits)}).`);
+            }
+            userPatch[fields.avail as string] = Number(Math.max(0, curAvail - safeAmount).toFixed(digits));
+            curLockedMap[currency] = Number((curLocked + safeAmount).toFixed(digits));
+            userPatch.lockedBalances = curLockedMap;
+          } else {
+            if (curLocked < safeAmount) {
+              throw new Error(`Saldo bloqueado insuficiente em ${currency} (${curLocked.toFixed(digits)}).`);
+            }
+            userPatch[fields.avail as string] = Number((curAvail + safeAmount).toFixed(digits));
+            curLockedMap[currency] = Number(Math.max(0, curLocked - safeAmount).toFixed(digits));
+            userPatch.lockedBalances = curLockedMap;
+
+            if (cur.cardQuarantineAmounts && Number(cur.cardQuarantineAmounts[currency] ?? 0) > 0) {
+              const nextQuar = { ...cur.cardQuarantineAmounts };
+              const nextVal = Number(Math.max(0, Number(nextQuar[currency] ?? 0) - safeAmount).toFixed(digits));
+              nextQuar[currency] = nextVal;
+              userPatch.cardQuarantineAmounts = nextQuar;
+              if (nextVal <= 0 && cur.cardQuarantineUntil) {
+                const nextUntil = { ...cur.cardQuarantineUntil };
+                delete nextUntil[currency];
+                userPatch.cardQuarantineUntil = nextUntil;
+              }
+            }
+          }
+
+          trx.update(userRef, userPatch);
+          trx.set(doc(db, 'ledgerEntries', ledgerId), {
+            id: ledgerId,
+            operationId: `fraud_${ledgerId}`.slice(0, 128),
+            entryType: 'authorized_adjustment',
+            direction: mode === 'hold' ? 'LOCK' : 'UNLOCK',
+            channel: fraudType,
+            debitAccount:
+              mode === 'hold'
+                ? `user:${targetUid}:${currency}:available`
+                : `user:${targetUid}:${currency}:locked`,
+            creditAccount:
+              mode === 'hold'
+                ? `user:${targetUid}:${currency}:locked`
+                : `user:${targetUid}:${currency}:available`,
+            asset: currency,
+            amount: safeAmount,
+            environment,
+            reference: refCode,
+            ownerId: targetUid,
+            description: `[${fraudType}] ${cleanReason} (por ${staffEmail})`.slice(0, 300),
+            actorUid: user.uid,
+            actorEmail: staffEmail,
+            createdAt: serverTimestamp(),
+          });
+        });
+
+        await writeAuditLog(
+          fraudType,
+          `users/${targetUid}`,
+          `${currency} ${safeAmount.toFixed(digits)} · ${cleanReason} (${staffEmail})`,
+        );
+        await createNotification(
+          targetUid,
+          mode === 'hold' ? `Saldo bloqueado (${currency})` : `Saldo libertado (${currency})`,
+          mode === 'hold'
+            ? `${safeAmount.toFixed(digits)} ${currency} foram movidos para saldo bloqueado em análise de segurança. Motivo: ${cleanReason}.`
+            : `${safeAmount.toFixed(digits)} ${currency} foram libertados para o seu saldo disponível. Motivo: ${cleanReason}.`,
+          'security',
+        );
+        await refreshAdminData();
+        const note =
+          mode === 'hold'
+            ? `${safeAmount.toFixed(digits)} ${currency} bloqueados com sucesso (FRAUD_HOLD registado no ledger).`
+            : `${safeAmount.toFixed(digits)} ${currency} libertados com sucesso (FRAUD_RELEASE registado no ledger).`;
+        pushToast({ type: mode === 'hold' ? 'warning' : 'success', title: note });
+        return { ok: true, note };
+      } catch (err) {
+        const code = (err as { code?: string })?.code ? ` (${(err as { code?: string }).code})` : '';
+        const msg = err instanceof Error ? err.message : String(err);
+        const note = `Erro Firestore${code}: ${msg}`;
+        pushToast({ type: 'error', title: 'Falha na operação anti-fraude', description: note });
+        return { ok: false, note };
+      }
+    },
+    [isAdmin, user, environment, writeAuditLog, createNotification, refreshAdminData, pushToast],
   );
 
   const adminRequestTreasuryWithdrawal = useCallback(
@@ -5634,6 +5948,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       terms?: string;
     }): Promise<{ ok: boolean; offer?: P2POffer; error?: string }> => {
       if (!user || !profile) return { ok: false, error: 'Inicie sessão para publicar anúncios.' };
+      if (profile.accountFrozen === true) {
+        const err = 'A sua conta está congelada por segurança. Anúncios P2P estão bloqueados — contacte o Suporte IA ou Humano.';
+        pushToast({ type: 'error', title: 'Conta congelada', description: err });
+        return { ok: false, error: err };
+      }
       if (profile.kycStatus !== 'approved' && profile.kycStatus !== 'verified') {
         const err = 'Apenas utilizadores com KYC aprovado podem publicar anúncios no Mercado P2P.';
         pushToast({ type: 'warning', title: 'KYC necessário', description: err });
@@ -5729,6 +6048,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       idempotencyKey?: string;
     }): Promise<{ ok: boolean; order?: P2POrder; error?: string }> => {
       if (!user || !profile) return { ok: false, error: 'Inicie sessão para negociar.' };
+      if (profile.accountFrozen === true) {
+        const err = 'A sua conta está congelada por segurança. Ordens P2P estão bloqueadas — contacte o Suporte IA ou Humano.';
+        pushToast({ type: 'error', title: 'Conta congelada', description: err });
+        return { ok: false, error: err };
+      }
       const safeCrypto = Number(Number(amountCrypto).toFixed(2));
       if (!Number.isFinite(safeCrypto) || safeCrypto <= 0) {
         return { ok: false, error: 'Quantidade de criptomoeda inválida.' };
@@ -6694,6 +7018,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           withdrawFeeErc20: Math.max(0, Number(cfg.withdrawFeeErc20) || 0),
           withdrawFeeSolana: Math.max(0, Number(cfg.withdrawFeeSolana) || 0),
           withdrawFeeFiatPercent: Math.max(0, Math.min(25, Number(cfg.withdrawFeeFiatPercent) || 0)),
+          cardQuarantineEnabled: typeof cfg.cardQuarantineEnabled === 'boolean' ? cfg.cardQuarantineEnabled : true,
+          cardQuarantineThresholdUsd: Math.max(0, Number(cfg.cardQuarantineThresholdUsd ?? 50) || 0),
+          cardQuarantineHours: Math.max(1, Number(cfg.cardQuarantineHours ?? 24) || 24),
           updatedBy: (user.email || user.uid).slice(0, 160),
           updatedAt: serverTimestamp(),
         };
@@ -6701,9 +7028,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         await writeAuditLog(
           'UPDATE_PLATFORM_FEES',
           'platformSettings/fees',
-          `TRC20=${sanitized.withdrawFeeTrc20} BEP20=${sanitized.withdrawFeeBep20} ERC20=${sanitized.withdrawFeeErc20} SOL=${sanitized.withdrawFeeSolana} FIAT=${sanitized.withdrawFeeFiatPercent}%`,
+          `TRC20=${sanitized.withdrawFeeTrc20} BEP20=${sanitized.withdrawFeeBep20} ERC20=${sanitized.withdrawFeeErc20} SOL=${sanitized.withdrawFeeSolana} FIAT=${sanitized.withdrawFeeFiatPercent}% QUAR=${sanitized.cardQuarantineEnabled}/${sanitized.cardQuarantineThresholdUsd}USD/${sanitized.cardQuarantineHours}h`,
         );
-        pushToast({ type: 'success', title: 'Taxas de saque guardadas.' });
+        pushToast({ type: 'success', title: 'Taxas e regras de quarentena guardadas.' });
         return true;
       } catch (err) {
         handleFirestoreError(err, OperationType.WRITE, 'platformSettings/fees');
@@ -7166,7 +7493,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       markNotificationRead, markAllNotificationsRead, createSupportTicket, replyToSupportTicket, requestRefundForTx,
       refreshAdminData, updateExchangeConfig, updatePlatformRates, updateNetworkConfig, updateBankDetails,
       adminUpdateTransactionStatus, adminUpdateRefundStatus, adminUpdateTicket,
-      adminUpdateUserKyc, adminUpdateUserCard, adminRequestTreasuryWithdrawal,
+      adminUpdateUserKyc, adminUpdateUserCard, adminToggleAccountFreeze, adminFraudBalanceAction, adminRequestTreasuryWithdrawal,
       adminUpdateTreasuryStatus, createStaffMember, updateStaffMember, linkStaffUid,
       deleteStaffMember, sendStaffPasswordReset,
       saveIntegrationConfig, testIntegrationConnection, toggleIntegrationEnabled,
@@ -7201,7 +7528,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       markNotificationRead, markAllNotificationsRead, createSupportTicket, replyToSupportTicket, requestRefundForTx,
       refreshAdminData, updateExchangeConfig, updatePlatformRates, updateNetworkConfig, updateBankDetails,
       adminUpdateTransactionStatus, adminUpdateRefundStatus, adminUpdateTicket,
-      adminUpdateUserKyc, adminUpdateUserCard, adminRequestTreasuryWithdrawal,
+      adminUpdateUserKyc, adminUpdateUserCard, adminToggleAccountFreeze, adminFraudBalanceAction, adminRequestTreasuryWithdrawal,
       adminUpdateTreasuryStatus, createStaffMember, updateStaffMember, linkStaffUid,
       deleteStaffMember, sendStaffPasswordReset,
       saveIntegrationConfig, testIntegrationConnection, toggleIntegrationEnabled,

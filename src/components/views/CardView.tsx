@@ -21,6 +21,7 @@ import { getWalletBalance, useApp } from '../../contexts/AppContext';
 import { AppView, CryptoCode, TransactionRecord } from '../../types';
 import { CryptoLogo, MoneyPayDigitalCard } from '../AssetLogos';
 import { PinConfirmModal } from '../PinConfirmModal';
+import { FrozenAccountBanner } from '../FrozenAccountBanner';
 import {
   formatCrypto,
   formatDateTime,
@@ -221,7 +222,7 @@ export const CardView: React.FC<CardViewProps> = ({ onNavigate }) => {
 
   const handleSimulatePayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (simulatingPay) return;
+    if (simulatingPay || profile?.accountFrozen) return;
     setSimulatingPay(true);
     try {
       const idemKey = makeSafeId('card_idem');
@@ -307,6 +308,13 @@ export const CardView: React.FC<CardViewProps> = ({ onNavigate }) => {
           </button>
         </div>
       </div>
+
+      {profile?.accountFrozen && (
+        <FrozenAccountBanner
+          reason={profile.freezeReason}
+          onContactSupport={() => onNavigate('support')}
+        />
+      )}
 
       {/* KYC Gate */}
       {!kycVerified ? (

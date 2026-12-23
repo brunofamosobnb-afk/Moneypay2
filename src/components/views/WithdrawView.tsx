@@ -11,6 +11,7 @@ import { CryptoCode, WalletProvider } from '../../types';
 import { RECEIVE_CRYPTOS, WALLET_PROVIDERS } from '../../lib/constants';
 import { CryptoLogo } from '../AssetLogos';
 import { PinConfirmModal } from '../PinConfirmModal';
+import { FrozenAccountBanner } from '../FrozenAccountBanner';
 import {
   formatCrypto,
   formatFiat,
@@ -160,6 +161,7 @@ export const WithdrawView: React.FC = () => {
   const ibanValid = iban ? validateIbanFormat(iban) : false;
 
   const canSubmitCrypto =
+    !profile?.accountFrozen &&
     !submitting &&
     Boolean(selectedNet) &&
     numericAmount >= minCrypto &&
@@ -171,6 +173,7 @@ export const WithdrawView: React.FC = () => {
     securityConfirmed;
 
   const canSubmitEur =
+    !profile?.accountFrozen &&
     !submitting &&
     beneficiaryName.trim().length >= 3 &&
     ibanValid &&
@@ -252,6 +255,8 @@ export const WithdrawView: React.FC = () => {
           Canais independentes para <strong className="text-[#0A192F] dark:text-white">USDT, USDC, BTC, ETH, SOL, BNB, TRX, XRP</strong> e <strong className="text-[#0A192F] dark:text-white">EUR (SEPA)</strong>.
         </p>
       </div>
+
+      {profile?.accountFrozen && <FrozenAccountBanner reason={profile.freezeReason} />}
 
       {/* Independent Asset Tabs */}
       <div className="flex flex-wrap gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">

@@ -35,6 +35,7 @@ import {
   txTypeLabelPt,
 } from '../../lib/format';
 import { CryptoLogo, MoneyPayDigitalCard } from '../AssetLogos';
+import { FrozenAccountBanner } from '../FrozenAccountBanner';
 
 interface OverviewViewProps {
   onNavigate: (view: AppView) => void;
@@ -148,6 +149,12 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
 
   return (
     <div className="space-y-6">
+      {profile?.accountFrozen && (
+        <FrozenAccountBanner
+          reason={profile.freezeReason}
+          onContactSupport={() => onNavigate('support')}
+        />
+      )}
       {/* Funding & Card Wallet Hero + Digital Card */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
         <div className="lg:col-span-8 rounded-2xl bg-[#0A192F] text-white p-6 lg:p-8 border border-slate-800 flex flex-col justify-between gap-6">
@@ -251,6 +258,11 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
               <p className="mt-1 font-mono text-base font-bold text-amber-300 tabular-nums">
                 {privacyHidden ? '••••••••' : formatBalanceNumber(currentLocked)}
               </p>
+              {Object.values(profile?.cardQuarantineAmounts || {}).some((v) => Number(v) > 0) && (
+                <span className="mt-1 inline-block px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-400/30">
+                  Em análise de segurança (Cartão)
+                </span>
+              )}
             </div>
             <div className="col-span-2 sm:col-span-1">
               <p className="text-[11px] uppercase tracking-wider text-slate-400">Taxa de referência</p>

@@ -17,6 +17,7 @@ import { getWalletBalance, useApp } from '../../contexts/AppContext';
 import { PayDirectoryEntry } from '../../types';
 import { CryptoLogo } from '../AssetLogos';
 import { PinConfirmModal } from '../PinConfirmModal';
+import { FrozenAccountBanner } from '../FrozenAccountBanner';
 import { formatCrypto, formatDateTime, formatFiat, makeSafeId } from '../../lib/format';
 
 type PayCurrency = 'USDT' | 'USDC' | 'EUR' | 'USD' | 'AOA';
@@ -122,6 +123,10 @@ export const PayView: React.FC = () => {
 
   const handleSend = (e: React.FormEvent) => {
     e.preventDefault();
+    if (profile?.accountFrozen) {
+      setSendError('A sua conta está congelada por segurança. Contacte o Suporte IA ou Humano.');
+      return;
+    }
     if (!recipient) return;
     setSendError(null);
     const num = Number(amount);
@@ -174,6 +179,7 @@ export const PayView: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      {profile?.accountFrozen && <FrozenAccountBanner reason={profile.freezeReason} />}
       {/* Header Banner */}
       <section className="rounded-2xl bg-[#0A192F] text-white p-6 lg:p-7 border border-slate-800 flex flex-wrap items-center justify-between gap-5">
         <div className="space-y-1.5">

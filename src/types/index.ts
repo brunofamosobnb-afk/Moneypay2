@@ -503,6 +503,12 @@ export interface UserProfile {
   pinHash?: string;
   referralCode?: string;
   referredBy?: string;
+  accountFrozen?: boolean;
+  freezeReason?: string;
+  frozenAt?: unknown;
+  frozenBy?: string;
+  cardQuarantineAmounts?: Record<string, number>;
+  cardQuarantineUntil?: Record<string, string>;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -891,6 +897,9 @@ export interface PlatformFeesConfig {
   withdrawFeeErc20: number;
   withdrawFeeSolana: number;
   withdrawFeeFiatPercent: number;
+  cardQuarantineEnabled?: boolean;
+  cardQuarantineThresholdUsd?: number;
+  cardQuarantineHours?: number;
   updatedBy?: string;
   updatedAt?: unknown;
 }
