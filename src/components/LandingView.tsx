@@ -16,6 +16,7 @@ import { ASSETS, FAQ_ITEMS, RECEIVE_CRYPTOS, WALLET_PROVIDERS } from '../lib/con
 import { findCurrency } from '../lib/isoCurrencies';
 import { formatCrypto, formatFiat, getCryptoPriceInFiat } from '../lib/format';
 import { BrandLogo, PWAInstallButton } from './BrandMark';
+import { InstallAppBanner } from './InstallAppBanner';
 import { LEGAL_DOC_ROUTES, useLegalNav } from './LegalDocumentsView';
 import { CryptoReceiveSelector, FiatCurrencySelector } from './CurrencySelector';
 import { MoneyPayDigitalCard } from './AssetLogos';
@@ -556,7 +557,7 @@ export const LandingView: React.FC<LandingViewProps> = ({ onOpenAuth }) => {
                 }}
                 className="hover:text-[#0A192F] dark:hover:text-white transition"
               >
-                Termos e Condições
+                Termos e Condições de Uso
               </a>
               <a
                 href={LEGAL_DOC_ROUTES.privacidade}
@@ -566,7 +567,7 @@ export const LandingView: React.FC<LandingViewProps> = ({ onOpenAuth }) => {
                 }}
                 className="hover:text-[#0A192F] dark:hover:text-white transition"
               >
-                Política de Privacidade
+                Política de Privacidade &amp; KYC/AML
               </a>
               <a
                 href={LEGAL_DOC_ROUTES.aml}
@@ -576,7 +577,7 @@ export const LandingView: React.FC<LandingViewProps> = ({ onOpenAuth }) => {
                 }}
                 className="hover:text-[#0A192F] dark:hover:text-white transition"
               >
-                Política AML / KYC
+                Anexo AML / CFT
               </a>
             </nav>
             <a href="mailto:compliance@moneypay.ao" className="hover:text-emerald-600 dark:hover:text-emerald-400 transition">
@@ -585,6 +586,8 @@ export const LandingView: React.FC<LandingViewProps> = ({ onOpenAuth }) => {
           </div>
         </div>
       </footer>
+
+      <InstallAppBanner variant="mobile-banner" />
     </div>
   );
 };

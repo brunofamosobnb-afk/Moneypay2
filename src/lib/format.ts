@@ -314,6 +314,26 @@ export function makePaymentReference(prefix: string): string {
   return `${prefix}-${num}`;
 }
 
+export function generatePayId(): string {
+  return String(Math.floor(10000000 + Math.random() * 90000000));
+}
+
+export function maskPersonName(fullName: string): string {
+  const clean = (fullName || '').trim();
+  if (!clean) return 'C*****o';
+  return clean
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 4)
+    .map((part) => {
+      if (part.length <= 1) return `${part}*`;
+      if (part.length === 2) return `${part[0]}*`;
+      const stars = '*'.repeat(Math.min(4, part.length - 2));
+      return `${part[0]}${stars}${part[part.length - 1]}`;
+    })
+    .join(' ');
+}
+
 export function validateCryptoAddress(address: string, networkCode: string): { valid: boolean; message: string } {
   const clean = address.trim();
   if (!clean) {
@@ -486,6 +506,20 @@ export function statusLabelPt(status: string): string {
       return 'Bloqueada (sem custódia)';
     case 'executed':
       return 'Executada';
+    case 'AWAITING_PAYMENT':
+      return 'Aguarda pagamento';
+    case 'PAID_CONFIRMED':
+      return 'Pago — aguarda libertação';
+    case 'RELEASED':
+      return 'Libertado';
+    case 'CANCELLED':
+      return 'Cancelado';
+    case 'DISPUTED':
+      return 'Em disputa';
+    case 'PROCESSING':
+      return 'Em processamento';
+    case 'DELIVERED':
+      return 'Entregue';
     default:
       return status;
   }
@@ -513,6 +547,24 @@ export function ledgerEntryLabelPt(type: string): string {
       return 'Ajuste autorizado';
     case 'internal_transfer':
       return 'Transferência interna';
+    case 'pay_transfer':
+      return 'MONEY PAY Pay';
+    case 'card_purchase':
+      return 'Compra no cartão';
+    case 'card_refund':
+      return 'Estorno no cartão';
+    case 'card_fee':
+      return 'Taxa do cartão';
+    case 'card_authorization':
+      return 'Autorização no cartão';
+    case 'p2p_escrow_hold':
+      return 'Bloqueio Escrow P2P';
+    case 'p2p_escrow_release':
+      return 'Libertação Escrow P2P';
+    case 'p2p_escrow_cancel':
+      return 'Devolução Escrow P2P';
+    case 'lifestyle_purchase':
+      return 'Compra Loja Lifestyle';
     default:
       return type;
   }
@@ -546,9 +598,39 @@ export function txTypeLabelPt(type: string): string {
       return 'Levantamento XRP';
     case 'withdrawal_eur':
       return 'Levantamento EUR (SEPA)';
+    case 'pay_transfer':
+      return 'MONEY PAY Pay';
     case 'refund':
       return 'Reembolso';
+    case 'card_purchase':
+      return 'Compra com Cartão';
+    case 'card_refund':
+      return 'Estorno no Cartão';
+    case 'card_fee':
+      return 'Taxa de Cartão';
+    case 'lifestyle_purchase':
+      return 'Compra Lifestyle';
     default:
       return type;
   }
+}
+
+export function getAssetUsdValue(code: string, config: ExchangeConfig): number {
+  const upper = code.toUpperCase();
+  if (upper === 'USD' || upper === 'USDT') return 1;
+  if (upper === 'USDC') return config.usdcPriceUsd || 1;
+  if (upper === 'BTC') return config.btcPriceUsd || 95000;
+  if (upper === 'ETH') return config.ethPriceUsd || 3250;
+  if (upper === 'SOL') return config.solPriceUsd || 195;
+  if (upper === 'BNB') return config.bnbPriceUsd || 680;
+  if (upper === 'TRX') return config.trxPriceUsd || 0.25;
+  if (upper === 'XRP') return config.xrpPriceUsd || 2.35;
+  if (upper === 'EUR') return 1 / (config.eurPerUsd || 0.92);
+  if (upper === 'GBP') return 1 / (config.gbpPerUsd || 0.79);
+  if (upper === 'AOA') {
+    const mid = ((config.buyRateAoa || 920) + (config.sellRateAoa || 1000)) / 2;
+    return mid > 0 ? 1 / mid : 1 / 960;
+  }
+  const ref = findCurrency(upper).refPerUsd || 1;
+  return ref > 0 ? 1 / ref : 1;
 }

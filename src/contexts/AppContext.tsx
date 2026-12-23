@@ -19,6 +19,7 @@ import {
   getDoc,
   getDocFromServer,
   getDocs,
+  increment,
   limit,
   onSnapshot,
   orderBy,
@@ -53,14 +54,30 @@ import {
   LanguageCode,
   LedgerEntry,
   LedgerEntryType,
+  LifestyleCategory,
+  LifestyleCurrency,
+  LifestyleOrder,
   NetworkConfig,
   OperationType,
+  P2PAsset,
+  P2PFiatCurrency,
   P2PMessage,
+  CryptoLoan,
+  EarnAsset,
+  EarnPlanType,
+  EarnSubscription,
+  LoanCollateralAsset,
   P2POffer,
   P2POrder,
   P2PPaymentMethodItem,
+  PayDirectoryEntry,
   PaymentMethod,
+  PlatformEarnConfig,
+  PlatformFeesConfig,
+  PlatformRatesConfig,
+  PlatformWalletsConfig,
   RateHistoryEntry,
+  ReferralRecord,
   RefundRequest,
   RefundStatus,
   SavedWallet,
@@ -103,11 +120,15 @@ import {
 } from '../lib/constants';
 import {
   calculatePurchaseBreakdown,
+  generatePayId,
+  getAssetUsdValue,
   getCryptoPriceInFiat,
   getCryptoUsdPrice,
   getPurchaseLimits,
   makePaymentReference,
   makeSafeId,
+  maskPersonName,
+  toDate,
   validateCryptoAddress,
   validateIbanFormat,
 } from '../lib/format';
@@ -131,6 +152,8 @@ function walletFieldNames(currency: WalletCurrency): {
       return { avail: 'balanceUsdt', res: 'reservedUsdt' };
     case 'USDC':
       return { avail: 'balanceUsdc', res: 'reservedUsdc' };
+    case 'BTC':
+      return { avail: 'balanceBtc', res: 'reservedBtc' };
     case 'ETH':
       return { avail: 'balanceEth', res: 'reservedEth' };
     default:
@@ -152,6 +175,13 @@ export function getWalletReserved(profile: UserProfile | null, currency: WalletC
   const fields = walletFieldNames(code);
   if (fields) return Number(profile[fields.res] ?? 0);
   return Number(profile.extraReserved?.[code] ?? 0);
+}
+
+export function getWalletLocked(profile: UserProfile | null, currency: WalletCurrency): number {
+  if (!profile) return 0;
+  const code = currency.toUpperCase();
+  const lockedExplicit = Number(profile.lockedBalances?.[code] ?? 0);
+  return lockedExplicit + getWalletReserved(profile, code);
 }
 
 function walletDecimals(currency: string): number {
@@ -213,6 +243,10 @@ interface AppContextValue {
   environment: EnvironmentMode;
   setEnvironment: (env: EnvironmentMode) => void;
   exchangeConfig: ExchangeConfig;
+  platformRates: PlatformRatesConfig;
+  platformWallets: PlatformWalletsConfig;
+  platformFees: PlatformFeesConfig;
+  platformEarn: PlatformEarnConfig;
   networks: NetworkConfig[];
   integrations: IntegrationRecord[];
   integrationLogs: IntegrationLogRecord[];
@@ -222,6 +256,7 @@ interface AppContextValue {
   custodyTransfers: CustodyTransferRequest[];
   depositAddresses: CustomerDepositAddress[];
   ledgerEntries: LedgerEntry[];
+  userLedgerEntries: LedgerEntry[];
   blockedAddresses: BlockedAddressRecord[];
   bankDetails: BankDetailsConfig;
   transactions: TransactionRecord[];
@@ -255,6 +290,7 @@ interface AppContextValue {
     cardBrandLabel?: string;
     cardLast4?: string;
     proofNote?: string;
+    proofUrl?: string;
   }) => Promise<TransactionRecord | null>;
   registerCryptoDepositIntent: (params: {
     asset: CryptoCode;
@@ -300,6 +336,14 @@ interface AppContextValue {
     amountEur: number;
   }) => Promise<TransactionRecord | null>;
   updateCardAction: (action: 'freeze' | 'unfreeze' | 'request_issuance' | 'request_replacement') => Promise<void>;
+  updateCardLimits: (dailyLimitUsd: number, perTxLimitUsd: number) => Promise<boolean>;
+  updateCardPaymentPriority: (priority: string[]) => Promise<boolean>;
+  simulateCardPayment: (params: {
+    amountUsd: number;
+    merchantName: string;
+    category?: string;
+    idempotencyKey?: string;
+  }) => Promise<{ ok: boolean; tx?: TransactionRecord; reason?: string }>;
   addSavedWallet: (params: {
     label: string;
     provider: WalletProvider;
@@ -329,17 +373,29 @@ interface AppContextValue {
     selfieConfirmed: boolean;
     onProgress?: (stage: string) => void;
   }) => Promise<void>;
+  lookupPayRecipient: (queryStr: string) => Promise<{ ok: boolean; recipient?: PayDirectoryEntry; error?: string }>;
+  sendPayTransfer: (params: {
+    recipientUid: string;
+    recipientPayId: string;
+    recipientMaskedName: string;
+    currency: 'USDT' | 'USDC' | 'EUR' | 'USD' | 'AOA';
+    amount: number;
+    note?: string;
+    idempotencyKey?: string;
+  }) => Promise<{ ok: boolean; txId?: string; reference?: string; error?: string }>;
   markNotificationRead: (notifId: string) => Promise<void>;
   markAllNotificationsRead: () => Promise<void>;
   createSupportTicket: (params: {
     subject: string;
     category: TicketCategory;
     message: string;
-  }) => Promise<boolean>;
+  }) => Promise<string | null>;
+  replyToSupportTicket: (ticketId: string, replyText: string) => Promise<boolean>;
   requestRefundForTx: (tx: TransactionRecord, reason: string) => Promise<void>;
   // Admin Actions
   refreshAdminData: () => Promise<void>;
   updateExchangeConfig: (next: Partial<ExchangeConfig>, reason: string) => Promise<void>;
+  updatePlatformRates: (spreadPercent: number, active?: boolean) => Promise<void>;
   updateNetworkConfig: (network: NetworkConfig) => Promise<void>;
   updateBankDetails: (details: BankDetailsConfig) => Promise<void>;
   adminUpdateTransactionStatus: (
@@ -442,39 +498,73 @@ interface AppContextValue {
     description: string;
     envOverride?: EnvironmentMode;
   }) => Promise<void>;
-  // Mercado P2P
+  // Mercado P2P (Firestore + Atomic Escrow)
   p2pOffers: P2POffer[];
   userP2POrders: P2POrder[];
-  fetchP2POffers: (filters?: { type?: 'buy' | 'sell'; asset?: string; bank?: string }) => Promise<P2POffer[]>;
-  fetchUserP2POrders: () => Promise<P2POrder[]>;
+  allP2POrders: P2POrder[];
   createP2POffer: (data: {
     type: 'buy' | 'sell';
-    asset: 'USDT' | 'USD' | 'BTC';
-    priceAoa: number;
+    asset: P2PAsset;
+    fiatCurrency: P2PFiatCurrency;
+    price: number;
     totalAmount: number;
-    minAoa: number;
-    maxAoa: number;
+    minLimit: number;
+    maxLimit: number;
     paymentMethods: P2PPaymentMethodItem[];
-    paymentTimeLimitMin?: number;
+    paymentDetails: string;
     terms?: string;
   }) => Promise<{ ok: boolean; offer?: P2POffer; error?: string }>;
   updateP2POfferStatus: (offerId: string, status: 'active' | 'paused' | 'cancelled') => Promise<{ ok: boolean; error?: string }>;
   openP2POrder: (params: {
     offerId: string;
-    orderType: 'buy' | 'sell';
-    amountCrypto?: number;
-    amountAoa?: number;
+    amountCrypto: number;
     paymentMethodIndex?: number;
-    takerPaymentMethod?: P2PPaymentMethodItem;
+    idempotencyKey?: string;
   }) => Promise<{ ok: boolean; order?: P2POrder; error?: string }>;
-  getP2POrder: (orderId: string) => Promise<P2POrder | null>;
-  markP2POrderPaid: (orderId: string, proofRef?: string, proofUrl?: string) => Promise<{ ok: boolean; order?: P2POrder; error?: string }>;
-  releaseP2POrderEscrow: (orderId: string) => Promise<{ ok: boolean; order?: P2POrder; error?: string }>;
-  cancelP2POrder: (orderId: string, reason?: string) => Promise<{ ok: boolean; order?: P2POrder; error?: string }>;
-  disputeP2POrder: (orderId: string, reason: string) => Promise<{ ok: boolean; order?: P2POrder; error?: string }>;
-  resolveP2PDispute: (orderId: string, resolution: 'released_to_buyer' | 'refunded_to_seller', reason: string) => Promise<{ ok: boolean; order?: P2POrder; error?: string }>;
-  fetchP2POrderMessages: (orderId: string) => Promise<P2PMessage[]>;
-  sendP2POrderMessage: (orderId: string, text: string, attachmentUrl?: string, isProof?: boolean) => Promise<{ ok: boolean; message?: P2PMessage; error?: string }>;
+  markP2POrderPaid: (orderId: string, proofRef?: string) => Promise<{ ok: boolean; error?: string }>;
+  releaseP2POrderEscrow: (orderId: string, idempotencyKey?: string) => Promise<{ ok: boolean; error?: string }>;
+  cancelP2POrder: (orderId: string, reason?: string) => Promise<{ ok: boolean; error?: string }>;
+  disputeP2POrder: (orderId: string, reason: string) => Promise<{ ok: boolean; error?: string }>;
+  resolveP2PDispute: (orderId: string, resolution: 'release_to_buyer' | 'refund_to_seller', reason: string) => Promise<{ ok: boolean; error?: string }>;
+  sendP2POrderMessage: (orderId: string, text: string, isProof?: boolean) => Promise<{ ok: boolean; error?: string }>;
+  // Loja Lifestyle (Gift Cards & eSIM)
+  lifestyleOrders: LifestyleOrder[];
+  allLifestyleOrders: LifestyleOrder[];
+  purchaseLifestyleItem: (params: {
+    itemId: string;
+    itemTitle: string;
+    brand: string;
+    region: string;
+    category: LifestyleCategory;
+    tierLabel: string;
+    currency: LifestyleCurrency;
+    priceAmount: number;
+    usdEquivalent: number;
+    idempotencyKey?: string;
+  }) => Promise<{ ok: boolean; order?: LifestyleOrder; error?: string }>;
+  adminDeliverLifestyleOrder: (orderId: string, deliveryCode: string, deliveryNotes?: string) => Promise<boolean>;
+  // Simple Earn, Crédito Cripto, PIN 6 dígitos, Afiliados & Platform Settings
+  earnSubscriptions: EarnSubscription[];
+  cryptoLoans: CryptoLoan[];
+  referrals: ReferralRecord[];
+  savePlatformWalletsConfig: (cfg: Omit<PlatformWalletsConfig, 'updatedBy' | 'updatedAt'>) => Promise<boolean>;
+  savePlatformFeesConfig: (cfg: Omit<PlatformFeesConfig, 'updatedBy' | 'updatedAt'>) => Promise<boolean>;
+  savePlatformEarnConfig: (cfg: Omit<PlatformEarnConfig, 'updatedBy' | 'updatedAt'>) => Promise<boolean>;
+  uploadReceiptToCloudinary: (file: File, label?: string) => Promise<string>;
+  setTransactionPin: (pin6: string) => Promise<{ ok: boolean; error?: string }>;
+  verifyTransactionPin: (pin6: string) => Promise<boolean>;
+  subscribeEarn: (params: {
+    asset: EarnAsset;
+    planType: EarnPlanType;
+    amount: number;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  redeemEarn: (subId: string) => Promise<{ ok: boolean; error?: string }>;
+  takeCryptoLoan: (params: {
+    collateralAsset: LoanCollateralAsset;
+    collateralAmount: number;
+    ltvPct: number;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  repayCryptoLoan: (loanId: string) => Promise<{ ok: boolean; error?: string }>;
   seedInitialConfigIfMissing: () => Promise<void>;
 }
 
@@ -533,7 +623,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return window.localStorage.getItem('mp_lang') === 'en' ? 'en' : 'pt';
   });
 
-  const [environment, setEnvironmentState] = useState<EnvironmentMode>('demo');
+  const [environment, setEnvironmentState] = useState<EnvironmentMode>('production');
   const [exchangeConfig, setExchangeConfig] = useState<ExchangeConfig>(DEFAULT_EXCHANGE_CONFIG);
   const [networks, setNetworks] = useState<NetworkConfig[]>(DEFAULT_NETWORKS);
   const [integrations, setIntegrations] = useState<IntegrationRecord[]>(DEFAULT_INTEGRATIONS);
@@ -544,8 +634,60 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [custodyTransfers, setCustodyTransfers] = useState<CustodyTransferRequest[]>([]);
   const [depositAddresses, setDepositAddresses] = useState<CustomerDepositAddress[]>([]);
   const [ledgerEntries, setLedgerEntries] = useState<LedgerEntry[]>([]);
+  const [userLedgerEntries, setUserLedgerEntries] = useState<LedgerEntry[]>([]);
   const [blockedAddresses, setBlockedAddresses] = useState<BlockedAddressRecord[]>([]);
   const [bankDetails, setBankDetails] = useState<BankDetailsConfig>(DEFAULT_BANK_DETAILS);
+  const [platformRates, setPlatformRates] = useState<PlatformRatesConfig>({
+    spreadPercent: 1.2,
+    active: true,
+    updatedBy: 'system',
+  });
+  const [platformWallets, setPlatformWallets] = useState<PlatformWalletsConfig>({
+    visaCheckoutUrl: '',
+    visaInstructions: '',
+    bankNameAoa: '',
+    accountHolderAoa: '',
+    ibanAoa: '',
+    multicaixaExpress: '',
+    aoAccountHolder: '',
+    aoIban: '',
+    aoMulticaixaExpress: '',
+    bankNameEur: '',
+    accountHolderEur: '',
+    ibanEur: '',
+    bicEur: '',
+    euAccountHolder: '',
+    euIban: '',
+    euBicSwift: '',
+    euBankName: '',
+    trc20Address: '',
+    bep20Address: '',
+    erc20Address: '',
+    solanaAddress: '',
+    cryptoAddresses: {
+      TRC20: '',
+      BEP20: '',
+      ERC20: '',
+      Solana: '',
+    },
+  });
+  const [platformFees, setPlatformFees] = useState<PlatformFeesConfig>({
+    withdrawFeeTrc20: 1.0,
+    withdrawFeeBep20: 0.5,
+    withdrawFeeErc20: 4.5,
+    withdrawFeeSolana: 0.8,
+    withdrawFeeFiatPercent: 0.5,
+  });
+  const [platformEarn, setPlatformEarn] = useState<PlatformEarnConfig>({
+    usdtFlexibleApy: 4.5,
+    usdtLocked30dApy: 8.2,
+    usdcFlexibleApy: 4.2,
+    usdcLocked30dApy: 7.8,
+    minSubscribeAmount: 10,
+    loanMinLtvPct: 50,
+    loanMaxLtvPct: 65,
+    loanInterestAprPct: 6.5,
+  });
 
   const [transactions, setTransactions] = useState<TransactionRecord[]>([]);
   const [savedWallets, setSavedWallets] = useState<SavedWallet[]>([]);
@@ -564,6 +706,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [p2pOffers, setP2POffers] = useState<P2POffer[]>([]);
   const [userP2POrders, setUserP2POrders] = useState<P2POrder[]>([]);
+  const [allP2POrders, setAllP2POrders] = useState<P2POrder[]>([]);
+  const [lifestyleOrders, setLifestyleOrders] = useState<LifestyleOrder[]>([]);
+  const [allLifestyleOrders, setAllLifestyleOrders] = useState<LifestyleOrder[]>([]);
+  const [earnSubscriptions, setEarnSubscriptions] = useState<EarnSubscription[]>([]);
+  const [cryptoLoans, setCryptoLoans] = useState<CryptoLoan[]>([]);
+  const [referrals, setReferrals] = useState<ReferralRecord[]>([]);
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const sessionLoggedRef = useRef<string | null>(null);
@@ -717,6 +865,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (firebaseUser) => {
       setUser(firebaseUser);
+      if (firebaseUser) {
+        setEnvironmentState('production');
+      }
       if (!firebaseUser) {
         setProfile(null);
         setIsSuperAdmin(false);
@@ -729,6 +880,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setNotifications([]);
         setRefunds([]);
         setTickets([]);
+        setUserLedgerEntries([]);
         setAllTransactions([]);
         setAllRefunds([]);
         setAllTickets([]);
@@ -739,6 +891,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setAuditLogs([]);
         setIntegrationLogs([]);
         setBlockchainEvents([]);
+        setP2POffers([]);
+        setUserP2POrders([]);
+        setAllP2POrders([]);
+        setLifestyleOrders([]);
+        setAllLifestyleOrders([]);
+        setEarnSubscriptions([]);
+        setCryptoLoans([]);
+        setReferrals([]);
         sessionLoggedRef.current = null;
         setAuthReady(true);
         return;
@@ -806,6 +966,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           } catch {
             profileSnap = await getDoc(profileRef);
           }
+          const allocateUniquePayId = async (): Promise<string> => {
+            for (let attempt = 0; attempt < 4; attempt++) {
+              const candidate = generatePayId();
+              try {
+                const dup = await getDocs(query(collection(db, 'payDirectory'), where('payId', '==', candidate), limit(1)));
+                if (dup.empty) return candidate;
+              } catch {
+                return candidate;
+              }
+            }
+            return generatePayId();
+          };
+
           if (!profileSnap.exists()) {
             const bootstrapEmail = (
               firebaseUser.email ||
@@ -815,13 +988,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               .trim()
               .slice(0, 160);
             if (bootstrapEmail.length >= 3) {
+              const assignedPayId = await allocateUniquePayId();
+              const resolvedFullName = (
+                firebaseUser.displayName?.trim() ||
+                bootstrapEmail.split('@')[0]?.trim() ||
+                'Cliente MONEY PAY'
+              ).slice(0, 120);
+              const assignedRefCode = `MP-${firebaseUser.uid.replace(/[^a-zA-Z0-9]/g, '').slice(0, 6).toUpperCase()}`;
+              const storedRef =
+                typeof window !== 'undefined'
+                  ? (window.localStorage.getItem('mp_ref_code') || '').trim().toUpperCase()
+                  : '';
               const newProfile: UserProfile = {
                 uid: firebaseUser.uid,
-                fullName: (
-                  firebaseUser.displayName?.trim() ||
-                  bootstrapEmail.split('@')[0]?.trim() ||
-                  'Cliente MONEY PAY'
-                ).slice(0, 120),
+                payId: assignedPayId,
+                referralCode: assignedRefCode,
+                ...(storedRef && storedRef !== assignedRefCode ? { referredBy: storedRef.slice(0, 32) } : {}),
+                fullName: resolvedFullName,
                 email: bootstrapEmail,
                 phone: '',
                 preferredLang: lang === 'en' ? 'en' : 'pt',
@@ -843,12 +1026,81 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 reservedUsdt: 0,
                 balanceUsdc: 0,
                 reservedUsdc: 0,
+                balanceBtc: 0,
+                reservedBtc: 0,
                 balanceEth: 0,
                 reservedEth: 0,
+                cardDailyLimitUsd: 2000,
+                cardPerTxLimitUsd: 1000,
+                cardPaymentPriority: ['USDT', 'USDC', 'EUR', 'BTC'],
                 createdAt: serverTimestamp(),
                 updatedAt: serverTimestamp(),
               };
               await setDoc(profileRef, newProfile);
+              if (storedRef && storedRef !== assignedRefCode) {
+                const refDocId = makeSafeId('ref');
+                const [localPart, domainPart] = bootstrapEmail.split('@');
+                const maskedEmail = `${(localPart || '').slice(0, 2)}***@${domainPart || '***'}`;
+                await setDoc(doc(db, 'referrals', refDocId), {
+                  id: refDocId,
+                  referrerCode: storedRef.slice(0, 32),
+                  referredUid: firebaseUser.uid,
+                  referredMaskedName: maskPersonName(resolvedFullName),
+                  referredEmailMasked: maskedEmail,
+                  status: 'registered',
+                  rewardUsd: 0,
+                  createdAt: serverTimestamp(),
+                }).catch(() => undefined);
+                window.localStorage.removeItem('mp_ref_code');
+              }
+              await setDoc(
+                doc(db, 'payDirectory', firebaseUser.uid),
+                {
+                  uid: firebaseUser.uid,
+                  payId: assignedPayId,
+                  emailLower: bootstrapEmail.toLowerCase(),
+                  maskedName: maskPersonName(resolvedFullName),
+                  updatedAt: serverTimestamp(),
+                },
+                { merge: true },
+              ).catch(() => undefined);
+            }
+          } else {
+            const existingData = profileSnap.data() as UserProfile;
+            let resolvedPayId = existingData.payId && /^[0-9]{8}$/.test(existingData.payId) ? existingData.payId : '';
+            const patchNeeded: Record<string, unknown> = {};
+            if (!resolvedPayId) {
+              resolvedPayId = await allocateUniquePayId();
+              patchNeeded.payId = resolvedPayId;
+            }
+            if (!existingData.referralCode) {
+              patchNeeded.referralCode = `MP-${firebaseUser.uid.replace(/[^a-zA-Z0-9]/g, '').slice(0, 6).toUpperCase()}`;
+            }
+            if (Object.keys(patchNeeded).length > 0) {
+              await updateDoc(profileRef, {
+                ...patchNeeded,
+                updatedAt: serverTimestamp(),
+              }).catch(() => undefined);
+            }
+            const resolvedEmail = (
+              existingData.email ||
+              firebaseUser.email ||
+              ''
+            )
+              .trim()
+              .slice(0, 160);
+            if (resolvedPayId && resolvedEmail.length >= 3) {
+              await setDoc(
+                doc(db, 'payDirectory', firebaseUser.uid),
+                {
+                  uid: firebaseUser.uid,
+                  payId: resolvedPayId,
+                  emailLower: resolvedEmail.toLowerCase(),
+                  maskedName: maskPersonName(existingData.fullName || firebaseUser.displayName || resolvedEmail),
+                  updatedAt: serverTimestamp(),
+                },
+                { merge: true },
+              ).catch(() => undefined);
             }
           }
 
@@ -957,8 +1209,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     unsubs.push(
       onSnapshot(
         query(collection(db, 'supportTickets'), where('ownerId', '==', uid), limit(30)),
-        (snap) => setTickets(snap.docs.map((d) => d.data() as SupportTicket)),
+        (snap) => {
+          const list = snap.docs
+            .map((d) => d.data() as SupportTicket)
+            .sort((a, b) => {
+              const ta = (a.updatedAt as { toMillis?: () => number })?.toMillis?.() ?? (a.createdAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
+              const tb = (b.updatedAt as { toMillis?: () => number })?.toMillis?.() ?? (b.createdAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
+              return tb - ta;
+            });
+          setTickets(list);
+        },
         (err) => handleFirestoreError(err, OperationType.LIST, 'supportTickets'),
+      ),
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'ledgerEntries'), where('ownerId', '==', uid), limit(80)),
+        (snap) => {
+          const list = snap.docs
+            .map((d) => d.data() as LedgerEntry)
+            .sort((a, b) => {
+              const ta = (a.createdAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
+              const tb = (b.createdAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
+              return tb - ta;
+            });
+          setUserLedgerEntries(list);
+        },
+        () => {},
       ),
     );
     unsubs.push(
@@ -972,8 +1249,308 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         () => {},
       ),
     );
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'platformSettings', 'rates'),
+        (snap) => {
+          if (snap.exists()) {
+            const data = snap.data() as Partial<PlatformRatesConfig>;
+            setPlatformRates({
+              id: snap.id,
+              spreadPercent: typeof data.spreadPercent === 'number' ? data.spreadPercent : 1.2,
+              active: data.active !== false,
+              rates: data.rates,
+              updatedBy: data.updatedBy || 'admin',
+              updatedAt: data.updatedAt,
+            });
+          }
+        },
+        () => {},
+      ),
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'p2pOffers'), where('status', '==', 'active'), limit(120)),
+        (snap) => {
+          const list = snap.docs
+            .map((d) => d.data() as P2POffer)
+            .sort((a, b) => {
+              const ta = (a.createdAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
+              const tb = (b.createdAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
+              return tb - ta;
+            });
+          setP2POffers(list);
+        },
+        () => {},
+      ),
+    );
+
+    let buyerOrdersCache: P2POrder[] = [];
+    let sellerOrdersCache: P2POrder[] = [];
+    const syncMergedOrders = () => {
+      const merged = new Map<string, P2POrder>();
+      buyerOrdersCache.forEach((o) => merged.set(o.id, o));
+      sellerOrdersCache.forEach((o) => merged.set(o.id, o));
+      const sorted = Array.from(merged.values()).sort((a, b) => {
+        const ta = (a.createdAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
+        const tb = (b.createdAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
+        return tb - ta;
+      });
+      setUserP2POrders(sorted);
+    };
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'p2pOrders'), where('buyerId', '==', uid), limit(60)),
+        (snap) => {
+          buyerOrdersCache = snap.docs.map((d) => d.data() as P2POrder);
+          syncMergedOrders();
+        },
+        () => {},
+      ),
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'p2pOrders'), where('sellerId', '==', uid), limit(60)),
+        (snap) => {
+          sellerOrdersCache = snap.docs.map((d) => d.data() as P2POrder);
+          syncMergedOrders();
+        },
+        () => {},
+      ),
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'lifestyleOrders'), where('ownerId', '==', uid), limit(60)),
+        (snap) => {
+          const list = snap.docs
+            .map((d) => d.data() as LifestyleOrder)
+            .sort((a, b) => {
+              const ta = (a.createdAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
+              const tb = (b.createdAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
+              return tb - ta;
+            });
+          setLifestyleOrders(list);
+        },
+        () => {},
+      ),
+    );
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'platformSettings', 'wallets'),
+        (snap) => {
+          if (snap.exists()) {
+            const d = snap.data() as Partial<PlatformWalletsConfig>;
+            const aoHolder = d.aoAccountHolder ?? d.accountHolderAoa ?? '';
+            const aoIban = d.aoIban ?? d.ibanAoa ?? '';
+            const aoMcx = d.aoMulticaixaExpress ?? d.multicaixaExpress ?? '';
+            const euHolder = d.euAccountHolder ?? d.accountHolderEur ?? '';
+            const euIban = d.euIban ?? d.ibanEur ?? '';
+            const euBic = d.euBicSwift ?? d.bicEur ?? '';
+            const euBank = d.euBankName ?? d.bankNameEur ?? '';
+            const trc20 = d.trc20Address ?? d.cryptoAddresses?.TRC20 ?? '';
+            const bep20 = d.bep20Address ?? d.cryptoAddresses?.BEP20 ?? '';
+            const erc20 = d.erc20Address ?? d.cryptoAddresses?.ERC20 ?? '';
+            const solana = d.solanaAddress ?? d.cryptoAddresses?.Solana ?? '';
+            setPlatformWallets({
+              id: snap.id,
+              visaCheckoutUrl: d.visaCheckoutUrl || '',
+              visaInstructions: d.visaInstructions || '',
+              bankNameAoa: d.bankNameAoa || '',
+              accountHolderAoa: aoHolder,
+              ibanAoa: aoIban,
+              multicaixaExpress: aoMcx,
+              aoAccountHolder: aoHolder,
+              aoIban,
+              aoMulticaixaExpress: aoMcx,
+              bankNameEur: euBank,
+              accountHolderEur: euHolder,
+              ibanEur: euIban,
+              bicEur: euBic,
+              euAccountHolder: euHolder,
+              euIban,
+              euBicSwift: euBic,
+              euBankName: euBank,
+              trc20Address: trc20,
+              bep20Address: bep20,
+              erc20Address: erc20,
+              solanaAddress: solana,
+              cryptoAddresses: {
+                TRC20: trc20,
+                BEP20: bep20,
+                ERC20: erc20,
+                Solana: solana,
+              },
+              updatedBy: d.updatedBy,
+              updatedAt: d.updatedAt,
+            });
+          }
+        },
+        () => {},
+      ),
+    );
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'platformSettings', 'fees'),
+        (snap) => {
+          if (snap.exists()) {
+            const d = snap.data() as Partial<PlatformFeesConfig>;
+            setPlatformFees({
+              id: snap.id,
+              withdrawFeeTrc20: typeof d.withdrawFeeTrc20 === 'number' ? d.withdrawFeeTrc20 : 1.0,
+              withdrawFeeBep20: typeof d.withdrawFeeBep20 === 'number' ? d.withdrawFeeBep20 : 0.5,
+              withdrawFeeErc20: typeof d.withdrawFeeErc20 === 'number' ? d.withdrawFeeErc20 : 4.5,
+              withdrawFeeSolana: typeof d.withdrawFeeSolana === 'number' ? d.withdrawFeeSolana : 0.8,
+              withdrawFeeFiatPercent: typeof d.withdrawFeeFiatPercent === 'number' ? d.withdrawFeeFiatPercent : 0.5,
+              updatedBy: d.updatedBy,
+              updatedAt: d.updatedAt,
+            });
+          }
+        },
+        () => {},
+      ),
+    );
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'platformSettings', 'earn'),
+        (snap) => {
+          if (snap.exists()) {
+            const d = snap.data() as Partial<PlatformEarnConfig>;
+            setPlatformEarn({
+              id: snap.id,
+              usdtFlexibleApy: typeof d.usdtFlexibleApy === 'number' ? d.usdtFlexibleApy : 4.5,
+              usdtLocked30dApy: typeof d.usdtLocked30dApy === 'number' ? d.usdtLocked30dApy : 8.2,
+              usdcFlexibleApy: typeof d.usdcFlexibleApy === 'number' ? d.usdcFlexibleApy : 4.2,
+              usdcLocked30dApy: typeof d.usdcLocked30dApy === 'number' ? d.usdcLocked30dApy : 7.8,
+              minSubscribeAmount: typeof d.minSubscribeAmount === 'number' ? d.minSubscribeAmount : 10,
+              loanMinLtvPct: typeof d.loanMinLtvPct === 'number' ? d.loanMinLtvPct : 50,
+              loanMaxLtvPct: typeof d.loanMaxLtvPct === 'number' ? d.loanMaxLtvPct : 65,
+              loanInterestAprPct: typeof d.loanInterestAprPct === 'number' ? d.loanInterestAprPct : 6.5,
+              updatedBy: d.updatedBy,
+              updatedAt: d.updatedAt,
+            });
+          }
+        },
+        () => {},
+      ),
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'earnSubscriptions'), where('ownerId', '==', uid), limit(60)),
+        (snap) => {
+          const list = snap.docs
+            .map((d) => d.data() as EarnSubscription)
+            .sort((a, b) => (b.startedAtMs || 0) - (a.startedAtMs || 0));
+          setEarnSubscriptions(list);
+        },
+        () => {},
+      ),
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'cryptoLoans'), where('ownerId', '==', uid), limit(60)),
+        (snap) => {
+          const list = snap.docs
+            .map((d) => d.data() as CryptoLoan)
+            .sort((a, b) => {
+              const ta = (a.createdAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
+              const tb = (b.createdAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
+              return tb - ta;
+            });
+          setCryptoLoans(list);
+        },
+        () => {},
+      ),
+    );
     return () => unsubs.forEach((fn) => fn());
   }, [authReady, uid, emailVerified]);
+
+  // Listen to referrals for user's own referralCode
+  useEffect(() => {
+    if (!authReady || !uid || !emailVerified || !profile?.referralCode) return;
+    const unsub = onSnapshot(
+      query(collection(db, 'referrals'), where('referrerCode', '==', profile.referralCode), limit(60)),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => d.data() as ReferralRecord)
+          .sort((a, b) => {
+            const ta = (a.createdAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
+            const tb = (b.createdAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
+            return tb - ta;
+          });
+        setReferrals(list);
+      },
+      () => {},
+    );
+    return () => unsub();
+  }, [authReady, uid, emailVerified, profile?.referralCode]);
+
+  // Capture ?ref=CODE parameter in URL for affiliates
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const refParam = params.get('ref');
+    if (refParam && refParam.trim().length >= 4 && refParam.trim().length <= 32) {
+      window.localStorage.setItem('mp_ref_code', refParam.trim().toUpperCase());
+    }
+  }, []);
+
+  // Real-time Support Tickets, P2P Disputes, & Lifestyle Orders streams for Admin/Support staff
+  useEffect(() => {
+    if (!authReady || !uid || !emailVerified || !isActiveStaff) return;
+    const unsubs: (() => void)[] = [];
+    if (isSuperAdmin || staffPermissions.includes('manage_support')) {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'supportTickets'), limit(120)),
+          (snap) => {
+            const list = snap.docs
+              .map((d) => d.data() as SupportTicket)
+              .sort((a, b) => {
+                const ta = (a.updatedAt as { toMillis?: () => number })?.toMillis?.() ?? (a.createdAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
+                const tb = (b.updatedAt as { toMillis?: () => number })?.toMillis?.() ?? (b.createdAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
+                return tb - ta;
+              });
+            setAllTickets(list);
+          },
+          () => {},
+        ),
+      );
+    }
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'p2pOrders'), limit(150)),
+        (snap) => {
+          const list = snap.docs
+            .map((d) => d.data() as P2POrder)
+            .sort((a, b) => {
+              const ta = (a.updatedAt as { toMillis?: () => number })?.toMillis?.() ?? (a.createdAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
+              const tb = (b.updatedAt as { toMillis?: () => number })?.toMillis?.() ?? (b.createdAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
+              return tb - ta;
+            });
+          setAllP2POrders(list);
+        },
+        () => {},
+      ),
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'lifestyleOrders'), limit(150)),
+        (snap) => {
+          const list = snap.docs
+            .map((d) => d.data() as LifestyleOrder)
+            .sort((a, b) => {
+              const ta = (a.createdAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
+              const tb = (b.createdAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
+              return tb - ta;
+            });
+          setAllLifestyleOrders(list);
+        },
+        () => {},
+      ),
+    );
+    return () => unsubs.forEach((fn) => fn());
+  }, [authReady, uid, emailVerified, isActiveStaff, isSuperAdmin, staffPermissions]);
 
   const seedInitialConfigIfMissing = useCallback(async () => {
     if (!user) return;
@@ -1296,6 +1873,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       cardBrandLabel,
       cardLast4,
       proofNote,
+      proofUrl,
     }: {
       method: PaymentMethod;
       bankSubMethod?: BankSubMethod;
@@ -1304,6 +1882,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       cardBrandLabel?: string;
       cardLast4?: string;
       proofNote?: string;
+      proofUrl?: string;
     }): Promise<TransactionRecord | null> => {
       if (!user || !profile) return null;
       if (method === 'apple_pay') {
@@ -1333,6 +1912,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ? bankSubMethod === 'sepa' || method === 'sepa'
           ? 'SEPA'
           : 'TRF'
+        : method === 'paypal'
+        ? 'PP'
         : method === 'visa'
         ? 'VISA'
         : 'MC';
@@ -1368,6 +1949,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           proofNote ||
           (cardLast4 ? `${cardBrandLabel || method.toUpperCase()} •••• ${cardLast4} (validado no navegador; sem armazenamento)` : '')
         ).slice(0, 300),
+        ...(proofUrl ? { proofUrl: proofUrl.trim().slice(0, 600) } : {}),
         status: 'pending',
         idempotencyKey: makeSafeId('idem'),
         notes: isBankOrSepa
@@ -1379,6 +1961,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       try {
         await runTransaction(db, async (trx) => {
+          const ledgerRef = doc(db, 'ledgerEntries', record.idempotencyKey);
+          const ledgerSnap = await trx.get(ledgerRef);
+          if (ledgerSnap.exists()) throw new Error('Operação duplicada (idempotência).');
+
           const userRef = doc(db, 'users', user.uid);
           const snap = await trx.get(userRef);
           if (!snap.exists()) throw new Error('Perfil não encontrado.');
@@ -1386,6 +1972,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const walletPatch = buildWalletUpdate(cur, targetWallet, 0, breakdown.finalCredited);
 
           trx.set(doc(db, 'transactions', txId), record);
+          trx.set(ledgerRef, {
+            id: record.idempotencyKey,
+            operationId: txId,
+            entryType: 'deposit',
+            debitAccount: `external:gateway:${method}`,
+            creditAccount: `customer:${user.uid}:reserved:${targetWallet}`,
+            asset: targetWallet,
+            amount: breakdown.finalCredited,
+            environment,
+            reference,
+            ownerId: user.uid,
+            description: `Reserva de depósito ${breakdown.finalCredited} ${targetWallet} via ${method}`,
+            actorUid: user.uid,
+            actorEmail: (user.email || profile.email).slice(0, 160),
+            createdAt: serverTimestamp(),
+          });
           trx.update(userRef, {
             ...walletPatch,
             updatedAt: serverTimestamp(),
@@ -1622,6 +2224,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       try {
         await runTransaction(db, async (trx) => {
+          const ledgerRef = doc(db, 'ledgerEntries', record.idempotencyKey);
+          const ledgerSnap = await trx.get(ledgerRef);
+          if (ledgerSnap.exists()) throw new Error('Operação duplicada (idempotência).');
+
           const userRef = doc(db, 'users', user.uid);
           const snap = await trx.get(userRef);
           if (!snap.exists()) throw new Error('Perfil não encontrado.');
@@ -1629,6 +2235,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const walletPatch = buildWalletUpdate(cur, cryptoCode, 0, cryptoToReceive);
 
           trx.set(doc(db, 'transactions', txId), record);
+          trx.set(ledgerRef, {
+            id: record.idempotencyKey,
+            operationId: txId,
+            entryType: 'buy',
+            debitAccount: `external:fiat:${fiat.code}`,
+            creditAccount: `customer:${user.uid}:reserved:${cryptoCode}`,
+            asset: cryptoCode,
+            amount: cryptoToReceive,
+            environment,
+            reference,
+            ownerId: user.uid,
+            description: `Ordem de compra ${cryptoToReceive} ${cryptoCode} (${breakdown.totalToPay} ${fiat.code})`,
+            actorUid: user.uid,
+            actorEmail: (user.email || profile.email).slice(0, 160),
+            createdAt: serverTimestamp(),
+          });
           trx.update(userRef, {
             ...walletPatch,
             updatedAt: serverTimestamp(),
@@ -1720,6 +2342,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       try {
         await runTransaction(db, async (trx) => {
+          const ledgerRef = doc(db, 'ledgerEntries', record.idempotencyKey);
+          const ledgerSnap = await trx.get(ledgerRef);
+          if (ledgerSnap.exists()) throw new Error('Operação duplicada (idempotência).');
+
           const userRef = doc(db, 'users', user.uid);
           const snap = await trx.get(userRef);
           if (!snap.exists()) throw new Error('Perfil não encontrado.');
@@ -1738,6 +2364,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             updatedAt: serverTimestamp(),
           });
           trx.set(doc(db, 'transactions', txId), record);
+          trx.set(ledgerRef, {
+            id: record.idempotencyKey,
+            operationId: txId,
+            entryType: 'sell',
+            debitAccount: `customer:${user.uid}:available:${cryptoCode}`,
+            creditAccount: `customer:${user.uid}:available:${upperFiat}`,
+            asset: cryptoCode,
+            amount: cryptoAmount,
+            environment,
+            reference,
+            ownerId: user.uid,
+            description: `Venda ${cryptoAmount} ${cryptoCode} → ${netFiat.toFixed(2)} ${upperFiat}`,
+            actorUid: user.uid,
+            actorEmail: (user.email || profile.email).slice(0, 160),
+            createdAt: serverTimestamp(),
+          });
         });
 
         await createNotification(
@@ -1819,6 +2461,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       try {
         await runTransaction(db, async (trx) => {
+          const ledgerRef = doc(db, 'ledgerEntries', record.idempotencyKey);
+          const ledgerSnap = await trx.get(ledgerRef);
+          if (ledgerSnap.exists()) throw new Error('Operação duplicada (idempotência).');
+
           const userRef = doc(db, 'users', user.uid);
           const snap = await trx.get(userRef);
           if (!snap.exists()) throw new Error('Perfil não encontrado.');
@@ -1836,6 +2482,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             updatedAt: serverTimestamp(),
           });
           trx.set(doc(db, 'transactions', txId), record);
+          trx.set(ledgerRef, {
+            id: record.idempotencyKey,
+            operationId: txId,
+            entryType: 'conversion',
+            debitAccount: `customer:${user.uid}:available:${from}`,
+            creditAccount: `customer:${user.uid}:available:${to}`,
+            asset: from,
+            amount: amountFrom,
+            environment: 'demo',
+            reference,
+            ownerId: user.uid,
+            description: `Conversão ${amountFrom} ${from} → ${netTo} ${to}`,
+            actorUid: user.uid,
+            actorEmail: (user.email || profile.email).slice(0, 160),
+            createdAt: serverTimestamp(),
+          });
         });
 
         await createNotification(
@@ -1930,8 +2592,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       const bwMatch = blockchainWallets.find((w) => w.asset === asset && w.networkCode === networkCode);
+      const upperNet = networkCode.toUpperCase();
+      const configuredNetFee =
+        upperNet === 'TRC20'
+          ? platformFees.withdrawFeeTrc20
+          : upperNet === 'BEP20'
+          ? platformFees.withdrawFeeBep20
+          : upperNet === 'ERC20'
+          ? platformFees.withdrawFeeErc20
+          : upperNet === 'SPL' || upperNet === 'SOLANA'
+          ? platformFees.withdrawFeeSolana
+          : undefined;
       const fee =
-        bwMatch?.networkFee !== undefined
+        configuredNetFee !== undefined && Number.isFinite(configuredNetFee) && configuredNetFee >= 0 && (asset === 'USDT' || asset === 'USDC')
+          ? configuredNetFee
+          : bwMatch?.networkFee !== undefined
           ? bwMatch.networkFee
           : asset === 'USDT'
           ? net.feeUsdt
@@ -2072,7 +2747,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         handleFirestoreError(error, OperationType.WRITE, `transactions/${txId}`);
       }
     },
-    [user, profile, networks, blockchainWallets, blockedAddresses, environment, exchangeConfig, createNotification, writeAuditLog, pushToast],
+    [user, profile, networks, blockchainWallets, blockedAddresses, platformFees, environment, exchangeConfig, createNotification, writeAuditLog, pushToast],
   );
 
   // --- EUR SEPA Withdrawal (8 to 15.000 EUR) ---
@@ -2102,7 +2777,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return null;
       }
 
-      const feePct = exchangeConfig.feeSepaPct ?? 0.5;
+      const feePct =
+        typeof platformFees.withdrawFeeFiatPercent === 'number' && Number.isFinite(platformFees.withdrawFeeFiatPercent) && platformFees.withdrawFeeFiatPercent >= 0
+          ? platformFees.withdrawFeeFiatPercent
+          : exchangeConfig.feeSepaPct ?? 0.5;
       const feeEur = Number(((amountEur * feePct) / 100).toFixed(2));
       const netEur = Number((amountEur - feeEur).toFixed(2));
       const txId = makeSafeId('sepa');
@@ -2144,6 +2822,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       try {
         await runTransaction(db, async (trx) => {
+          const ledgerRef = doc(db, 'ledgerEntries', record.idempotencyKey);
+          const ledgerSnap = await trx.get(ledgerRef);
+          if (ledgerSnap.exists()) throw new Error('Operação duplicada (idempotência).');
+
           const userRef = doc(db, 'users', user.uid);
           const snap = await trx.get(userRef);
           if (!snap.exists()) throw new Error('Perfil não encontrado.');
@@ -2157,6 +2839,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             updatedAt: serverTimestamp(),
           });
           trx.set(doc(db, 'transactions', txId), record);
+          trx.set(ledgerRef, {
+            id: record.idempotencyKey,
+            operationId: txId,
+            entryType: 'withdrawal',
+            debitAccount: `customer:${user.uid}:available:EUR`,
+            creditAccount: `customer:${user.uid}:reserved:EUR`,
+            asset: 'EUR',
+            amount: amountEur,
+            environment,
+            reference,
+            ownerId: user.uid,
+            description: `Reserva levantamento SEPA ${netEur.toFixed(2)} EUR (${iban.slice(0, 10)}...)`,
+            actorUid: user.uid,
+            actorEmail: (user.email || profile.email).slice(0, 160),
+            createdAt: serverTimestamp(),
+          });
         });
 
         await createNotification(
@@ -2177,14 +2875,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         handleFirestoreError(error, OperationType.WRITE, `transactions/${txId}`);
       }
     },
-    [user, profile, environment, exchangeConfig, createNotification, writeAuditLog, pushToast],
+    [user, profile, platformFees, environment, exchangeConfig, createNotification, writeAuditLog, pushToast],
   );
 
-  // --- Digital Card actions (never generates fake card numbers/CVV) ---
+  // --- Digital Card actions (never generates fake real-issuer numbers without admin authorization) ---
   const updateCardAction = useCallback(
     async (action: 'freeze' | 'unfreeze' | 'request_issuance' | 'request_replacement') => {
       if (!user || !profile) return;
-      if (profile.kycStatus !== 'verified') {
+      if (profile.kycStatus !== 'verified' && profile.kycStatus !== 'approved') {
         pushToast({
           type: 'warning',
           title: 'KYC necessário',
@@ -2203,13 +2901,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       try {
         await updateDoc(doc(db, 'users', user.uid), {
           cardStatus: nextStatus,
+          cardFrozen: nextStatus === 'frozen',
           updatedAt: serverTimestamp(),
         });
         await createNotification(
           user.uid,
-          action === 'freeze' ? 'Cartão bloqueado' : action === 'unfreeze' ? 'Cartão desbloqueado' : 'Pedido de cartão registado',
+          action === 'freeze' ? 'Cartão congelado' : action === 'unfreeze' ? 'Cartão descongelado' : 'Pedido de cartão registado',
           action === 'request_issuance'
-            ? 'O teu pedido de emissão real aguarda ativação junto do emissor autorizado.'
+            ? 'O teu pedido de emissão real aguarda ativação pelo administrador.'
             : action === 'request_replacement'
             ? 'Pedido de substituição do cartão registado para revisão.'
             : 'Estado do cartão digital atualizado.',
@@ -2221,6 +2920,547 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     },
     [user, profile, createNotification, pushToast],
+  );
+
+  const updateCardLimits = useCallback(
+    async (dailyLimitUsd: number, perTxLimitUsd: number): Promise<boolean> => {
+      if (!user || !profile) return false;
+      const safeDaily = Math.max(50, Math.min(50000, Number(dailyLimitUsd) || 2000));
+      const safePerTx = Math.max(10, Math.min(safeDaily, Number(perTxLimitUsd) || 1000));
+      try {
+        await updateDoc(doc(db, 'users', user.uid), {
+          cardDailyLimitUsd: safeDaily,
+          cardPerTxLimitUsd: safePerTx,
+          updatedAt: serverTimestamp(),
+        });
+        await writeAuditLog('CARD_LIMITS', `users/${user.uid}`, `daily=${safeDaily} USD perTx=${safePerTx} USD`);
+        pushToast({ type: 'success', title: 'Limites do cartão atualizados', description: `Diário: $${safeDaily} · Por transação: $${safePerTx}` });
+        return true;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `users/${user.uid}`);
+      }
+    },
+    [user, profile, writeAuditLog, pushToast],
+  );
+
+  const updateCardPaymentPriority = useCallback(
+    async (priority: string[]): Promise<boolean> => {
+      if (!user || !profile) return false;
+      const allowed = ['USDT', 'USDC', 'EUR', 'BTC'];
+      const cleaned = Array.from(new Set(priority.map((c) => c.toUpperCase()).filter((c) => allowed.includes(c))));
+      if (cleaned.length === 0) return false;
+      try {
+        await updateDoc(doc(db, 'users', user.uid), {
+          cardPaymentPriority: cleaned,
+          updatedAt: serverTimestamp(),
+        });
+        await writeAuditLog('CARD_PRIORITY', `users/${user.uid}`, cleaned.join(' > '));
+        pushToast({ type: 'success', title: 'Prioridade de pagamento salva', description: cleaned.join(' → ') });
+        return true;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `users/${user.uid}`);
+      }
+    },
+    [user, profile, writeAuditLog, pushToast],
+  );
+
+  const simulateCardPayment = useCallback(
+    async ({
+      amountUsd,
+      merchantName,
+      category = 'Compra Online',
+      idempotencyKey,
+    }: {
+      amountUsd: number;
+      merchantName: string;
+      category?: string;
+      idempotencyKey?: string;
+    }): Promise<{ ok: boolean; tx?: TransactionRecord; reason?: string }> => {
+      if (!user || !profile) return { ok: false, reason: 'Sessão inválida.' };
+      const safeUsd = Number(Number(amountUsd).toFixed(2));
+      const cleanMerchant = merchantName.trim().slice(0, 60) || 'Comerciante VISA';
+      if (!Number.isFinite(safeUsd) || safeUsd <= 0) {
+        return { ok: false, reason: 'Montante inválido.' };
+      }
+
+      const idem = (idempotencyKey || makeSafeId('idem')).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+      const txId = makeSafeId('card');
+      const reference = makePaymentReference('CARD');
+      const aoaPerUsd = exchangeConfig.sellRateAoa || 1000;
+
+      const recordDeclinedTx = async (reason: string) => {
+        const declined: TransactionRecord = {
+          id: txId,
+          ownerId: user.uid,
+          ownerName: profile.fullName,
+          ownerEmail: profile.email,
+          environment,
+          type: 'card_purchase',
+          method: 'visa',
+          reference,
+          fromCurrency: 'USD',
+          toCurrency: 'USD',
+          amountFrom: safeUsd,
+          amountTo: safeUsd,
+          amountAoa: Number((safeUsd * aoaPerUsd).toFixed(2)),
+          amountUsdt: safeUsd,
+          grossUsdt: safeUsd,
+          rateApplied: 1,
+          feePctApplied: platformRates.spreadPercent,
+          feeAoa: 0,
+          feeUsdt: 0,
+          totalCharged: safeUsd,
+          netAmount: safeUsd,
+          proofNote: `${cleanMerchant} (${category})`,
+          status: 'rejected',
+          idempotencyKey: idem,
+          notes: `Recusada: ${reason}`,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        try {
+          await setDoc(doc(db, 'transactions', txId), declined);
+        } catch {
+          // ignore secondary write errors on decline audit
+        }
+        pushToast({ type: 'error', title: 'Pagamento recusado', description: reason });
+        return { ok: false, tx: declined, reason };
+      };
+
+      if (profile.kycStatus !== 'verified' && profile.kycStatus !== 'approved') {
+        return recordDeclinedTx('KYC pendente ou não verificado.');
+      }
+      if (profile.cardStatus === 'frozen' || profile.cardFrozen) {
+        return recordDeclinedTx('Cartão congelado pelo titular.');
+      }
+      if (profile.cardStatus !== 'active') {
+        return recordDeclinedTx('Cartão ainda não está ativo.');
+      }
+
+      const perTxLimit = Number(profile.cardPerTxLimitUsd ?? 1000);
+      const dailyLimit = Number(profile.cardDailyLimitUsd ?? 2000);
+      if (safeUsd > perTxLimit) {
+        return recordDeclinedTx(`Excede o limite por transação ($${perTxLimit.toFixed(2)} USD).`);
+      }
+
+      const startOfDay = new Date();
+      startOfDay.setHours(0, 0, 0, 0);
+      const spentToday = transactions
+        .filter((t) => {
+          if (t.type !== 'card_purchase' || t.status !== 'completed') return false;
+          const dt = toDate(t.createdAt);
+          return dt ? dt >= startOfDay : false;
+        })
+        .reduce((acc, t) => acc + Number(t.amountUsdt || t.amountFrom || 0), 0);
+
+      if (spentToday + safeUsd > dailyLimit) {
+        return recordDeclinedTx(`Excede o limite diário ($${dailyLimit.toFixed(2)} USD; já gasto hoje: $${spentToday.toFixed(2)}).`);
+      }
+
+      const priority =
+        Array.isArray(profile.cardPaymentPriority) && profile.cardPaymentPriority.length > 0
+          ? profile.cardPaymentPriority
+          : ['USDT', 'USDC', 'EUR', 'BTC'];
+
+      const spreadPct = Math.max(0, Number(platformRates.spreadPercent ?? 1.2));
+
+      try {
+        let debitedBreakdown: { asset: string; amountAsset: number; usdCovered: number; spreadChargedUsd: number }[] = [];
+
+        await runTransaction(db, async (trx) => {
+          const ledgerRef = doc(db, 'ledgerEntries', idem);
+          const ledgerSnap = await trx.get(ledgerRef);
+          if (ledgerSnap.exists()) {
+            throw new Error('DUPLICATE_IDEMPOTENCY');
+          }
+
+          const userRef = doc(db, 'users', user.uid);
+          const snap = await trx.get(userRef);
+          if (!snap.exists()) throw new Error('Perfil não encontrado.');
+          const cur = snap.data() as UserProfile;
+
+          if (cur.cardStatus === 'frozen' || cur.cardFrozen) {
+            throw new Error('DECLINED:Cartão congelado pelo titular.');
+          }
+          if (cur.cardStatus !== 'active') {
+            throw new Error('DECLINED:Cartão não está ativo.');
+          }
+
+          let remainingUsd = safeUsd;
+          let workingProfile = { ...cur } as UserProfile;
+          const cumulativePatch: Record<string, unknown> = {};
+          const legs: { asset: string; amountAsset: number; usdCovered: number; spreadChargedUsd: number }[] = [];
+
+          for (const assetCode of priority) {
+            if (remainingUsd <= 0.0001) break;
+            const upper = assetCode.toUpperCase();
+            const avail = getWalletBalance(workingProfile, upper);
+            if (avail <= 0) continue;
+
+            const assetUsdPrice = getAssetUsdValue(upper, exchangeConfig);
+            const isStableUsd = upper === 'USDT' || upper === 'USDC' || upper === 'USD';
+            // Apply configured spread when converting non-USD assets (e.g. EUR, BTC)
+            const effectiveUsdPerUnit = isStableUsd ? assetUsdPrice : assetUsdPrice / (1 + spreadPct / 100);
+            const maxUsdFromAsset = avail * effectiveUsdPerUnit;
+
+            if (maxUsdFromAsset <= 0) continue;
+            const usdToCover = Math.min(remainingUsd, maxUsdFromAsset);
+            const digits = walletDecimals(upper);
+            const rawAssetDebit = usdToCover / effectiveUsdPerUnit;
+            const assetDebit = Math.min(avail, Number(rawAssetDebit.toFixed(digits)));
+            if (assetDebit <= 0) continue;
+
+            const patch = buildWalletUpdate(workingProfile, upper, -assetDebit, 0);
+            Object.assign(cumulativePatch, patch);
+            workingProfile = { ...workingProfile, ...patch } as UserProfile;
+
+            const spreadUsd = isStableUsd ? 0 : Number((usdToCover * (spreadPct / 100)).toFixed(4));
+            legs.push({
+              asset: upper,
+              amountAsset: assetDebit,
+              usdCovered: Number(usdToCover.toFixed(2)),
+              spreadChargedUsd: spreadUsd,
+            });
+            remainingUsd = Number(Math.max(0, remainingUsd - usdToCover).toFixed(2));
+          }
+
+          if (remainingUsd > 0.02 || legs.length === 0) {
+            throw new Error(
+              `DECLINED:Saldo insuficiente na sequência (${priority.join(' → ')}). Necessário: $${safeUsd.toFixed(2)} USD.`,
+            );
+          }
+
+          debitedBreakdown = legs;
+          const primaryLeg = legs[0];
+          const totalSpreadUsd = Number(legs.reduce((s, l) => s + l.spreadChargedUsd, 0).toFixed(2));
+          const summaryStr = legs.map((l) => `${l.amountAsset} ${l.asset}`).join(' + ');
+
+          const cardTx: TransactionRecord = {
+            id: txId,
+            ownerId: user.uid,
+            ownerName: cur.fullName,
+            ownerEmail: cur.email,
+            environment,
+            type: 'card_purchase',
+            method: 'visa',
+            reference,
+            fromCurrency: primaryLeg.asset,
+            toCurrency: 'USD',
+            amountFrom: primaryLeg.amountAsset,
+            amountTo: safeUsd,
+            amountAoa: Number((safeUsd * aoaPerUsd).toFixed(2)),
+            amountUsdt: safeUsd,
+            grossUsdt: safeUsd,
+            rateApplied: getAssetUsdValue(primaryLeg.asset, exchangeConfig),
+            feePctApplied: primaryLeg.spreadChargedUsd > 0 ? spreadPct : 0,
+            feeAoa: Number((totalSpreadUsd * aoaPerUsd).toFixed(2)),
+            feeUsdt: totalSpreadUsd,
+            totalCharged: safeUsd,
+            netAmount: safeUsd,
+            proofNote: `${cleanMerchant} · ${category} · Pago com: ${summaryStr}`.slice(0, 300),
+            status: 'completed',
+            idempotencyKey: idem,
+            notes: `Autorizada via prioridade (${summaryStr})${totalSpreadUsd > 0 ? ` · Spread ${spreadPct}%` : ''}.`,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+
+          trx.update(userRef, {
+            ...cumulativePatch,
+            updatedAt: serverTimestamp(),
+          });
+          trx.set(doc(db, 'transactions', txId), cardTx);
+
+          legs.forEach((leg, idx) => {
+            const entryId = idx === 0 ? idem : `${idem}_leg_${idx}`;
+            trx.set(doc(db, 'ledgerEntries', entryId), {
+              id: entryId,
+              operationId: txId,
+              entryType: 'card_purchase',
+              debitAccount: `customer:${user.uid}:available:${leg.asset}`,
+              creditAccount: `merchant:visa:${cleanMerchant.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40)}`,
+              asset: leg.asset,
+              amount: leg.amountAsset,
+              environment,
+              reference,
+              ownerId: user.uid,
+              description: `Compra cartão $${safeUsd.toFixed(2)} USD em ${cleanMerchant} (débito ${leg.amountAsset} ${leg.asset})`,
+              actorUid: user.uid,
+              actorEmail: (user.email || cur.email).slice(0, 160),
+              createdAt: serverTimestamp(),
+            });
+          });
+        });
+
+        const summary = debitedBreakdown.map((l) => `${l.amountAsset} ${l.asset}`).join(' + ');
+        await createNotification(
+          user.uid,
+          `Compra no Cartão aprovada ($${safeUsd.toFixed(2)})`,
+          `${cleanMerchant} — Debitado: ${summary}. Ref: ${reference}`,
+          'card',
+        );
+        await writeAuditLog('CARD_PURCHASE', `transactions/${txId}`, `${cleanMerchant} $${safeUsd} via ${summary}`);
+        pushToast({
+          type: 'success',
+          title: `Pagamento aprovado: $${safeUsd.toFixed(2)}`,
+          description: `${cleanMerchant} · Debitado em ${summary}`,
+        });
+        return { ok: true };
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : 'Erro no pagamento.';
+        if (msg === 'DUPLICATE_IDEMPOTENCY') {
+          pushToast({ type: 'warning', title: 'Transação duplicada bloqueada', description: 'Idempotência: pagamento já processado.' });
+          return { ok: false, reason: 'Duplicado bloqueado por idempotência.' };
+        }
+        if (msg.startsWith('DECLINED:')) {
+          return recordDeclinedTx(msg.replace('DECLINED:', ''));
+        }
+        handleFirestoreError(error, OperationType.WRITE, `transactions/${txId}`);
+      }
+    },
+    [user, profile, environment, exchangeConfig, platformRates.spreadPercent, transactions, createNotification, writeAuditLog, pushToast],
+  );
+
+  // --- MONEY PAY Pay (Zero-Fee Instant Internal Transfer) ---
+  const lookupPayRecipient = useCallback(
+    async (queryStr: string): Promise<{ ok: boolean; recipient?: PayDirectoryEntry; error?: string }> => {
+      if (!user) return { ok: false, error: 'Sessão inválida.' };
+      const clean = queryStr.trim();
+      if (!clean) return { ok: false, error: 'Introduz o Pay ID de 8 dígitos ou o e-mail do destinatário.' };
+
+      try {
+        const isNumericPayId = /^[0-9]{8}$/.test(clean);
+        const dirCol = collection(db, 'payDirectory');
+        const dirSnap = await getDocs(
+          isNumericPayId
+            ? query(dirCol, where('payId', '==', clean), limit(1))
+            : query(dirCol, where('emailLower', '==', clean.toLowerCase()), limit(1)),
+        );
+
+        if (!dirSnap.empty) {
+          const entry = dirSnap.docs[0].data() as PayDirectoryEntry;
+          if (entry.uid === user.uid) {
+            return { ok: false, error: 'Não podes enviar fundos para a tua própria conta.' };
+          }
+          return { ok: true, recipient: entry };
+        }
+
+        // Staff/Super Admin fallback if target user hasn't synced payDirectory yet
+        if (isActiveStaff || isSuperAdmin) {
+          const usrCol = collection(db, 'users');
+          const usrSnap = await getDocs(
+            isNumericPayId
+              ? query(usrCol, where('payId', '==', clean), limit(1))
+              : query(usrCol, where('email', '==', clean), limit(1)),
+          );
+          if (!usrSnap.empty) {
+            const target = usrSnap.docs[0].data() as UserProfile;
+            if (target.uid === user.uid) {
+              return { ok: false, error: 'Não podes enviar fundos para a tua própria conta.' };
+            }
+            const entry: PayDirectoryEntry = {
+              uid: target.uid,
+              payId: target.payId || generatePayId(),
+              emailLower: (target.email || '').toLowerCase(),
+              maskedName: maskPersonName(target.fullName || target.email),
+            };
+            return { ok: true, recipient: entry };
+          }
+        }
+
+        return { ok: false, error: 'Nenhum utilizador encontrado com esse Pay ID ou e-mail.' };
+      } catch (err) {
+        console.error('lookupPayRecipient error:', err);
+        return { ok: false, error: 'Não foi possível pesquisar o destinatário.' };
+      }
+    },
+    [user, isActiveStaff, isSuperAdmin],
+  );
+
+  const sendPayTransfer = useCallback(
+    async ({
+      recipientUid,
+      recipientPayId,
+      recipientMaskedName,
+      currency,
+      amount,
+      note = '',
+      idempotencyKey,
+    }: {
+      recipientUid: string;
+      recipientPayId: string;
+      recipientMaskedName: string;
+      currency: 'USDT' | 'USDC' | 'EUR' | 'USD' | 'AOA';
+      amount: number;
+      note?: string;
+      idempotencyKey?: string;
+    }): Promise<{ ok: boolean; txId?: string; reference?: string; error?: string }> => {
+      if (!user || !profile) return { ok: false, error: 'Sessão inválida.' };
+      const allowedCurrencies = ['USDT', 'USDC', 'EUR', 'USD', 'AOA'];
+      const upper = currency.toUpperCase() as 'USDT' | 'USDC' | 'EUR' | 'USD' | 'AOA';
+      if (!allowedCurrencies.includes(upper)) {
+        return { ok: false, error: 'Moeda não suportada no MONEY PAY Pay.' };
+      }
+      if (!recipientUid || recipientUid === user.uid) {
+        return { ok: false, error: 'Destinatário inválido.' };
+      }
+      const digits = walletDecimals(upper);
+      const safeAmount = Number(Number(amount).toFixed(digits));
+      if (!Number.isFinite(safeAmount) || safeAmount <= 0) {
+        return { ok: false, error: 'Montante inválido para transferência.' };
+      }
+
+      const idemKey = (idempotencyKey || makeSafeId('payidem')).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 88);
+      const txId = makeSafeId('pay');
+      const reference = makePaymentReference('PAY');
+      const cleanNote = note.trim().slice(0, 140);
+      const aoaPerUsd = exchangeConfig.sellRateAoa || 1000;
+      const usdVal = Number((safeAmount * getAssetUsdValue(upper, exchangeConfig)).toFixed(2));
+      const aoaVal = upper === 'AOA' ? safeAmount : Number((usdVal * aoaPerUsd).toFixed(2));
+
+      try {
+        await runTransaction(db, async (trx) => {
+          const debitLedgerRef = doc(db, 'ledgerEntries', idemKey);
+          const creditLedgerRef = doc(db, 'ledgerEntries', `${idemKey}_credit`);
+          const existingDebit = await trx.get(debitLedgerRef);
+          if (existingDebit.exists()) {
+            throw new Error('DUPLICATE_IDEMPOTENCY');
+          }
+
+          const senderRef = doc(db, 'users', user.uid);
+          const senderSnap = await trx.get(senderRef);
+          if (!senderSnap.exists()) throw new Error('Perfil do remetente não encontrado.');
+          const curSender = senderSnap.data() as UserProfile;
+
+          const senderAvail = getWalletBalance(curSender, upper);
+          if (senderAvail < safeAmount) {
+            throw new Error(`Saldo insuficiente em ${upper}. Disponível: ${senderAvail}.`);
+          }
+
+          const senderPatch = buildWalletUpdate(curSender, upper, -safeAmount, 0);
+          const recipientField = walletFieldNames(upper)?.avail as string;
+          if (!recipientField) throw new Error('Campo de carteira inválido.');
+
+          const recipientRef = doc(db, 'users', recipientUid);
+
+          // 1. Atomic Sender Debit
+          trx.update(senderRef, {
+            ...senderPatch,
+            updatedAt: serverTimestamp(),
+          });
+
+          // 2. Atomic Recipient Credit (increment avoids reading recipient PII doc)
+          trx.update(recipientRef, {
+            [recipientField]: increment(safeAmount),
+            updatedAt: serverTimestamp(),
+          });
+
+          const txRecord: TransactionRecord = {
+            id: txId,
+            ownerId: user.uid,
+            ownerName: curSender.fullName,
+            ownerEmail: curSender.email,
+            environment,
+            type: 'pay_transfer',
+            method: 'moneypay_pay',
+            reference,
+            fromCurrency: upper,
+            toCurrency: upper,
+            amountFrom: safeAmount,
+            amountTo: safeAmount,
+            amountAoa: aoaVal,
+            amountUsdt: usdVal,
+            grossUsdt: usdVal,
+            rateApplied: 1,
+            feePctApplied: 0,
+            feeAoa: 0,
+            feeUsdt: 0,
+            totalCharged: safeAmount,
+            netAmount: safeAmount,
+            beneficiaryName: `${recipientMaskedName} (Pay ID: ${recipientPayId})`,
+            proofNote: cleanNote || `Transferência instantânea MONEY PAY Pay (0% taxa)`,
+            status: 'completed',
+            idempotencyKey: idemKey,
+            notes: `Destinatário Pay ID: ${recipientPayId}${cleanNote ? ` · ${cleanNote}` : ''}`.slice(0, 300),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+          trx.set(doc(db, 'transactions', txId), txRecord);
+
+          const senderMasked = maskPersonName(curSender.fullName || curSender.email);
+          const senderPay = curSender.payId || 'MONEYPAY';
+
+          // 3. Immutable Double-Entry Ledger: DEBIT (Sender)
+          trx.set(debitLedgerRef, {
+            id: idemKey,
+            operationId: txId,
+            entryType: 'pay_transfer',
+            direction: 'DEBIT',
+            channel: 'PAY',
+            debitAccount: `customer:${user.uid}:available:${upper}`,
+            creditAccount: `customer:${recipientUid}:available:${upper}`,
+            asset: upper,
+            amount: safeAmount,
+            environment,
+            reference,
+            ownerId: user.uid,
+            description: `Envio MONEY PAY Pay para ${recipientMaskedName} (${recipientPayId})${cleanNote ? ` · ${cleanNote}` : ''}`.slice(0, 300),
+            actorUid: user.uid,
+            actorEmail: (user.email || curSender.email).slice(0, 160),
+            createdAt: serverTimestamp(),
+          });
+
+          // 4. Immutable Double-Entry Ledger: CREDIT (Recipient)
+          trx.set(creditLedgerRef, {
+            id: `${idemKey}_credit`,
+            operationId: txId,
+            entryType: 'pay_transfer',
+            direction: 'CREDIT',
+            channel: 'PAY',
+            debitAccount: `customer:${user.uid}:available:${upper}`,
+            creditAccount: `customer:${recipientUid}:available:${upper}`,
+            asset: upper,
+            amount: safeAmount,
+            environment,
+            reference,
+            ownerId: recipientUid,
+            description: `Recebido via MONEY PAY Pay de ${senderMasked} (${senderPay})${cleanNote ? ` · ${cleanNote}` : ''}`.slice(0, 300),
+            actorUid: user.uid,
+            actorEmail: (user.email || curSender.email).slice(0, 160),
+            createdAt: serverTimestamp(),
+          });
+        });
+
+        await Promise.all([
+          createNotification(
+            user.uid,
+            'Envio MONEY PAY Pay concluído',
+            `Enviaste ${safeAmount} ${upper} para ${recipientMaskedName} (${recipientPayId}) com taxa 0%. Ref: ${reference}`,
+            'withdrawal',
+          ),
+          createNotification(
+            recipientUid,
+            'Recebeste via MONEY PAY Pay',
+            `Entrada instantânea de ${safeAmount} ${upper} na tua carteira. Ref: ${reference}`,
+            'deposit',
+          ),
+        ]);
+        await writeAuditLog('PAY_TRANSFER', `transactions/${txId}`, `${safeAmount} ${upper} -> ${recipientUid}`);
+        pushToast({
+          type: 'success',
+          title: 'Transferência enviada na hora',
+          description: `${safeAmount} ${upper} enviados para ${recipientMaskedName} sem taxas.`,
+        });
+        return { ok: true, txId, reference };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Erro ao processar transferência.';
+        if (msg === 'DUPLICATE_IDEMPOTENCY') {
+          return { ok: false, error: 'Transferência duplicada bloqueada por idempotência.' };
+        }
+        return { ok: false, error: msg };
+      }
+    },
+    [user, profile, environment, exchangeConfig, createNotification, writeAuditLog, pushToast],
   );
 
   const addSavedWallet = useCallback(
@@ -2317,13 +3557,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           preferredLang,
           updatedAt: serverTimestamp(),
         });
+        if (profile?.payId && profile?.email) {
+          await setDoc(
+            doc(db, 'payDirectory', user.uid),
+            {
+              uid: user.uid,
+              payId: profile.payId,
+              emailLower: profile.email.toLowerCase(),
+              maskedName: maskPersonName(fullName.trim() || profile.email),
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true },
+          ).catch(() => undefined);
+        }
         setLang(preferredLang);
         pushToast({ type: 'success', title: 'Perfil atualizado.' });
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, `users/${user.uid}`);
       }
     },
-    [user, setLang, pushToast],
+    [user, profile, setLang, pushToast],
   );
 
   const submitKyc = useCallback(
@@ -2547,8 +3800,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
           if (!existingSnap.exists()) {
             const createRole = bootstrapped ? ('super_admin' as const) : ('customer' as const);
+            const generatedPay = profile?.payId || generatePayId();
             const createPayload = {
               uid: activeUser.uid,
+              payId: generatedPay,
               fullName: safeFullName,
               email: resolvedEmail,
               phone: safePhone,
@@ -2764,29 +4019,69 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       subject: string;
       category: TicketCategory;
       message: string;
-    }): Promise<boolean> => {
-      if (!user || !profile) return false;
+    }): Promise<string | null> => {
+      if (!user || !profile) return null;
       const id = makeSafeId('tkt');
+      const firstMsgId = makeSafeId('msg');
+      const cleanMessage = message.trim().slice(0, 1000);
       try {
         await setDoc(doc(db, 'supportTickets', id), {
           id,
           ownerId: user.uid,
+          userId: user.uid,
           ownerName: profile.fullName,
           ownerEmail: profile.email,
+          userEmail: profile.email,
           subject: subject.trim().slice(0, 120),
           category,
-          message: message.trim().slice(0, 1000),
+          message: cleanMessage,
           status: 'open',
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
-        pushToast({ type: 'success', title: 'Pedido de suporte enviado.' });
-        return true;
+        await setDoc(doc(db, 'supportTickets', id, 'messages', firstMsgId), {
+          id: firstMsgId,
+          sender: 'user',
+          text: cleanMessage,
+          timestamp: serverTimestamp(),
+        });
+        pushToast({ type: 'success', title: 'Atendimento iniciado com sucesso.' });
+        return id;
       } catch (error) {
         handleFirestoreError(error, OperationType.CREATE, `supportTickets/${id}`);
+        return null;
       }
     },
     [user, profile, pushToast],
+  );
+
+  const replyToSupportTicket = useCallback(
+    async (ticketId: string, replyText: string): Promise<boolean> => {
+      if (!user) return false;
+      const clean = replyText.trim().slice(0, 1500);
+      if (!clean) return false;
+      const existing = tickets.find((t) => t.id === ticketId);
+      if (!existing) return false;
+
+      const msgId = makeSafeId('msg');
+      try {
+        await setDoc(doc(db, 'supportTickets', ticketId, 'messages', msgId), {
+          id: msgId,
+          sender: 'user',
+          text: clean,
+          timestamp: serverTimestamp(),
+        });
+        await updateDoc(doc(db, 'supportTickets', ticketId), {
+          ...(existing.status === 'closed' || existing.status === 'resolved' ? { status: 'open' as TicketStatus } : {}),
+          updatedAt: serverTimestamp(),
+        });
+        return true;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `supportTickets/${ticketId}`);
+        return false;
+      }
+    },
+    [user, tickets],
   );
 
   const requestRefundForTx = useCallback(
@@ -2871,6 +4166,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     },
     [isAdmin, user, exchangeConfig, writeAuditLog, refreshAdminData, pushToast],
+  );
+
+  const updatePlatformRates = useCallback(
+    async (spreadPercent: number, active = true) => {
+      if (!isSuperAdmin || !user) {
+        pushToast({ type: 'error', title: 'Acesso restrito ao Super Administrador.' });
+        return;
+      }
+      const safeSpread = Math.max(0, Math.min(20, Number(spreadPercent) || 0));
+      try {
+        const payload: PlatformRatesConfig = {
+          spreadPercent: safeSpread,
+          active,
+          updatedBy: user.email || user.uid,
+          updatedAt: serverTimestamp(),
+        };
+        await setDoc(doc(db, 'platformSettings', 'rates'), payload, { merge: true });
+        setPlatformRates((prev) => ({ ...prev, ...payload }));
+        await writeAuditLog('UPDATE_PLATFORM_RATES', 'platformSettings/rates', `spreadPercent=${safeSpread}%`);
+        pushToast({ type: 'success', title: `Spread do motor de cartão atualizado (${safeSpread}%).` });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, 'platformSettings/rates');
+      }
+    },
+    [isSuperAdmin, user, writeAuditLog, pushToast],
   );
 
   const updateNetworkConfig = useCallback(
@@ -2995,37 +4315,64 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     async (ticketId: string, status: TicketStatus, adminReply: string) => {
       if (!isAdmin) return;
       try {
-        await updateDoc(doc(db, 'supportTickets', ticketId), {
+        const ticketRef = doc(db, 'supportTickets', ticketId);
+        const snap = await getDoc(ticketRef);
+        const existing = snap.data() as SupportTicket | undefined;
+        const cleanReply = adminReply.trim().slice(0, 1500);
+
+        if (cleanReply) {
+          const msgId = makeSafeId('msg');
+          await setDoc(doc(db, 'supportTickets', ticketId, 'messages', msgId), {
+            id: msgId,
+            sender: 'admin',
+            text: cleanReply,
+            timestamp: serverTimestamp(),
+          });
+        }
+
+        await updateDoc(ticketRef, {
           status,
-          adminReply: adminReply.trim().slice(0, 1000),
+          ...(cleanReply ? { adminReply: cleanReply.slice(0, 1000) } : {}),
           updatedAt: serverTimestamp(),
         });
+        if (existing?.ownerId && cleanReply) {
+          await createNotification(
+            existing.ownerId,
+            'Resposta do Suporte MONEY PAY',
+            `Nova resposta em "${existing.subject.slice(0, 35)}": ${cleanReply.slice(0, 90)}`,
+            'system',
+          );
+        }
         await writeAuditLog('ADMIN_TICKET', `supportTickets/${ticketId}`, status);
         await refreshAdminData();
-        pushToast({ type: 'success', title: 'Resposta enviada.' });
+        pushToast({
+          type: 'success',
+          title: cleanReply ? 'Resposta enviada em tempo real.' : 'Estado do atendimento atualizado.',
+        });
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, `supportTickets/${ticketId}`);
       }
     },
-    [isAdmin, writeAuditLog, refreshAdminData, pushToast],
+    [isAdmin, writeAuditLog, refreshAdminData, createNotification, pushToast],
   );
 
   const adminUpdateUserKyc = useCallback(
     async (targetUid: string, status: KycStatus) => {
       if (!isAdmin) return;
       try {
+        const isApproved = status === 'verified' || status === 'approved';
         const updatePayload: Record<string, unknown> = {
           kycStatus: status,
           updatedAt: serverTimestamp(),
         };
-        if (status === 'verified') {
+        if (isApproved) {
           updatePayload.cardStatus = 'pending_issuance';
         }
         await updateDoc(doc(db, 'users', targetUid), updatePayload);
         await createNotification(
           targetUid,
-          status === 'verified' ? 'KYC aprovado' : 'Atualização KYC',
-          status === 'verified'
+          isApproved ? 'KYC aprovado' : 'Atualização KYC',
+          isApproved
             ? 'Identidade aprovada! O teu cartão digital MONEY PAY já está disponível no painel.'
             : `Estado do teu KYC: ${status}.`,
           'security',
@@ -3048,9 +4395,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     ) => {
       if (!isAdmin) return;
       try {
+        const cleanLast4 = options?.last4 ? options.last4.replace(/\D/g, '').slice(-4) : undefined;
         await updateDoc(doc(db, 'users', targetUid), {
           cardStatus,
-          ...(options?.last4 !== undefined ? { cardLast4: options.last4.replace(/\D/g, '').slice(-4) } : {}),
+          cardFrozen: cardStatus === 'frozen',
+          ...(cleanLast4 !== undefined ? { cardLast4: cleanLast4 } : {}),
           ...(options?.expiry !== undefined ? { cardExpiry: options.expiry.slice(0, 10) } : {}),
           ...(options?.issuerAuthorized !== undefined ? { cardIssuerAuthorized: options.issuerAuthorized } : {}),
           updatedAt: serverTimestamp(),
@@ -4262,381 +5611,1552 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [hasPermission, isSuperAdmin, user, writeAuditLog, refreshAdminData, pushToast],
   );
 
-  // --- Mercado P2P Operations ---
-  const getP2PAuthHeader = useCallback(async (): Promise<Record<string, string>> => {
-    if (!user) return {};
-    try {
-      const token = await user.getIdToken();
-      return { Authorization: `Bearer ${token}` };
-    } catch {
-      return {};
-    }
-  }, [user]);
-
-  const fetchP2POffers = useCallback(
-    async (filters?: { type?: 'buy' | 'sell'; asset?: string; bank?: string }) => {
-      try {
-        const params = new URLSearchParams();
-        if (filters?.type) params.set('type', filters.type);
-        if (filters?.asset) params.set('asset', filters.asset);
-        if (filters?.bank) params.set('bank', filters.bank);
-        const res = await fetch(`/api/p2p/offers?${params.toString()}`);
-        const data = await res.json();
-        if (data.ok && Array.isArray(data.offers)) {
-          setP2POffers(data.offers);
-          return data.offers;
-        }
-        return [];
-      } catch {
-        return [];
-      }
-    },
-    [],
-  );
-
-  const fetchUserP2POrders = useCallback(async () => {
-    if (!user) return [];
-    try {
-      const authHeader = await getP2PAuthHeader();
-      const res = await fetch('/api/p2p/orders', { headers: authHeader });
-      const data = await res.json();
-      if (data.ok && Array.isArray(data.orders)) {
-        setUserP2POrders(data.orders);
-        return data.orders;
-      }
-      return [];
-    } catch {
-      return [];
-    }
-  }, [user, getP2PAuthHeader]);
-
+  // --- Mercado P2P Operations (Firestore + Atomic Escrow runTransaction) ---
   const createP2POffer = useCallback(
     async (data: {
       type: 'buy' | 'sell';
-      asset: 'USDT' | 'USD' | 'BTC';
-      priceAoa: number;
+      asset: P2PAsset;
+      fiatCurrency: P2PFiatCurrency;
+      price: number;
       totalAmount: number;
-      minAoa: number;
-      maxAoa: number;
+      minLimit: number;
+      maxLimit: number;
       paymentMethods: P2PPaymentMethodItem[];
-      paymentTimeLimitMin?: number;
+      paymentDetails: string;
       terms?: string;
-    }) => {
-      if (!user) return { ok: false, error: 'Inicie sessão para criar anúncios.' };
-      try {
-        const authHeader = await getP2PAuthHeader();
-        const res = await fetch('/api/p2p/offers', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...authHeader },
-          body: JSON.stringify({
-            ...data,
-            creatorName: profile?.fullName || user.email?.split('@')[0] || 'Comerciante P2P',
-            environment,
-          }),
-        });
-        const json = await res.json();
-        if (json.ok && json.offer) {
-          setP2POffers((prev) => [json.offer, ...prev]);
-          pushToast({
-            type: 'success',
-            title: 'Anúncio P2P Criado',
-            description: 'O seu anúncio está ativo no livro de ordens.',
-          });
-          return { ok: true, offer: json.offer };
+    }): Promise<{ ok: boolean; offer?: P2POffer; error?: string }> => {
+      if (!user || !profile) return { ok: false, error: 'Inicie sessão para publicar anúncios.' };
+      if (profile.kycStatus !== 'approved' && profile.kycStatus !== 'verified') {
+        const err = 'Apenas utilizadores com KYC aprovado podem publicar anúncios no Mercado P2P.';
+        pushToast({ type: 'warning', title: 'KYC necessário', description: err });
+        return { ok: false, error: err };
+      }
+      const safePrice = Number(Number(data.price).toFixed(2));
+      const safeTotal = Number(Number(data.totalAmount).toFixed(2));
+      const safeMin = Number(Number(data.minLimit).toFixed(2));
+      const safeMax = Number(Number(data.maxLimit).toFixed(2));
+      if (safePrice <= 0 || safeTotal <= 0 || safeMin <= 0 || safeMax < safeMin) {
+        return { ok: false, error: 'Preços ou limites inválidos.' };
+      }
+      if (data.type === 'sell') {
+        const avail = getWalletBalance(profile, data.asset);
+        if (avail < safeTotal) {
+          const err = `Saldo insuficiente em ${data.asset} (${avail} disponíveis) para garantir ${safeTotal} ${data.asset}.`;
+          pushToast({ type: 'error', title: 'Saldo insuficiente', description: err });
+          return { ok: false, error: err };
         }
-        return { ok: false, error: json.error || 'Falha ao criar anúncio.' };
-      } catch (e: any) {
-        return { ok: false, error: e.message || 'Erro de rede.' };
+      }
+
+      const offerId = makeSafeId('p2poff');
+      const offerDoc: P2POffer = {
+        id: offerId,
+        creatorId: user.uid,
+        creatorName: (profile.fullName || user.email?.split('@')[0] || 'Comerciante').slice(0, 120),
+        creatorEmail: (profile.email || user.email || '').slice(0, 160),
+        type: data.type,
+        asset: data.asset,
+        fiatCurrency: data.fiatCurrency,
+        price: safePrice,
+        totalAmount: safeTotal,
+        availableAmount: safeTotal,
+        minLimit: safeMin,
+        maxLimit: safeMax,
+        paymentMethods: data.paymentMethods.slice(0, 4),
+        paymentDetails: data.paymentDetails.trim().slice(0, 500),
+        paymentTimeLimitMin: 15,
+        ...(data.terms?.trim() ? { terms: data.terms.trim().slice(0, 400) } : {}),
+        status: 'active',
+        environment,
+        tradesCount: 0,
+        completionRate: 100,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+
+      try {
+        await setDoc(doc(db, 'p2pOffers', offerId), offerDoc);
+        pushToast({
+          type: 'success',
+          title: 'Anúncio P2P publicado',
+          description: `${safeTotal} ${data.asset} a ${safePrice} ${data.fiatCurrency}.`,
+        });
+        return { ok: true, offer: offerDoc };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Erro ao publicar anúncio P2P.';
+        pushToast({ type: 'error', title: 'Erro ao publicar', description: msg });
+        return { ok: false, error: msg };
       }
     },
-    [user, profile, environment, getP2PAuthHeader, pushToast],
+    [user, profile, environment, pushToast],
   );
 
   const updateP2POfferStatus = useCallback(
-    async (offerId: string, status: 'active' | 'paused' | 'cancelled') => {
+    async (offerId: string, status: 'active' | 'paused' | 'cancelled'): Promise<{ ok: boolean; error?: string }> => {
       if (!user) return { ok: false, error: 'Sessão necessária.' };
       try {
-        const authHeader = await getP2PAuthHeader();
-        const res = await fetch(`/api/p2p/offers/${offerId}/status`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json', ...authHeader },
-          body: JSON.stringify({ status }),
+        await updateDoc(doc(db, 'p2pOffers', offerId), {
+          status,
+          updatedAt: serverTimestamp(),
         });
-        const json = await res.json();
-        if (json.ok) {
-          await fetchP2POffers();
-          pushToast({ type: 'info', title: 'Estado do anúncio atualizado.' });
-          return { ok: true };
-        }
-        return { ok: false, error: json.error };
-      } catch (e: any) {
-        return { ok: false, error: e.message };
+        pushToast({ type: 'info', title: 'Estado do anúncio atualizado.' });
+        return { ok: true };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Falha ao atualizar anúncio.';
+        return { ok: false, error: msg };
       }
     },
-    [user, getP2PAuthHeader, fetchP2POffers, pushToast],
+    [user, pushToast],
   );
 
   const openP2POrder = useCallback(
-    async (params: {
+    async ({
+      offerId,
+      amountCrypto,
+      paymentMethodIndex = 0,
+      idempotencyKey,
+    }: {
       offerId: string;
-      orderType: 'buy' | 'sell';
-      amountCrypto?: number;
-      amountAoa?: number;
+      amountCrypto: number;
       paymentMethodIndex?: number;
-      takerPaymentMethod?: P2PPaymentMethodItem;
-    }) => {
-      if (!user) return { ok: false, error: 'Inicie sessão para negociar.' };
-      try {
-        const authHeader = await getP2PAuthHeader();
-        const res = await fetch('/api/p2p/orders', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...authHeader },
-          body: JSON.stringify({
-            ...params,
-            takerName: profile?.fullName || user.email?.split('@')[0] || 'Utilizador P2P',
-            idempotencyKey: `p2p_ord_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-          }),
-        });
-        const json = await res.json();
-        if (json.ok && json.order) {
-          setUserP2POrders((prev) => [json.order, ...prev.filter((o) => o.id !== json.order.id)]);
-          pushToast({
-            type: 'success',
-            title: 'Ordem P2P Aberta!',
-            description: 'Garantia bloqueada no Escrow. O temporizador de 20 minutos foi iniciado.',
-          });
-          return { ok: true, order: json.order };
-        }
-        return { ok: false, error: json.error || 'Falha ao abrir ordem.' };
-      } catch (e: any) {
-        return { ok: false, error: e.message || 'Erro de comunicação.' };
+      idempotencyKey?: string;
+    }): Promise<{ ok: boolean; order?: P2POrder; error?: string }> => {
+      if (!user || !profile) return { ok: false, error: 'Inicie sessão para negociar.' };
+      const safeCrypto = Number(Number(amountCrypto).toFixed(2));
+      if (!Number.isFinite(safeCrypto) || safeCrypto <= 0) {
+        return { ok: false, error: 'Quantidade de criptomoeda inválida.' };
       }
-    },
-    [user, profile, getP2PAuthHeader, pushToast],
-  );
 
-  const getP2POrder = useCallback(
-    async (orderId: string) => {
-      if (!user) return null;
+      const idemKey = (idempotencyKey || makeSafeId('p2p_hold')).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 88);
+      const orderId = makeSafeId('p2pord');
+      const welcomeMsgId = makeSafeId('p2pmsg');
+      const expiresAtMs = Date.now() + 15 * 60 * 1000;
+      const expiresAt = new Date(expiresAtMs).toISOString();
+
+      let createdOrder: P2POrder | null = null;
+
       try {
-        const authHeader = await getP2PAuthHeader();
-        const res = await fetch(`/api/p2p/orders/${orderId}`, {
-          headers: authHeader,
+        await runTransaction(db, async (trx) => {
+          const ledgerRef = doc(db, 'ledgerEntries', idemKey);
+          if ((await trx.get(ledgerRef)).exists()) {
+            throw new Error('DUPLICATE_IDEMPOTENCY');
+          }
+
+          const offerRef = doc(db, 'p2pOffers', offerId);
+          const offerSnap = await trx.get(offerRef);
+          if (!offerSnap.exists()) throw new Error('Anúncio não encontrado.');
+          const offer = offerSnap.data() as P2POffer;
+
+          if (offer.status !== 'active') throw new Error('Este anúncio já não está ativo.');
+          if (offer.creatorId === user.uid) throw new Error('Não pode negociar o seu próprio anúncio.');
+          if (safeCrypto > offer.availableAmount) {
+            throw new Error(`Quantidade disponível insuficiente (${offer.availableAmount} ${offer.asset}).`);
+          }
+
+          const fiatAmount = Number((safeCrypto * offer.price).toFixed(2));
+          if (fiatAmount < offer.minLimit || fiatAmount > offer.maxLimit) {
+            throw new Error(
+              `O montante (${fiatAmount} ${offer.fiatCurrency}) deve estar entre ${offer.minLimit} e ${offer.maxLimit} ${offer.fiatCurrency}.`,
+            );
+          }
+
+          const takerIsBuying = offer.type === 'sell';
+          const buyerId = takerIsBuying ? user.uid : offer.creatorId;
+          const buyerName = takerIsBuying
+            ? (profile.fullName || user.email?.split('@')[0] || 'Comprador').slice(0, 120)
+            : offer.creatorName;
+          const sellerId = takerIsBuying ? offer.creatorId : user.uid;
+          const sellerName = takerIsBuying
+            ? offer.creatorName
+            : (profile.fullName || user.email?.split('@')[0] || 'Vendedor').slice(0, 120);
+
+          const balField = offer.asset === 'USDC' ? 'balanceUsdc' : 'balanceUsdt';
+          const sellerRef = doc(db, 'users', sellerId);
+
+          if (sellerId === user.uid) {
+            const sellerSnap = await trx.get(sellerRef);
+            if (!sellerSnap.exists()) throw new Error('Carteira do vendedor não encontrada.');
+            const sellerData = sellerSnap.data() as UserProfile;
+            const curAvail = getWalletBalance(sellerData, offer.asset);
+            if (curAvail < safeCrypto) {
+              throw new Error(`Saldo disponível insuficiente (${curAvail} ${offer.asset}) para bloquear no Escrow.`);
+            }
+            const curLockedMap = { ...(sellerData.lockedBalances || {}) };
+            const curLocked = Number(curLockedMap[offer.asset] ?? 0);
+            curLockedMap[offer.asset] = Number((curLocked + safeCrypto).toFixed(2));
+            trx.update(sellerRef, {
+              [balField]: Number((curAvail - safeCrypto).toFixed(2)),
+              lockedBalances: curLockedMap,
+              lastP2pOrderId: orderId,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            trx.update(sellerRef, {
+              [balField]: increment(-safeCrypto),
+              [`lockedBalances.${offer.asset}`]: increment(safeCrypto),
+              lastP2pOrderId: orderId,
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          const nextAvailable = Number(Math.max(0, offer.availableAmount - safeCrypto).toFixed(2));
+          trx.update(offerRef, {
+            availableAmount: nextAvailable,
+            tradesCount: (offer.tradesCount || 0) + 1,
+            ...(nextAvailable <= 0 ? { status: 'completed' } : {}),
+            updatedAt: serverTimestamp(),
+          });
+
+          const chosenPm = offer.paymentMethods[paymentMethodIndex] || offer.paymentMethods[0];
+          const orderDoc: P2POrder = {
+            id: orderId,
+            offerId: offer.id,
+            orderType: takerIsBuying ? 'buy' : 'sell',
+            asset: offer.asset,
+            fiatCurrency: offer.fiatCurrency,
+            cryptoAmount: safeCrypto,
+            price: offer.price,
+            fiatAmount,
+            buyerId,
+            buyerName,
+            sellerId,
+            sellerName,
+            paymentMethod: chosenPm,
+            paymentDetails: offer.paymentDetails || `${chosenPm.bankName} · ${chosenPm.accountHolder}`,
+            status: 'AWAITING_PAYMENT',
+            expiresAtMs,
+            expiresAt,
+            idempotencyKey: idemKey,
+            escrowHoldLedgerId: idemKey,
+            environment: offer.environment || environment,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+          createdOrder = orderDoc;
+          trx.set(doc(db, 'p2pOrders', orderId), orderDoc);
+
+          // Immutable Ledger LOCK entry (channel: 'P2P')
+          trx.set(ledgerRef, {
+            id: idemKey,
+            operationId: orderId,
+            entryType: 'p2p_escrow_hold',
+            direction: 'LOCK',
+            channel: 'P2P',
+            debitAccount: `customer:${sellerId}:available:${offer.asset}`,
+            creditAccount: `customer:${sellerId}:locked:${offer.asset}`,
+            asset: offer.asset,
+            amount: safeCrypto,
+            environment: offer.environment || environment,
+            reference: orderId,
+            ownerId: sellerId,
+            description: `Bloqueio Escrow P2P de ${safeCrypto} ${offer.asset} (Ordem ${orderId})`.slice(0, 300),
+            actorUid: user.uid,
+            actorEmail: (user.email || profile.email).slice(0, 160),
+            createdAt: serverTimestamp(),
+          });
+
+          // Initial system message in p2pOrders/{orderId}/messages
+          trx.set(doc(db, 'p2pOrders', orderId, 'messages', welcomeMsgId), {
+            id: welcomeMsgId,
+            orderId,
+            senderId: 'system',
+            senderName: 'Escrow MONEY PAY',
+            isSystem: true,
+            text: `Ordem aberta (${safeCrypto} ${offer.asset} por ${fiatAmount} ${offer.fiatCurrency}). Os fundos do vendedor foram bloqueados no Escrow. O comprador tem 15 minutos para efetuar o pagamento via ${chosenPm.code} e clicar em "Já Paguei".`,
+            createdAt: serverTimestamp(),
+          });
         });
-        const json = await res.json();
-        if (json.ok && json.order) {
-          return json.order as P2POrder;
+
+        const counterpartyId = createdOrder ? (createdOrder as P2POrder).sellerId === user.uid ? (createdOrder as P2POrder).buyerId : (createdOrder as P2POrder).sellerId : '';
+        if (counterpartyId) {
+          await createNotification(
+            counterpartyId,
+            'Nova ordem P2P aberta',
+            `Ordem ${orderId}: ${safeCrypto} cripto bloqueados no Escrow por 15 min.`,
+            'system',
+          );
         }
-        return null;
-      } catch {
-        return null;
+        pushToast({
+          type: 'success',
+          title: 'Ordem P2P aberta com Escrow',
+          description: 'Cripto bloqueada automaticamente. Cronómetro de 15 minutos iniciado.',
+        });
+        return { ok: true, order: createdOrder || undefined };
+      } catch (err) {
+        const raw = err instanceof Error ? err.message : 'Erro ao abrir ordem P2P.';
+        const friendly =
+          raw === 'DUPLICATE_IDEMPOTENCY'
+            ? 'Ordem já processada anteriormente (idempotência).'
+            : raw.includes('permission-denied') || raw.includes('Missing or insufficient permissions')
+            ? 'O vendedor não possui saldo disponível suficiente ou o anúncio expirou.'
+            : raw;
+        pushToast({ type: 'error', title: 'Não foi possível abrir ordem', description: friendly });
+        return { ok: false, error: friendly };
       }
     },
-    [user, getP2PAuthHeader],
+    [user, profile, environment, createNotification, pushToast],
   );
 
   const markP2POrderPaid = useCallback(
-    async (orderId: string, proofRef?: string, proofUrl?: string) => {
-      if (!user) return { ok: false, error: 'Sessão necessária.' };
+    async (orderId: string, proofRef = ''): Promise<{ ok: boolean; error?: string }> => {
+      if (!user || !profile) return { ok: false, error: 'Sessão necessária.' };
+      const cleanProof = proofRef.trim().slice(0, 200);
       try {
-        const authHeader = await getP2PAuthHeader();
-        const res = await fetch(`/api/p2p/orders/${orderId}/paid`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...authHeader },
-          body: JSON.stringify({ paymentProofRef: proofRef, paymentProofUrl: proofUrl }),
+        const orderRef = doc(db, 'p2pOrders', orderId);
+        const snap = await getDoc(orderRef);
+        if (!snap.exists()) return { ok: false, error: 'Ordem não encontrada.' };
+        const ord = snap.data() as P2POrder;
+        if (ord.buyerId !== user.uid) return { ok: false, error: 'Apenas o comprador pode marcar como pago.' };
+        if (ord.status !== 'AWAITING_PAYMENT') return { ok: false, error: 'Estado da ordem inválido para confirmar pagamento.' };
+
+        await updateDoc(orderRef, {
+          status: 'PAID_CONFIRMED',
+          ...(cleanProof ? { paymentProofRef: cleanProof } : {}),
+          paidAt: new Date().toISOString(),
+          updatedAt: serverTimestamp(),
         });
-        const json = await res.json();
-        if (json.ok && json.order) {
-          setUserP2POrders((prev) => prev.map((o) => (o.id === orderId ? json.order : o)));
-          pushToast({
-            type: 'success',
-            title: 'Pagamento Notificado',
-            description: 'O vendedor foi notificado para conferir o extrato bancário e libertar o Escrow.',
-          });
-          return { ok: true, order: json.order };
-        }
-        return { ok: false, error: json.error };
-      } catch (e: any) {
-        return { ok: false, error: e.message };
+
+        const msgId = makeSafeId('p2pmsg');
+        await setDoc(doc(db, 'p2pOrders', orderId, 'messages', msgId), {
+          id: msgId,
+          orderId,
+          senderId: 'system',
+          senderName: 'Escrow MONEY PAY',
+          isSystem: true,
+          isProof: Boolean(cleanProof),
+          text: cleanProof
+            ? `O comprador marcou "Já Paguei" (Ref.: ${cleanProof}). O vendedor deve conferir o recebimento e clicar em "Liberar Cripto".`
+            : 'O comprador marcou "Já Paguei". O vendedor deve conferir o recebimento e clicar em "Liberar Cripto".',
+          createdAt: serverTimestamp(),
+        });
+
+        await createNotification(
+          ord.sellerId,
+          'Pagamento P2P notificado',
+          `O comprador marcou a ordem ${orderId} como paga. Confere o extrato antes de libertar.`,
+          'deposit',
+        );
+        pushToast({ type: 'success', title: 'Pagamento confirmado', description: 'Vendedor notificado para libertar a cripto.' });
+        return { ok: true };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Erro ao confirmar pagamento.';
+        pushToast({ type: 'error', title: 'Erro', description: msg });
+        return { ok: false, error: msg };
       }
     },
-    [user, getP2PAuthHeader, pushToast],
+    [user, profile, createNotification, pushToast],
   );
 
   const releaseP2POrderEscrow = useCallback(
-    async (orderId: string) => {
-      if (!user) return { ok: false, error: 'Sessão necessária.' };
+    async (orderId: string, idempotencyKey?: string): Promise<{ ok: boolean; error?: string }> => {
+      if (!user || !profile) return { ok: false, error: 'Sessão necessária.' };
+      const idemKey = (idempotencyKey || `p2p_rel_${orderId}`).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
+
       try {
-        const authHeader = await getP2PAuthHeader();
-        const res = await fetch(`/api/p2p/orders/${orderId}/release`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...authHeader },
-        });
-        const json = await res.json();
-        if (json.ok && json.order) {
-          setUserP2POrders((prev) => prev.map((o) => (o.id === orderId ? json.order : o)));
-          pushToast({
-            type: 'success',
-            title: 'Fundos Libertados do Escrow!',
-            description: 'Criptomoedas creditadas na carteira do comprador no Ledger com sucesso.',
+        let ordData: P2POrder | null = null;
+        await runTransaction(db, async (trx) => {
+          const debitRef = doc(db, 'ledgerEntries', `${idemKey}_debit`);
+          const creditRef = doc(db, 'ledgerEntries', `${idemKey}_credit`);
+          if ((await trx.get(debitRef)).exists()) throw new Error('DUPLICATE_IDEMPOTENCY');
+
+          const orderRef = doc(db, 'p2pOrders', orderId);
+          const orderSnap = await trx.get(orderRef);
+          if (!orderSnap.exists()) throw new Error('Ordem não encontrada.');
+          const ord = orderSnap.data() as P2POrder;
+          ordData = ord;
+
+          if (ord.sellerId !== user.uid) throw new Error('Apenas o vendedor pode libertar o Escrow.');
+          if (ord.status !== 'AWAITING_PAYMENT' && ord.status !== 'PAID_CONFIRMED') {
+            throw new Error('Esta ordem já foi encerrada ou está em disputa.');
+          }
+
+          const sellerRef = doc(db, 'users', ord.sellerId);
+          const sellerSnap = await trx.get(sellerRef);
+          if (!sellerSnap.exists()) throw new Error('Perfil do vendedor não encontrado.');
+          const sellerData = sellerSnap.data() as UserProfile;
+
+          const lockedMap = { ...(sellerData.lockedBalances || {}) };
+          const curLocked = Number(lockedMap[ord.asset] ?? 0);
+          if (curLocked + 0.0001 < ord.cryptoAmount) {
+            throw new Error('Saldo bloqueado insuficiente para libertação.');
+          }
+          lockedMap[ord.asset] = Number(Math.max(0, curLocked - ord.cryptoAmount).toFixed(2));
+
+          const buyerRef = doc(db, 'users', ord.buyerId);
+          const balField = ord.asset === 'USDC' ? 'balanceUsdc' : 'balanceUsdt';
+
+          // 1. Deduct from Seller lockedBalances
+          trx.update(sellerRef, {
+            lockedBalances: lockedMap,
+            lastP2pOrderId: orderId,
+            updatedAt: serverTimestamp(),
           });
-          return { ok: true, order: json.order };
+
+          // 2. Credit Buyer available balance
+          trx.update(buyerRef, {
+            [balField]: increment(ord.cryptoAmount),
+            updatedAt: serverTimestamp(),
+          });
+
+          // 3. Mark order RELEASED
+          trx.update(orderRef, {
+            status: 'RELEASED',
+            releasedAt: new Date().toISOString(),
+            updatedAt: serverTimestamp(),
+          });
+
+          // 4. Immutable DEBIT (Seller) & CREDIT (Buyer) in ledgerEntries
+          trx.set(debitRef, {
+            id: `${idemKey}_debit`,
+            operationId: orderId,
+            entryType: 'p2p_escrow_release',
+            direction: 'DEBIT',
+            channel: 'P2P',
+            debitAccount: `customer:${ord.sellerId}:locked:${ord.asset}`,
+            creditAccount: `customer:${ord.buyerId}:available:${ord.asset}`,
+            asset: ord.asset,
+            amount: ord.cryptoAmount,
+            environment: ord.environment,
+            reference: orderId,
+            ownerId: ord.sellerId,
+            description: `Libertação Escrow P2P enviada para ${ord.buyerName} (Ordem ${orderId})`.slice(0, 300),
+            actorUid: user.uid,
+            actorEmail: (user.email || profile.email).slice(0, 160),
+            createdAt: serverTimestamp(),
+          });
+
+          trx.set(creditRef, {
+            id: `${idemKey}_credit`,
+            operationId: orderId,
+            entryType: 'p2p_escrow_release',
+            direction: 'CREDIT',
+            channel: 'P2P',
+            debitAccount: `customer:${ord.sellerId}:locked:${ord.asset}`,
+            creditAccount: `customer:${ord.buyerId}:available:${ord.asset}`,
+            asset: ord.asset,
+            amount: ord.cryptoAmount,
+            environment: ord.environment,
+            reference: orderId,
+            ownerId: ord.buyerId,
+            description: `Cripto recebida via Escrow P2P de ${ord.sellerName} (Ordem ${orderId})`.slice(0, 300),
+            actorUid: user.uid,
+            actorEmail: (user.email || profile.email).slice(0, 160),
+            createdAt: serverTimestamp(),
+          });
+
+          const msgId = makeSafeId('p2pmsg');
+          trx.set(doc(db, 'p2pOrders', orderId, 'messages', msgId), {
+            id: msgId,
+            orderId,
+            senderId: 'system',
+            senderName: 'Escrow MONEY PAY',
+            isSystem: true,
+            text: `Escrow libertado! ${ord.cryptoAmount} ${ord.asset} creditados na carteira do comprador.`,
+            createdAt: serverTimestamp(),
+          });
+        });
+
+        if (ordData) {
+          await createNotification(
+            (ordData as P2POrder).buyerId,
+            'Cripto P2P recebida!',
+            `${(ordData as P2POrder).cryptoAmount} ${(ordData as P2POrder).asset} foram libertados para a tua carteira.`,
+            'deposit',
+          );
         }
-        return { ok: false, error: json.error };
-      } catch (e: any) {
-        return { ok: false, error: e.message };
+        pushToast({ type: 'success', title: 'Cripto libertada com sucesso', description: 'Registo gravado no Ledger imutável.' });
+        return { ok: true };
+      } catch (err) {
+        const raw = err instanceof Error ? err.message : 'Erro ao libertar fundos.';
+        const friendly = raw === 'DUPLICATE_IDEMPOTENCY' ? 'Escrow já libertado anteriormente.' : raw;
+        pushToast({ type: 'error', title: 'Falha ao libertar Escrow', description: friendly });
+        return { ok: false, error: friendly };
       }
     },
-    [user, getP2PAuthHeader, pushToast],
+    [user, profile, createNotification, pushToast],
   );
 
   const cancelP2POrder = useCallback(
-    async (orderId: string, reason?: string) => {
-      if (!user) return { ok: false, error: 'Sessão necessária.' };
+    async (orderId: string, reason = 'Cancelada pelo comprador.'): Promise<{ ok: boolean; error?: string }> => {
+      if (!user || !profile) return { ok: false, error: 'Sessão necessária.' };
+      const idemKey = `p2p_cnc_${orderId}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
+
       try {
-        const authHeader = await getP2PAuthHeader();
-        const res = await fetch(`/api/p2p/orders/${orderId}/cancel`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...authHeader },
-          body: JSON.stringify({ reason }),
-        });
-        const json = await res.json();
-        if (json.ok && json.order) {
-          setUserP2POrders((prev) => prev.map((o) => (o.id === orderId ? json.order : o)));
-          pushToast({
-            type: 'info',
-            title: 'Ordem Cancelada',
-            description: 'A ordem foi cancelada e os fundos de garantia reembolsados ao vendedor.',
+        await runTransaction(db, async (trx) => {
+          const unlockRef = doc(db, 'ledgerEntries', `${idemKey}_unlock`);
+          if ((await trx.get(unlockRef)).exists()) throw new Error('DUPLICATE_IDEMPOTENCY');
+
+          const orderRef = doc(db, 'p2pOrders', orderId);
+          const orderSnap = await trx.get(orderRef);
+          if (!orderSnap.exists()) throw new Error('Ordem não encontrada.');
+          const ord = orderSnap.data() as P2POrder;
+
+          if (ord.buyerId !== user.uid) throw new Error('Apenas o comprador pode cancelar antes de pagar.');
+          if (ord.status !== 'AWAITING_PAYMENT') throw new Error('Só é possível cancelar antes do pagamento.');
+
+          const offerRef = doc(db, 'p2pOffers', ord.offerId);
+          const offerSnap = await trx.get(offerRef);
+
+          const balField = ord.asset === 'USDC' ? 'balanceUsdc' : 'balanceUsdt';
+          trx.update(doc(db, 'users', ord.sellerId), {
+            [balField]: increment(ord.cryptoAmount),
+            [`lockedBalances.${ord.asset}`]: increment(-ord.cryptoAmount),
+            lastP2pOrderId: orderId,
+            updatedAt: serverTimestamp(),
           });
-          return { ok: true, order: json.order };
-        }
-        return { ok: false, error: json.error };
-      } catch (e: any) {
-        return { ok: false, error: e.message };
+
+          if (offerSnap.exists()) {
+            const off = offerSnap.data() as P2POffer;
+            trx.update(offerRef, {
+              availableAmount: Math.min(off.totalAmount, Number((off.availableAmount + ord.cryptoAmount).toFixed(2))),
+              status: 'active',
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          trx.update(orderRef, {
+            status: 'CANCELLED',
+            cancelledAt: new Date().toISOString(),
+            cancelledReason: reason.trim().slice(0, 300),
+            updatedAt: serverTimestamp(),
+          });
+
+          trx.set(unlockRef, {
+            id: `${idemKey}_unlock`,
+            operationId: orderId,
+            entryType: 'p2p_escrow_cancel',
+            direction: 'UNLOCK',
+            channel: 'P2P',
+            debitAccount: `customer:${ord.sellerId}:locked:${ord.asset}`,
+            creditAccount: `customer:${ord.sellerId}:available:${ord.asset}`,
+            asset: ord.asset,
+            amount: ord.cryptoAmount,
+            environment: ord.environment,
+            reference: orderId,
+            ownerId: ord.sellerId,
+            description: `Devolução Escrow P2P por cancelamento da ordem ${orderId}`.slice(0, 300),
+            actorUid: user.uid,
+            actorEmail: (user.email || profile.email).slice(0, 160),
+            createdAt: serverTimestamp(),
+          });
+
+          const msgId = makeSafeId('p2pmsg');
+          trx.set(doc(db, 'p2pOrders', orderId, 'messages', msgId), {
+            id: msgId,
+            orderId,
+            senderId: 'system',
+            senderName: 'Escrow MONEY PAY',
+            isSystem: true,
+            text: `Ordem cancelada. Os ${ord.cryptoAmount} ${ord.asset} foram devolvidos ao saldo disponível do vendedor.`,
+            createdAt: serverTimestamp(),
+          });
+        });
+
+        pushToast({ type: 'info', title: 'Ordem cancelada', description: 'Garantia devolvida ao vendedor.' });
+        return { ok: true };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Erro ao cancelar ordem.';
+        pushToast({ type: 'error', title: 'Erro ao cancelar', description: msg });
+        return { ok: false, error: msg };
       }
     },
-    [user, getP2PAuthHeader, pushToast],
+    [user, profile, pushToast],
   );
 
   const disputeP2POrder = useCallback(
-    async (orderId: string, reason: string) => {
-      if (!user) return { ok: false, error: 'Sessão necessária.' };
+    async (orderId: string, reason: string): Promise<{ ok: boolean; error?: string }> => {
+      if (!user || !profile) return { ok: false, error: 'Sessão necessária.' };
+      const cleanReason = reason.trim().slice(0, 500);
+      if (!cleanReason) return { ok: false, error: 'Descreva o motivo da disputa.' };
       try {
-        const authHeader = await getP2PAuthHeader();
-        const res = await fetch(`/api/p2p/orders/${orderId}/dispute`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...authHeader },
-          body: JSON.stringify({ reason }),
-        });
-        const json = await res.json();
-        if (json.ok && json.order) {
-          setUserP2POrders((prev) => prev.map((o) => (o.id === orderId ? json.order : o)));
-          pushToast({
-            type: 'warning',
-            title: 'Disputa Aberta',
-            description: 'Um mediador de conformidade da MONEY PAY foi acionado para análise.',
-          });
-          return { ok: true, order: json.order };
+        const orderRef = doc(db, 'p2pOrders', orderId);
+        const snap = await getDoc(orderRef);
+        if (!snap.exists()) return { ok: false, error: 'Ordem não encontrada.' };
+        const ord = snap.data() as P2POrder;
+        if (ord.buyerId !== user.uid && ord.sellerId !== user.uid) {
+          return { ok: false, error: 'Sem permissão nesta ordem.' };
         }
-        return { ok: false, error: json.error };
-      } catch (e: any) {
-        return { ok: false, error: e.message };
+        if (ord.status !== 'AWAITING_PAYMENT' && ord.status !== 'PAID_CONFIRMED') {
+          return { ok: false, error: 'Esta ordem já não permite abrir disputa.' };
+        }
+
+        await updateDoc(orderRef, {
+          status: 'DISPUTED',
+          disputedAt: new Date().toISOString(),
+          disputedBy: user.uid,
+          disputeReason: cleanReason,
+          updatedAt: serverTimestamp(),
+        });
+
+        const msgId = makeSafeId('p2pmsg');
+        await setDoc(doc(db, 'p2pOrders', orderId, 'messages', msgId), {
+          id: msgId,
+          orderId,
+          senderId: 'system',
+          senderName: 'Compliance MONEY PAY',
+          isSystem: true,
+          text: `Disputa aberta (${cleanReason}). A ordem foi encaminhada para o Painel Master Admin para decisão.`,
+          createdAt: serverTimestamp(),
+        });
+
+        const otherParty = ord.buyerId === user.uid ? ord.sellerId : ord.buyerId;
+        await createNotification(
+          otherParty,
+          'Disputa aberta em ordem P2P',
+          `A ordem ${orderId} entrou em disputa para mediação administrativa.`,
+          'security',
+        );
+        pushToast({ type: 'warning', title: 'Disputa aberta', description: 'Enviada para análise do Administrador.' });
+        return { ok: true };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Erro ao abrir disputa.';
+        pushToast({ type: 'error', title: 'Erro', description: msg });
+        return { ok: false, error: msg };
       }
     },
-    [user, getP2PAuthHeader, pushToast],
+    [user, profile, createNotification, pushToast],
   );
 
   const resolveP2PDispute = useCallback(
-    async (orderId: string, resolution: 'released_to_buyer' | 'refunded_to_seller', reason: string) => {
-      if (!user) return { ok: false, error: 'Sessão necessária.' };
-      try {
-        const authHeader = await getP2PAuthHeader();
-        const res = await fetch(`/api/p2p/orders/${orderId}/resolve-dispute`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...authHeader },
-          body: JSON.stringify({ resolution, reason }),
-        });
-        const json = await res.json();
-        if (json.ok && json.order) {
-          setUserP2POrders((prev) => prev.map((o) => (o.id === orderId ? json.order : o)));
-          pushToast({
-            type: 'success',
-            title: 'Disputa Resolvida',
-            description: 'Decisão de conformidade aplicada com sucesso.',
-          });
-          return { ok: true, order: json.order };
-        }
-        return { ok: false, error: json.error };
-      } catch (e: any) {
-        return { ok: false, error: e.message };
+    async (
+      orderId: string,
+      resolution: 'release_to_buyer' | 'refund_to_seller',
+      reason: string,
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if ((!isSuperAdmin && !isActiveStaff) || !user) {
+        return { ok: false, error: 'Apenas o Administrador pode resolver disputas.' };
       }
-    },
-    [user, getP2PAuthHeader, pushToast],
-  );
+      const idemKey = `p2p_dsp_${orderId}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
+      const adminEmail = (user.email || user.uid).slice(0, 160);
 
-  const fetchP2POrderMessages = useCallback(
-    async (orderId: string) => {
-      if (!user) return [];
       try {
-        const authHeader = await getP2PAuthHeader();
-        const res = await fetch(`/api/p2p/orders/${orderId}/messages`, {
-          headers: authHeader,
+        let ordData: P2POrder | null = null;
+        await runTransaction(db, async (trx) => {
+          const checkRef = doc(db, 'ledgerEntries', `${idemKey}_${resolution === 'release_to_buyer' ? 'debit' : 'unlock'}`);
+          if ((await trx.get(checkRef)).exists()) throw new Error('DUPLICATE_IDEMPOTENCY');
+
+          const orderRef = doc(db, 'p2pOrders', orderId);
+          const orderSnap = await trx.get(orderRef);
+          if (!orderSnap.exists()) throw new Error('Ordem não encontrada.');
+          const ord = orderSnap.data() as P2POrder;
+          ordData = ord;
+          if (ord.status !== 'DISPUTED') throw new Error('Apenas ordens em disputa podem ser resolvidas aqui.');
+
+          const sellerRef = doc(db, 'users', ord.sellerId);
+          const sellerSnap = await trx.get(sellerRef);
+          if (!sellerSnap.exists()) throw new Error('Perfil do vendedor não encontrado.');
+          const sellerData = sellerSnap.data() as UserProfile;
+
+          const lockedMap = { ...(sellerData.lockedBalances || {}) };
+          const curLocked = Number(lockedMap[ord.asset] ?? 0);
+          const moveAmt = Math.min(ord.cryptoAmount, curLocked > 0 ? curLocked : ord.cryptoAmount);
+          lockedMap[ord.asset] = Number(Math.max(0, curLocked - moveAmt).toFixed(2));
+          const balField = ord.asset === 'USDC' ? 'balanceUsdc' : 'balanceUsdt';
+
+          if (resolution === 'release_to_buyer') {
+            trx.update(sellerRef, {
+              lockedBalances: lockedMap,
+              lastP2pOrderId: orderId,
+              updatedAt: serverTimestamp(),
+            });
+            trx.update(doc(db, 'users', ord.buyerId), {
+              [balField]: increment(ord.cryptoAmount),
+              updatedAt: serverTimestamp(),
+            });
+            trx.update(orderRef, {
+              status: 'RELEASED',
+              releasedAt: new Date().toISOString(),
+              disputeResolution: 'release_to_buyer',
+              disputeResolvedBy: adminEmail,
+              updatedAt: serverTimestamp(),
+            });
+
+            trx.set(doc(db, 'ledgerEntries', `${idemKey}_debit`), {
+              id: `${idemKey}_debit`,
+              operationId: orderId,
+              entryType: 'p2p_escrow_release',
+              direction: 'DEBIT',
+              channel: 'P2P',
+              debitAccount: `customer:${ord.sellerId}:locked:${ord.asset}`,
+              creditAccount: `customer:${ord.buyerId}:available:${ord.asset}`,
+              asset: ord.asset,
+              amount: ord.cryptoAmount,
+              environment: ord.environment,
+              reference: orderId,
+              ownerId: ord.sellerId,
+              description: `Resolução de disputa Admin: libertado para ${ord.buyerName}`.slice(0, 300),
+              actorUid: user.uid,
+              actorEmail: adminEmail,
+              createdAt: serverTimestamp(),
+            });
+            trx.set(doc(db, 'ledgerEntries', `${idemKey}_credit`), {
+              id: `${idemKey}_credit`,
+              operationId: orderId,
+              entryType: 'p2p_escrow_release',
+              direction: 'CREDIT',
+              channel: 'P2P',
+              debitAccount: `customer:${ord.sellerId}:locked:${ord.asset}`,
+              creditAccount: `customer:${ord.buyerId}:available:${ord.asset}`,
+              asset: ord.asset,
+              amount: ord.cryptoAmount,
+              environment: ord.environment,
+              reference: orderId,
+              ownerId: ord.buyerId,
+              description: `Resolução de disputa Admin: crédito ${ord.cryptoAmount} ${ord.asset}`.slice(0, 300),
+              actorUid: user.uid,
+              actorEmail: adminEmail,
+              createdAt: serverTimestamp(),
+            });
+          } else {
+            const curAvail = getWalletBalance(sellerData, ord.asset);
+            trx.update(sellerRef, {
+              [balField]: Number((curAvail + moveAmt).toFixed(2)),
+              lockedBalances: lockedMap,
+              lastP2pOrderId: orderId,
+              updatedAt: serverTimestamp(),
+            });
+            const offerRef = doc(db, 'p2pOffers', ord.offerId);
+            const offerSnap = await trx.get(offerRef);
+            if (offerSnap.exists()) {
+              const off = offerSnap.data() as P2POffer;
+              trx.update(offerRef, {
+                availableAmount: Math.min(off.totalAmount, Number((off.availableAmount + ord.cryptoAmount).toFixed(2))),
+                status: 'active',
+                updatedAt: serverTimestamp(),
+              });
+            }
+            trx.update(orderRef, {
+              status: 'CANCELLED',
+              cancelledAt: new Date().toISOString(),
+              cancelledReason: reason.trim().slice(0, 300) || 'Devolvido ao vendedor por decisão Admin.',
+              disputeResolution: 'refund_to_seller',
+              disputeResolvedBy: adminEmail,
+              updatedAt: serverTimestamp(),
+            });
+
+            trx.set(doc(db, 'ledgerEntries', `${idemKey}_unlock`), {
+              id: `${idemKey}_unlock`,
+              operationId: orderId,
+              entryType: 'p2p_escrow_cancel',
+              direction: 'UNLOCK',
+              channel: 'P2P',
+              debitAccount: `customer:${ord.sellerId}:locked:${ord.asset}`,
+              creditAccount: `customer:${ord.sellerId}:available:${ord.asset}`,
+              asset: ord.asset,
+              amount: ord.cryptoAmount,
+              environment: ord.environment,
+              reference: orderId,
+              ownerId: ord.sellerId,
+              description: `Resolução de disputa Admin: devolvido ao vendedor ${ord.sellerName}`.slice(0, 300),
+              actorUid: user.uid,
+              actorEmail: adminEmail,
+              createdAt: serverTimestamp(),
+            });
+          }
+
+          const msgId = makeSafeId('p2pmsg');
+          trx.set(doc(db, 'p2pOrders', orderId, 'messages', msgId), {
+            id: msgId,
+            orderId,
+            senderId: 'admin',
+            senderName: 'Admin MONEY PAY',
+            isSystem: true,
+            text:
+              resolution === 'release_to_buyer'
+                ? `Disputa resolvida pelo Admin: ${ord.cryptoAmount} ${ord.asset} libertados para o comprador. (${reason || 'Comprovativo validado'})`
+                : `Disputa resolvida pelo Admin: ${ord.cryptoAmount} ${ord.asset} devolvidos ao vendedor. (${reason || 'Sem pagamento confirmado'})`,
+            createdAt: serverTimestamp(),
+          });
         });
-        const json = await res.json();
-        if (json.ok && Array.isArray(json.messages)) {
-          return json.messages as P2PMessage[];
+
+        if (ordData) {
+          const o = ordData as P2POrder;
+          await Promise.all([
+            createNotification(
+              o.buyerId,
+              'Disputa P2P resolvida',
+              resolution === 'release_to_buyer'
+                ? `Ordem ${orderId}: ${o.cryptoAmount} ${o.asset} libertados para a tua carteira.`
+                : `Ordem ${orderId}: devolvida ao vendedor após análise.`,
+              'security',
+            ),
+            createNotification(
+              o.sellerId,
+              'Disputa P2P resolvida',
+              resolution === 'refund_to_seller'
+                ? `Ordem ${orderId}: ${o.cryptoAmount} ${o.asset} devolvidos ao teu saldo disponível.`
+                : `Ordem ${orderId}: fundos libertados para o comprador.`,
+              'security',
+            ),
+          ]);
         }
-        return [];
-      } catch {
-        return [];
+        await writeAuditLog('RESOLVE_P2P_DISPUTE', `p2pOrders/${orderId}`, `${resolution}: ${reason}`);
+        pushToast({ type: 'success', title: 'Disputa P2P resolvida', description: 'Saldo e Ledger atualizados.' });
+        return { ok: true };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Erro ao resolver disputa.';
+        pushToast({ type: 'error', title: 'Erro na resolução', description: msg });
+        return { ok: false, error: msg };
       }
     },
-    [user, getP2PAuthHeader],
+    [isSuperAdmin, isActiveStaff, user, createNotification, writeAuditLog, pushToast],
   );
 
   const sendP2POrderMessage = useCallback(
-    async (orderId: string, text: string, attachmentUrl?: string, isProof?: boolean) => {
-      if (!user) return { ok: false, error: 'Sessão necessária.' };
+    async (orderId: string, text: string, isProof = false): Promise<{ ok: boolean; error?: string }> => {
+      if (!user || !profile) return { ok: false, error: 'Sessão necessária.' };
+      const clean = text.trim().slice(0, 1500);
+      if (!clean) return { ok: false, error: 'Escreva uma mensagem.' };
+      const msgId = makeSafeId('p2pmsg');
       try {
-        const authHeader = await getP2PAuthHeader();
-        const res = await fetch(`/api/p2p/orders/${orderId}/messages`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...authHeader },
-          body: JSON.stringify({
-            text,
-            attachmentUrl,
-            isProof,
-            senderName: profile?.fullName || user.email?.split('@')[0] || 'Utilizador',
-          }),
+        await setDoc(doc(db, 'p2pOrders', orderId, 'messages', msgId), {
+          id: msgId,
+          orderId,
+          senderId: user.uid,
+          senderName: (profile.fullName || user.email?.split('@')[0] || 'Utilizador').slice(0, 120),
+          text: clean,
+          isProof,
+          createdAt: serverTimestamp(),
         });
-        const json = await res.json();
-        if (json.ok && json.message) {
-          return { ok: true, message: json.message };
-        }
-        return { ok: false, error: json.error };
-      } catch (e: any) {
-        return { ok: false, error: e.message };
+        return { ok: true };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Erro ao enviar mensagem.';
+        return { ok: false, error: msg };
       }
     },
-    [user, profile, getP2PAuthHeader],
+    [user, profile],
+  );
+
+  // --- Loja Lifestyle (Gift Cards & eSIM Internacional) ---
+  const purchaseLifestyleItem = useCallback(
+    async ({
+      itemId,
+      itemTitle,
+      brand,
+      region,
+      category,
+      tierLabel,
+      currency,
+      priceAmount,
+      usdEquivalent,
+      idempotencyKey,
+    }: {
+      itemId: string;
+      itemTitle: string;
+      brand: string;
+      region: string;
+      category: LifestyleCategory;
+      tierLabel: string;
+      currency: LifestyleCurrency;
+      priceAmount: number;
+      usdEquivalent: number;
+      idempotencyKey?: string;
+    }): Promise<{ ok: boolean; order?: LifestyleOrder; error?: string }> => {
+      if (!user || !profile) return { ok: false, error: 'Sessão necessária.' };
+      const allowed: LifestyleCurrency[] = ['USDT', 'USDC', 'EUR', 'AOA'];
+      if (!allowed.includes(currency)) return { ok: false, error: 'Moeda não suportada.' };
+      const safePrice = Number(Number(priceAmount).toFixed(2));
+      if (!Number.isFinite(safePrice) || safePrice <= 0) return { ok: false, error: 'Preço inválido.' };
+
+      const idemKey = (idempotencyKey || makeSafeId('life_idem')).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 88);
+      const orderId = makeSafeId('life');
+      let created: LifestyleOrder | null = null;
+
+      try {
+        await runTransaction(db, async (trx) => {
+          const ledgerRef = doc(db, 'ledgerEntries', idemKey);
+          if ((await trx.get(ledgerRef)).exists()) throw new Error('DUPLICATE_IDEMPOTENCY');
+
+          const userRef = doc(db, 'users', user.uid);
+          const userSnap = await trx.get(userRef);
+          if (!userSnap.exists()) throw new Error('Perfil não encontrado.');
+          const curUser = userSnap.data() as UserProfile;
+
+          const curAvail = getWalletBalance(curUser, currency);
+          if (curAvail < safePrice) {
+            throw new Error(`Saldo insuficiente em ${currency}. Disponível: ${curAvail}.`);
+          }
+
+          const patch = buildWalletUpdate(curUser, currency, -safePrice, 0);
+          trx.update(userRef, {
+            ...patch,
+            updatedAt: serverTimestamp(),
+          });
+
+          const orderDoc: LifestyleOrder = {
+            id: orderId,
+            ownerId: user.uid,
+            ownerName: (curUser.fullName || profile.fullName).slice(0, 120),
+            ownerEmail: (curUser.email || profile.email).slice(0, 160),
+            itemId,
+            itemTitle: itemTitle.slice(0, 120),
+            brand: brand.slice(0, 60),
+            region: region.slice(0, 60),
+            category,
+            tierLabel: tierLabel.slice(0, 60),
+            currency,
+            priceAmount: safePrice,
+            usdEquivalent: Number(Number(usdEquivalent).toFixed(2)),
+            status: 'PROCESSING',
+            idempotencyKey: idemKey,
+            environment,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+          created = orderDoc;
+          trx.set(doc(db, 'lifestyleOrders', orderId), orderDoc);
+
+          // Immutable Ledger DEBIT entry (channel: 'LIFESTYLE')
+          trx.set(ledgerRef, {
+            id: idemKey,
+            operationId: orderId,
+            entryType: 'lifestyle_purchase',
+            direction: 'DEBIT',
+            channel: 'LIFESTYLE',
+            debitAccount: `customer:${user.uid}:available:${currency}`,
+            creditAccount: `platform:lifestyle_revenue:${currency}`,
+            asset: currency,
+            amount: safePrice,
+            environment,
+            reference: orderId,
+            ownerId: user.uid,
+            description: `Compra Lifestyle: ${itemTitle} (${tierLabel})`.slice(0, 300),
+            actorUid: user.uid,
+            actorEmail: (user.email || curUser.email).slice(0, 160),
+            createdAt: serverTimestamp(),
+          });
+        });
+
+        await createNotification(
+          user.uid,
+          'Pedido Lifestyle registado',
+          `${itemTitle} (${tierLabel}) pago com ${safePrice} ${currency}. Em processamento para entrega.`,
+          'system',
+        );
+        pushToast({
+          type: 'success',
+          title: 'Compra efetuada na Loja Lifestyle!',
+          description: 'O pedido está em processamento e o código/eSIM aparecerá no histórico.',
+        });
+        return { ok: true, order: created || undefined };
+      } catch (err) {
+        const raw = err instanceof Error ? err.message : 'Erro ao processar compra.';
+        const friendly = raw === 'DUPLICATE_IDEMPOTENCY' ? 'Compra já registada (idempotência).' : raw;
+        pushToast({ type: 'error', title: 'Erro na compra', description: friendly });
+        return { ok: false, error: friendly };
+      }
+    },
+    [user, profile, environment, createNotification, pushToast],
+  );
+
+  const adminDeliverLifestyleOrder = useCallback(
+    async (orderId: string, deliveryCode: string, deliveryNotes = ''): Promise<boolean> => {
+      if ((!isSuperAdmin && !isActiveStaff) || !user) return false;
+      const cleanCode = deliveryCode.trim().slice(0, 500);
+      if (!cleanCode) {
+        pushToast({ type: 'error', title: 'Insira o código do voucher ou link de ativação eSIM.' });
+        return false;
+      }
+      try {
+        const orderRef = doc(db, 'lifestyleOrders', orderId);
+        const snap = await getDoc(orderRef);
+        if (!snap.exists()) return false;
+        const ord = snap.data() as LifestyleOrder;
+
+        await updateDoc(orderRef, {
+          status: 'DELIVERED',
+          deliveryCode: cleanCode,
+          deliveryNotes: deliveryNotes.trim().slice(0, 600),
+          deliveredBy: (user.email || user.uid).slice(0, 160),
+          deliveredAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        await createNotification(
+          ord.ownerId,
+          `${ord.itemTitle} entregue!`,
+          `O teu pedido (${ord.tierLabel}) já tem o código/ativação disponível na Loja Lifestyle.`,
+          'deposit',
+        );
+        await writeAuditLog('DELIVER_LIFESTYLE_ORDER', `lifestyleOrders/${orderId}`, `${ord.brand} ${ord.tierLabel}`);
+        pushToast({ type: 'success', title: 'Pedido Lifestyle entregue', description: 'Código disponibilizado ao cliente.' });
+        return true;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `lifestyleOrders/${orderId}`);
+        return false;
+      }
+    },
+    [isSuperAdmin, isActiveStaff, user, createNotification, writeAuditLog, pushToast],
+  );
+
+  // --- Upload receipt/image to Cloudinary (unsigned preset moneypay_kyc / vq0qmpyp) ---
+  const uploadReceiptToCloudinary = useCallback(async (file: File, label = 'Comprovativo'): Promise<string> => {
+    const cloudName = import.meta.env.VITE_CLOUDINARY_CLOUD_NAME?.trim() || 'vq0qmpyp';
+    const uploadPreset = import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET?.trim() || 'moneypay_kyc';
+    if (!file.type.startsWith('image/')) {
+      throw new Error(`O ficheiro de "${label}" deve ser uma imagem (JPG, PNG ou WEBP).`);
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      throw new Error(`A imagem "${label}" excede o limite de 10 MB.`);
+    }
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('upload_preset', uploadPreset);
+    const res = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/image/upload`, {
+      method: 'POST',
+      body: formData,
+    });
+    const json = (await res.json().catch(() => null)) as { secure_url?: string; error?: { message?: string } } | null;
+    if (!res.ok || !json?.secure_url) {
+      throw new Error(json?.error?.message || `Falha ao enviar "${label}" para o servidor de imagens.`);
+    }
+    return json.secure_url;
+  }, []);
+
+  // --- Platform Settings: Wallets & Earn Config (Admin) ---
+  const savePlatformWalletsConfig = useCallback(
+    async (cfg: Omit<PlatformWalletsConfig, 'updatedBy' | 'updatedAt'>): Promise<boolean> => {
+      if ((!isSuperAdmin && !isActiveStaff) || !user) return false;
+      const aoHolder = (cfg.aoAccountHolder ?? cfg.accountHolderAoa ?? '').trim();
+      const aoIban = (cfg.aoIban ?? cfg.ibanAoa ?? '').trim();
+      const aoMcx = (cfg.aoMulticaixaExpress ?? cfg.multicaixaExpress ?? '').trim();
+      const euHolder = (cfg.euAccountHolder ?? cfg.accountHolderEur ?? '').trim();
+      const euIban = (cfg.euIban ?? cfg.ibanEur ?? '').trim();
+      const euBic = (cfg.euBicSwift ?? cfg.bicEur ?? '').trim();
+      const euBank = (cfg.euBankName ?? cfg.bankNameEur ?? '').trim();
+      const trc20 = (cfg.trc20Address ?? cfg.cryptoAddresses?.TRC20 ?? '').trim();
+      const bep20 = (cfg.bep20Address ?? cfg.cryptoAddresses?.BEP20 ?? '').trim();
+      const erc20 = (cfg.erc20Address ?? cfg.cryptoAddresses?.ERC20 ?? '').trim();
+      const solana = (cfg.solanaAddress ?? cfg.cryptoAddresses?.Solana ?? '').trim();
+      try {
+        await setDoc(
+          doc(db, 'platformSettings', 'wallets'),
+          {
+            id: 'wallets',
+            visaCheckoutUrl: (cfg.visaCheckoutUrl || '').trim(),
+            visaInstructions: (cfg.visaInstructions || '').trim(),
+            bankNameAoa: (cfg.bankNameAoa || '').trim(),
+            accountHolderAoa: aoHolder,
+            ibanAoa: aoIban,
+            multicaixaExpress: aoMcx,
+            aoAccountHolder: aoHolder,
+            aoIban,
+            aoMulticaixaExpress: aoMcx,
+            bankNameEur: euBank,
+            accountHolderEur: euHolder,
+            ibanEur: euIban,
+            bicEur: euBic,
+            euAccountHolder: euHolder,
+            euIban,
+            euBicSwift: euBic,
+            euBankName: euBank,
+            trc20Address: trc20,
+            bep20Address: bep20,
+            erc20Address: erc20,
+            solanaAddress: solana,
+            cryptoAddresses: {
+              TRC20: trc20,
+              BEP20: bep20,
+              ERC20: erc20,
+              Solana: solana,
+            },
+            updatedBy: (user.email || user.uid).slice(0, 160),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true },
+        );
+        await writeAuditLog('UPDATE_PLATFORM_WALLETS', 'platformSettings/wallets', 'Atualizado Checkout/IBAN/MCX/Redes Cripto');
+        pushToast({ type: 'success', title: 'Carteiras, bancos e checkout guardados.' });
+        return true;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, 'platformSettings/wallets');
+        return false;
+      }
+    },
+    [isSuperAdmin, isActiveStaff, user, writeAuditLog, pushToast],
+  );
+
+  const savePlatformFeesConfig = useCallback(
+    async (cfg: Omit<PlatformFeesConfig, 'updatedBy' | 'updatedAt'>): Promise<boolean> => {
+      if ((!isSuperAdmin && !isActiveStaff) || !user) return false;
+      try {
+        const sanitized = {
+          id: 'fees',
+          withdrawFeeTrc20: Math.max(0, Number(cfg.withdrawFeeTrc20) || 0),
+          withdrawFeeBep20: Math.max(0, Number(cfg.withdrawFeeBep20) || 0),
+          withdrawFeeErc20: Math.max(0, Number(cfg.withdrawFeeErc20) || 0),
+          withdrawFeeSolana: Math.max(0, Number(cfg.withdrawFeeSolana) || 0),
+          withdrawFeeFiatPercent: Math.max(0, Math.min(25, Number(cfg.withdrawFeeFiatPercent) || 0)),
+          updatedBy: (user.email || user.uid).slice(0, 160),
+          updatedAt: serverTimestamp(),
+        };
+        await setDoc(doc(db, 'platformSettings', 'fees'), sanitized, { merge: true });
+        await writeAuditLog(
+          'UPDATE_PLATFORM_FEES',
+          'platformSettings/fees',
+          `TRC20=${sanitized.withdrawFeeTrc20} BEP20=${sanitized.withdrawFeeBep20} ERC20=${sanitized.withdrawFeeErc20} SOL=${sanitized.withdrawFeeSolana} FIAT=${sanitized.withdrawFeeFiatPercent}%`,
+        );
+        pushToast({ type: 'success', title: 'Taxas de saque guardadas.' });
+        return true;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, 'platformSettings/fees');
+        return false;
+      }
+    },
+    [isSuperAdmin, isActiveStaff, user, writeAuditLog, pushToast],
+  );
+
+  const savePlatformEarnConfig = useCallback(
+    async (cfg: Omit<PlatformEarnConfig, 'updatedBy' | 'updatedAt'>): Promise<boolean> => {
+      if ((!isSuperAdmin && !isActiveStaff) || !user) return false;
+      try {
+        await setDoc(
+          doc(db, 'platformSettings', 'earn'),
+          {
+            ...cfg,
+            id: 'earn',
+            updatedBy: (user.email || user.uid).slice(0, 160),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true },
+        );
+        await writeAuditLog('UPDATE_PLATFORM_EARN', 'platformSettings/earn', `USDT Flex ${cfg.usdtFlexibleApy}% / Lock ${cfg.usdtLocked30dApy}%`);
+        pushToast({ type: 'success', title: 'Taxas Earn & Crédito atualizadas.' });
+        return true;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, 'platformSettings/earn');
+        return false;
+      }
+    },
+    [isSuperAdmin, isActiveStaff, user, writeAuditLog, pushToast],
+  );
+
+  // --- 6-Digit Transaction Security PIN (SHA-256 salted with uid) ---
+  const computePinHash = useCallback(async (pin6: string, ownerUid: string): Promise<string> => {
+    const encoded = new TextEncoder().encode(`${pin6}:${ownerUid}:mp_v1`);
+    const digest = await crypto.subtle.digest('SHA-256', encoded);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  }, []);
+
+  const setTransactionPin = useCallback(
+    async (pin6: string): Promise<{ ok: boolean; error?: string }> => {
+      if (!user) return { ok: false, error: 'Sessão inválida.' };
+      if (!/^[0-9]{6}$/.test(pin6)) {
+        return { ok: false, error: 'O PIN deve conter exatamente 6 dígitos numéricos.' };
+      }
+      try {
+        const pinHash = await computePinHash(pin6, user.uid);
+        await updateDoc(doc(db, 'users', user.uid), {
+          pinHash,
+          updatedAt: serverTimestamp(),
+        });
+        pushToast({ type: 'success', title: 'PIN de segurança de 6 dígitos ativado.' });
+        return { ok: true };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Erro ao guardar PIN.';
+        return { ok: false, error: msg };
+      }
+    },
+    [user, computePinHash, pushToast],
+  );
+
+  const verifyTransactionPin = useCallback(
+    async (pin6: string): Promise<boolean> => {
+      if (!user || !profile?.pinHash) return false;
+      if (!/^[0-9]{6}$/.test(pin6)) return false;
+      const hash = await computePinHash(pin6, user.uid);
+      return hash === profile.pinHash;
+    },
+    [user, profile?.pinHash, computePinHash],
+  );
+
+  // --- Simple Earn (Atomic runTransaction) ---
+  const subscribeEarn = useCallback(
+    async ({
+      asset,
+      planType,
+      amount,
+    }: {
+      asset: EarnAsset;
+      planType: EarnPlanType;
+      amount: number;
+    }): Promise<{ ok: boolean; error?: string }> => {
+      if (!user || !profile) return { ok: false, error: 'Sessão expirada.' };
+      const cleanAmt = Number(Number(amount).toFixed(2));
+      const minAmt = platformEarn.minSubscribeAmount || 10;
+      if (!Number.isFinite(cleanAmt) || cleanAmt < minAmt) {
+        return { ok: false, error: `O valor mínimo para subscrição é ${minAmt} ${asset}.` };
+      }
+      const apyPct =
+        asset === 'USDT'
+          ? planType === 'flexible'
+            ? platformEarn.usdtFlexibleApy
+            : platformEarn.usdtLocked30dApy
+          : planType === 'flexible'
+          ? platformEarn.usdcFlexibleApy
+          : platformEarn.usdcLocked30dApy;
+
+      const subId = makeSafeId('earn');
+      const idemKey = makeSafeId('earn_idem');
+      const nowMs = Date.now();
+      const maturesAtMs = planType === 'locked_30d' ? nowMs + 30 * 24 * 60 * 60 * 1000 : null;
+
+      try {
+        await runTransaction(db, async (trx) => {
+          const userRef = doc(db, 'users', user.uid);
+          const ledgerRef = doc(db, 'ledgerEntries', idemKey);
+          const [uSnap, lSnap] = await Promise.all([trx.get(userRef), trx.get(ledgerRef)]);
+          if (lSnap.exists()) throw new Error('Subscrição duplicada.');
+          if (!uSnap.exists()) throw new Error('Perfil não encontrado.');
+          const cur = uSnap.data() as UserProfile;
+          const avail = getWalletBalance(cur, asset);
+          if (avail < cleanAmt) {
+            throw new Error(`Saldo disponível insuficiente em ${asset} (${avail.toFixed(2)} ${asset}).`);
+          }
+          const field = asset === 'USDT' ? 'balanceUsdt' : 'balanceUsdc';
+          const lockedMap = { ...(cur.lockedBalances || {}) };
+          lockedMap[asset] = Number((Number(lockedMap[asset] || 0) + cleanAmt).toFixed(2));
+
+          trx.update(userRef, {
+            [field]: Number((avail - cleanAmt).toFixed(2)),
+            lockedBalances: lockedMap,
+            updatedAt: serverTimestamp(),
+          });
+          trx.set(doc(db, 'earnSubscriptions', subId), {
+            id: subId,
+            ownerId: user.uid,
+            ownerEmail: (profile.email || user.email || '').slice(0, 160),
+            asset,
+            planType,
+            principal: cleanAmt,
+            apyPct,
+            startedAtMs: nowMs,
+            maturesAtMs,
+            status: 'ACTIVE',
+            idempotencyKey: idemKey,
+            environment,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          trx.set(ledgerRef, {
+            id: idemKey,
+            operationId: subId,
+            entryType: 'earn_subscribe',
+            direction: 'LOCK',
+            channel: 'EARN',
+            debitAccount: `customer:${user.uid}:wallet:${asset}`,
+            creditAccount: `customer:${user.uid}:earn:${asset}`,
+            asset,
+            amount: cleanAmt,
+            environment,
+            reference: subId.toUpperCase(),
+            ownerId: user.uid,
+            description: `Subscrição Simple Earn ${planType === 'flexible' ? 'Flexível' : 'Bloqueado 30d'} (${apyPct}% APY)`,
+            actorUid: user.uid,
+            actorEmail: (user.email || profile.email).slice(0, 160),
+            createdAt: serverTimestamp(),
+          });
+        });
+        pushToast({
+          type: 'success',
+          title: 'Subscrição Simple Earn confirmada!',
+          description: `${cleanAmt.toFixed(2)} ${asset} a render ${apyPct}% APY.`,
+        });
+        return { ok: true };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Erro ao subscrever Earn.';
+        pushToast({ type: 'error', title: 'Falha na subscrição', description: msg });
+        return { ok: false, error: msg };
+      }
+    },
+    [user, profile, platformEarn, environment, pushToast],
+  );
+
+  const redeemEarn = useCallback(
+    async (subId: string): Promise<{ ok: boolean; error?: string }> => {
+      if (!user || !profile) return { ok: false, error: 'Sessão expirada.' };
+      const idemKey = makeSafeId('earn_red');
+      try {
+        await runTransaction(db, async (trx) => {
+          const subRef = doc(db, 'earnSubscriptions', subId);
+          const userRef = doc(db, 'users', user.uid);
+          const ledgerRef = doc(db, 'ledgerEntries', idemKey);
+          const [subSnap, uSnap, lSnap] = await Promise.all([trx.get(subRef), trx.get(userRef), trx.get(ledgerRef)]);
+          if (lSnap.exists()) throw new Error('Resgate duplicado.');
+          if (!subSnap.exists()) throw new Error('Subscrição não encontrada.');
+          if (!uSnap.exists()) throw new Error('Perfil não encontrado.');
+          const sub = subSnap.data() as EarnSubscription;
+          if (sub.ownerId !== user.uid) throw new Error('Sem permissão.');
+          if (sub.status !== 'ACTIVE') throw new Error('Esta subscrição já foi resgatada.');
+          const nowMs = Date.now();
+          if (sub.planType === 'locked_30d' && sub.maturesAtMs && nowMs < sub.maturesAtMs) {
+            throw new Error('O plano bloqueado de 30 dias ainda não atingiu a data de vencimento.');
+          }
+          const daysElapsed = Math.max(0, (nowMs - (sub.startedAtMs || nowMs)) / (1000 * 60 * 60 * 24));
+          const yieldEarned = Number(((sub.principal * (sub.apyPct / 100) * daysElapsed) / 365).toFixed(4));
+          const totalReturn = Number((sub.principal + yieldEarned).toFixed(2));
+
+          const cur = uSnap.data() as UserProfile;
+          const field = sub.asset === 'USDT' ? 'balanceUsdt' : 'balanceUsdc';
+          const avail = getWalletBalance(cur, sub.asset);
+          const lockedMap = { ...(cur.lockedBalances || {}) };
+          lockedMap[sub.asset] = Number(Math.max(0, Number(lockedMap[sub.asset] || 0) - sub.principal).toFixed(2));
+
+          trx.update(userRef, {
+            [field]: Number((avail + totalReturn).toFixed(2)),
+            lockedBalances: lockedMap,
+            updatedAt: serverTimestamp(),
+          });
+          trx.update(subRef, {
+            status: 'REDEEMED',
+            redeemedAmount: totalReturn,
+            yieldEarned,
+            redeemedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          trx.set(ledgerRef, {
+            id: idemKey,
+            operationId: subId,
+            entryType: 'earn_redeem',
+            direction: 'CREDIT',
+            channel: 'EARN',
+            debitAccount: `customer:${user.uid}:earn:${sub.asset}`,
+            creditAccount: `customer:${user.uid}:wallet:${sub.asset}`,
+            asset: sub.asset,
+            amount: totalReturn,
+            environment,
+            reference: subId.toUpperCase(),
+            ownerId: user.uid,
+            description: `Resgate Simple Earn (${sub.principal.toFixed(2)} + ${yieldEarned.toFixed(4)} juros)`,
+            actorUid: user.uid,
+            actorEmail: (user.email || profile.email).slice(0, 160),
+            createdAt: serverTimestamp(),
+          });
+        });
+        pushToast({ type: 'success', title: 'Resgate Earn creditado na carteira!' });
+        return { ok: true };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Erro ao resgatar Earn.';
+        pushToast({ type: 'error', title: 'Falha no resgate', description: msg });
+        return { ok: false, error: msg };
+      }
+    },
+    [user, profile, environment, pushToast],
+  );
+
+  // --- Crédito Cripto (Collateralized Loan: Lock BTC/ETH -> Release USDT) ---
+  const takeCryptoLoan = useCallback(
+    async ({
+      collateralAsset,
+      collateralAmount,
+      ltvPct,
+    }: {
+      collateralAsset: LoanCollateralAsset;
+      collateralAmount: number;
+      ltvPct: number;
+    }): Promise<{ ok: boolean; error?: string }> => {
+      if (!user || !profile) return { ok: false, error: 'Sessão expirada.' };
+      const cleanCol = Number(Number(collateralAmount).toFixed(6));
+      const cleanLtv = Math.min(65, Math.max(50, Math.round(ltvPct)));
+      if (!Number.isFinite(cleanCol) || cleanCol <= 0) {
+        return { ok: false, error: 'Introduz uma quantidade válida de garantia.' };
+      }
+      const priceUsd =
+        collateralAsset === 'BTC'
+          ? exchangeConfig.btcPriceUsd || 92000
+          : exchangeConfig.ethPriceUsd || 3200;
+      const collateralValueUsd = Number((cleanCol * priceUsd).toFixed(2));
+      const principalUsdt = Number(((collateralValueUsd * cleanLtv) / 100).toFixed(2));
+      const apr = platformEarn.loanInterestAprPct || 6.5;
+      // 30-day cycle estimated interest
+      const totalRepayUsdt = Number((principalUsdt * (1 + apr / 100 / 12)).toFixed(2));
+
+      const loanId = makeSafeId('loan');
+      const lockLedgerId = makeSafeId('loan_lock');
+      const disbLedgerId = makeSafeId('loan_disb');
+
+      try {
+        await runTransaction(db, async (trx) => {
+          const userRef = doc(db, 'users', user.uid);
+          const lockRef = doc(db, 'ledgerEntries', lockLedgerId);
+          const disbRef = doc(db, 'ledgerEntries', disbLedgerId);
+          const [uSnap, lSnap] = await Promise.all([trx.get(userRef), trx.get(lockRef)]);
+          if (lSnap.exists()) throw new Error('Empréstimo duplicado.');
+          if (!uSnap.exists()) throw new Error('Perfil não encontrado.');
+          const cur = uSnap.data() as UserProfile;
+          const availCol = getWalletBalance(cur, collateralAsset);
+          if (availCol < cleanCol) {
+            throw new Error(`Saldo insuficiente em ${collateralAsset} (${availCol} ${collateralAsset}).`);
+          }
+          const colField = collateralAsset === 'BTC' ? 'balanceBtc' : 'balanceEth';
+          const availUsdt = getWalletBalance(cur, 'USDT');
+          const lockedMap = { ...(cur.lockedBalances || {}) };
+          lockedMap[collateralAsset] = Number((Number(lockedMap[collateralAsset] || 0) + cleanCol).toFixed(6));
+
+          trx.update(userRef, {
+            [colField]: Number((availCol - cleanCol).toFixed(6)),
+            balanceUsdt: Number((availUsdt + principalUsdt).toFixed(2)),
+            lockedBalances: lockedMap,
+            updatedAt: serverTimestamp(),
+          });
+          trx.set(doc(db, 'cryptoLoans', loanId), {
+            id: loanId,
+            ownerId: user.uid,
+            ownerEmail: (profile.email || user.email || '').slice(0, 160),
+            collateralAsset,
+            collateralAmount: cleanCol,
+            collateralPriceUsd: priceUsd,
+            collateralValueUsd,
+            ltvPct: cleanLtv,
+            loanAsset: 'USDT',
+            principalUsdt,
+            interestAprPct: apr,
+            totalRepayUsdt,
+            status: 'ACTIVE',
+            idempotencyKey: lockLedgerId,
+            environment,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          trx.set(lockRef, {
+            id: lockLedgerId,
+            operationId: loanId,
+            entryType: 'loan_collateral_lock',
+            direction: 'LOCK',
+            channel: 'CREDIT',
+            debitAccount: `customer:${user.uid}:wallet:${collateralAsset}`,
+            creditAccount: `customer:${user.uid}:collateral:${collateralAsset}`,
+            asset: collateralAsset,
+            amount: cleanCol,
+            environment,
+            reference: loanId.toUpperCase(),
+            ownerId: user.uid,
+            description: `Garantia bloqueada Crédito Cripto (${cleanLtv}% LTV)`,
+            actorUid: user.uid,
+            actorEmail: (user.email || profile.email).slice(0, 160),
+            createdAt: serverTimestamp(),
+          });
+          trx.set(disbRef, {
+            id: disbLedgerId,
+            operationId: loanId,
+            entryType: 'loan_disburse',
+            direction: 'CREDIT',
+            channel: 'CREDIT',
+            debitAccount: `platform:credit_pool:USDT`,
+            creditAccount: `customer:${user.uid}:wallet:USDT`,
+            asset: 'USDT',
+            amount: principalUsdt,
+            environment,
+            reference: loanId.toUpperCase(),
+            ownerId: user.uid,
+            description: `Liquidez libertada Crédito Cripto (${cleanCol} ${collateralAsset} em colateral)`,
+            actorUid: user.uid,
+            actorEmail: (user.email || profile.email).slice(0, 160),
+            createdAt: serverTimestamp(),
+          });
+        });
+        pushToast({
+          type: 'success',
+          title: 'Crédito Cripto libertado!',
+          description: `${principalUsdt.toFixed(2)} USDT creditados na tua carteira.`,
+        });
+        return { ok: true };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Erro ao solicitar Crédito Cripto.';
+        pushToast({ type: 'error', title: 'Falha no crédito', description: msg });
+        return { ok: false, error: msg };
+      }
+    },
+    [user, profile, exchangeConfig.btcPriceUsd, exchangeConfig.ethPriceUsd, platformEarn.loanInterestAprPct, environment, pushToast],
+  );
+
+  const repayCryptoLoan = useCallback(
+    async (loanId: string): Promise<{ ok: boolean; error?: string }> => {
+      if (!user || !profile) return { ok: false, error: 'Sessão expirada.' };
+      const idemKey = makeSafeId('loan_repay');
+      try {
+        await runTransaction(db, async (trx) => {
+          const loanRef = doc(db, 'cryptoLoans', loanId);
+          const userRef = doc(db, 'users', user.uid);
+          const ledgerRef = doc(db, 'ledgerEntries', idemKey);
+          const [loanSnap, uSnap, lSnap] = await Promise.all([trx.get(loanRef), trx.get(userRef), trx.get(ledgerRef)]);
+          if (lSnap.exists()) throw new Error('Liquidação duplicada.');
+          if (!loanSnap.exists()) throw new Error('Empréstimo não encontrado.');
+          if (!uSnap.exists()) throw new Error('Perfil não encontrado.');
+          const loan = loanSnap.data() as CryptoLoan;
+          if (loan.ownerId !== user.uid) throw new Error('Sem permissão.');
+          if (loan.status !== 'ACTIVE') throw new Error('Este empréstimo já foi liquidado.');
+          const cur = uSnap.data() as UserProfile;
+          const availUsdt = getWalletBalance(cur, 'USDT');
+          if (availUsdt < loan.totalRepayUsdt) {
+            throw new Error(`Saldo USDT insuficiente para liquidar (${loan.totalRepayUsdt.toFixed(2)} USDT necessários).`);
+          }
+          const colField = loan.collateralAsset === 'BTC' ? 'balanceBtc' : 'balanceEth';
+          const availCol = getWalletBalance(cur, loan.collateralAsset);
+          const lockedMap = { ...(cur.lockedBalances || {}) };
+          lockedMap[loan.collateralAsset] = Number(
+            Math.max(0, Number(lockedMap[loan.collateralAsset] || 0) - loan.collateralAmount).toFixed(6),
+          );
+
+          trx.update(userRef, {
+            balanceUsdt: Number((availUsdt - loan.totalRepayUsdt).toFixed(2)),
+            [colField]: Number((availCol + loan.collateralAmount).toFixed(6)),
+            lockedBalances: lockedMap,
+            updatedAt: serverTimestamp(),
+          });
+          trx.update(loanRef, {
+            status: 'REPAID',
+            repaidAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          trx.set(ledgerRef, {
+            id: idemKey,
+            operationId: loanId,
+            entryType: 'loan_repay',
+            direction: 'DEBIT',
+            channel: 'CREDIT',
+            debitAccount: `customer:${user.uid}:wallet:USDT`,
+            creditAccount: `platform:credit_pool:USDT`,
+            asset: 'USDT',
+            amount: loan.totalRepayUsdt,
+            environment,
+            reference: loanId.toUpperCase(),
+            ownerId: user.uid,
+            description: `Reembolso Crédito Cripto + desbloqueio de ${loan.collateralAmount} ${loan.collateralAsset}`,
+            actorUid: user.uid,
+            actorEmail: (user.email || profile.email).slice(0, 160),
+            createdAt: serverTimestamp(),
+          });
+        });
+        pushToast({ type: 'success', title: 'Empréstimo liquidado e garantia desbloqueada!' });
+        return { ok: true };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Erro ao reembolsar empréstimo.';
+        pushToast({ type: 'error', title: 'Falha no reembolso', description: msg });
+        return { ok: false, error: msg };
+      }
+    },
+    [user, profile, environment, pushToast],
   );
 
   const value = useMemo<AppContextValue>(
     () => ({
       authReady, user, profile, isAdmin, isSuperAdmin, isActiveStaff, staffRole, staffPermissions, hasPermission,
       staffList, theme, toggleTheme, lang, setLang, t,
-      environment, setEnvironment, exchangeConfig, networks, integrations, integrationLogs,
+      environment, setEnvironment, exchangeConfig, platformRates, platformWallets, platformFees, platformEarn, networks, integrations, integrationLogs,
       blockchainWallets, blockchainEvents, custodyWallets, custodyTransfers, depositAddresses,
-      ledgerEntries, blockedAddresses, bankDetails,
+      ledgerEntries, userLedgerEntries, blockedAddresses, bankDetails,
       transactions, allTransactions, savedWallets, sessions, notifications,
       refunds, allRefunds, tickets, allTickets, allUsers, rateHistory,
       treasuryWithdrawals, auditLogs, toasts, pushToast, dismissToast,
       signInWithGoogle, signInWithEmail, registerWithEmail, resetPassword, logout,
       createDeposit, registerCryptoDepositIntent, buyCryptoOrder, sellCryptoOrder, executeUniversalConvert,
-      sendCryptoWithdrawal, requestEurSepaWithdrawal, updateCardAction,
+      sendCryptoWithdrawal, requestEurSepaWithdrawal, updateCardAction, updateCardLimits, updateCardPaymentPriority, simulateCardPayment,
+      lookupPayRecipient, sendPayTransfer,
       addSavedWallet, removeSavedWallet, revokeSession, updateAccountProfile, submitKyc,
-      markNotificationRead, markAllNotificationsRead, createSupportTicket, requestRefundForTx,
-      refreshAdminData, updateExchangeConfig, updateNetworkConfig, updateBankDetails,
+      markNotificationRead, markAllNotificationsRead, createSupportTicket, replyToSupportTicket, requestRefundForTx,
+      refreshAdminData, updateExchangeConfig, updatePlatformRates, updateNetworkConfig, updateBankDetails,
       adminUpdateTransactionStatus, adminUpdateRefundStatus, adminUpdateTicket,
       adminUpdateUserKyc, adminUpdateUserCard, adminRequestTreasuryWithdrawal,
       adminUpdateTreasuryStatus, createStaffMember, updateStaffMember, linkStaffUid,
@@ -4646,26 +7166,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       recordBlockchainDepositEvent, confirmAndCreditBlockchainEvent,
       requestCustomerDepositAddress, saveCustodyWalletVault, requestCustodyTransfer,
       decideCustodyTransfer, addBlockedAddress, removeBlockedAddress, recordLedgerEntry,
-      p2pOffers, userP2POrders, fetchP2POffers, fetchUserP2POrders, createP2POffer,
-      updateP2POfferStatus, openP2POrder, getP2POrder, markP2POrderPaid, releaseP2POrderEscrow,
-      cancelP2POrder, disputeP2POrder, resolveP2PDispute, fetchP2POrderMessages, sendP2POrderMessage,
+      p2pOffers, userP2POrders, allP2POrders, createP2POffer, updateP2POfferStatus,
+      openP2POrder, markP2POrderPaid, releaseP2POrderEscrow, cancelP2POrder,
+      disputeP2POrder, resolveP2PDispute, sendP2POrderMessage,
+      lifestyleOrders, allLifestyleOrders, purchaseLifestyleItem, adminDeliverLifestyleOrder,
+      earnSubscriptions, cryptoLoans, referrals,
+      savePlatformWalletsConfig, savePlatformFeesConfig, savePlatformEarnConfig, uploadReceiptToCloudinary,
+      setTransactionPin, verifyTransactionPin,
+      subscribeEarn, redeemEarn, takeCryptoLoan, repayCryptoLoan,
       seedInitialConfigIfMissing,
     }),
     [
       authReady, user, profile, isAdmin, isSuperAdmin, isActiveStaff, staffRole, staffPermissions, hasPermission,
       staffList, theme, toggleTheme, lang, setLang, t,
-      environment, setEnvironment, exchangeConfig, networks, integrations, integrationLogs,
+      environment, setEnvironment, exchangeConfig, platformRates, platformWallets, platformFees, platformEarn, networks, integrations, integrationLogs,
       blockchainWallets, blockchainEvents, custodyWallets, custodyTransfers, depositAddresses,
-      ledgerEntries, blockedAddresses, bankDetails,
+      ledgerEntries, userLedgerEntries, blockedAddresses, bankDetails,
       transactions, allTransactions, savedWallets, sessions, notifications,
       refunds, allRefunds, tickets, allTickets, allUsers, rateHistory,
       treasuryWithdrawals, auditLogs, toasts, pushToast, dismissToast,
       signInWithGoogle, signInWithEmail, registerWithEmail, resetPassword, logout,
       createDeposit, registerCryptoDepositIntent, buyCryptoOrder, sellCryptoOrder, executeUniversalConvert,
-      sendCryptoWithdrawal, requestEurSepaWithdrawal, updateCardAction,
+      sendCryptoWithdrawal, requestEurSepaWithdrawal, updateCardAction, updateCardLimits, updateCardPaymentPriority, simulateCardPayment,
+      lookupPayRecipient, sendPayTransfer,
       addSavedWallet, removeSavedWallet, revokeSession, updateAccountProfile, submitKyc,
-      markNotificationRead, markAllNotificationsRead, createSupportTicket, requestRefundForTx,
-      refreshAdminData, updateExchangeConfig, updateNetworkConfig, updateBankDetails,
+      markNotificationRead, markAllNotificationsRead, createSupportTicket, replyToSupportTicket, requestRefundForTx,
+      refreshAdminData, updateExchangeConfig, updatePlatformRates, updateNetworkConfig, updateBankDetails,
       adminUpdateTransactionStatus, adminUpdateRefundStatus, adminUpdateTicket,
       adminUpdateUserKyc, adminUpdateUserCard, adminRequestTreasuryWithdrawal,
       adminUpdateTreasuryStatus, createStaffMember, updateStaffMember, linkStaffUid,
@@ -4675,9 +7201,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       recordBlockchainDepositEvent, confirmAndCreditBlockchainEvent,
       requestCustomerDepositAddress, saveCustodyWalletVault, requestCustodyTransfer,
       decideCustodyTransfer, addBlockedAddress, removeBlockedAddress, recordLedgerEntry,
-      p2pOffers, userP2POrders, fetchP2POffers, fetchUserP2POrders, createP2POffer,
-      updateP2POfferStatus, openP2POrder, getP2POrder, markP2POrderPaid, releaseP2POrderEscrow,
-      cancelP2POrder, disputeP2POrder, resolveP2PDispute, fetchP2POrderMessages, sendP2POrderMessage,
+      p2pOffers, userP2POrders, allP2POrders, createP2POffer, updateP2POfferStatus,
+      openP2POrder, markP2POrderPaid, releaseP2POrderEscrow, cancelP2POrder,
+      disputeP2POrder, resolveP2PDispute, sendP2POrderMessage,
+      lifestyleOrders, allLifestyleOrders, purchaseLifestyleItem, adminDeliverLifestyleOrder,
+      earnSubscriptions, cryptoLoans, referrals,
+      savePlatformWalletsConfig, savePlatformFeesConfig, savePlatformEarnConfig, uploadReceiptToCloudinary,
+      setTransactionPin, verifyTransactionPin,
+      subscribeEarn, redeemEarn, takeCryptoLoan, repayCryptoLoan,
       seedInitialConfigIfMissing,
     ],
   );

@@ -1,157 +1,315 @@
-import React, { useState } from 'react';
-import { ChevronDown, LifeBuoy } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { collection, onSnapshot, orderBy, query } from 'firebase/firestore';
+import {
+  CheckCircle2,
+  ChevronDown,
+  HelpCircle,
+  LifeBuoy,
+  MessageSquare,
+  Plus,
+  Send,
+  ShieldCheck,
+  User,
+} from 'lucide-react';
 import { useApp } from '../../contexts/AppContext';
-import { TicketCategory } from '../../types';
+import { db } from '../../lib/firebase';
+import { SupportChatMessage, SupportTicket, TicketCategory } from '../../types';
 import { FAQ_ITEMS } from '../../lib/constants';
 import { formatDateTime, statusLabelPt } from '../../lib/format';
 
+interface ChatBubble {
+  id: string;
+  sender: 'customer' | 'support';
+  senderLabel: string;
+  text: string;
+  time?: string;
+}
+
+function parseLegacyTicketThread(ticket: SupportTicket): ChatBubble[] {
+  const bubbles: ChatBubble[] = [];
+  const rawMsg = ticket.message || '';
+  const custSplits = rawMsg.split(/\n\n\[Cliente\s*—?\s*([^\]]+)\]:\s*/);
+
+  if (custSplits[0]?.trim()) {
+    bubbles.push({
+      id: 'cust-0',
+      sender: 'customer',
+      senderLabel: ticket.ownerName || 'Você',
+      text: custSplits[0].trim(),
+      time: ticket.createdAt ? formatDateTime(ticket.createdAt) : undefined,
+    });
+  }
+
+  for (let i = 1; i < custSplits.length; i += 2) {
+    const time = custSplits[i];
+    const text = custSplits[i + 1];
+    if (text?.trim()) {
+      bubbles.push({
+        id: `cust-${i}`,
+        sender: 'customer',
+        senderLabel: ticket.ownerName || 'Você',
+        text: text.trim(),
+        time,
+      });
+    }
+  }
+
+  const rawReply = ticket.adminReply || '';
+  if (rawReply.trim()) {
+    const adminSplits = rawReply.split(/\n\n\[Suporte\s*—?\s*([^\]]+)\]:\s*/);
+    if (adminSplits[0]?.trim()) {
+      bubbles.push({
+        id: 'admin-0',
+        sender: 'support',
+        senderLabel: 'Suporte MONEY PAY',
+        text: adminSplits[0].trim(),
+        time: ticket.updatedAt ? formatDateTime(ticket.updatedAt) : undefined,
+      });
+    }
+    for (let i = 1; i < adminSplits.length; i += 2) {
+      const time = adminSplits[i];
+      const text = adminSplits[i + 1];
+      if (text?.trim()) {
+        bubbles.push({
+          id: `admin-${i}`,
+          sender: 'support',
+          senderLabel: 'Suporte MONEY PAY',
+          text: text.trim(),
+          time,
+        });
+      }
+    }
+  }
+
+  return bubbles;
+}
+
 export const SupportView: React.FC = () => {
-  const { tickets, createSupportTicket } = useApp();
+  const { tickets, createSupportTicket, replyToSupportTicket } = useApp();
+
+  const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
+  const [isCreatingNew, setIsCreatingNew] = useState(false);
+
+  // Form states for new ticket
   const [subject, setSubject] = useState('');
-  const [category, setCategory] = useState<TicketCategory>('pagamento');
+  const [category, setCategory] = useState<TicketCategory>('kyc');
   const [message, setMessage] = useState('');
-  const [openFaq, setOpenFaq] = useState<number | null>(0);
   const [busy, setBusy] = useState(false);
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  // Live subcollection messages
+  const [liveMessages, setLiveMessages] = useState<SupportChatMessage[]>([]);
+
+  // Chat reply state
+  const [replyText, setReplyText] = useState('');
+  const [sendingReply, setSendingReply] = useState(false);
+
+  const [openFaq, setOpenFaq] = useState<number | null>(null);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  // Auto-select latest ticket if available and not creating new
+  useEffect(() => {
+    if (tickets.length > 0 && !selectedTicketId && !isCreatingNew) {
+      setSelectedTicketId(tickets[0].id);
+    } else if (tickets.length === 0) {
+      setIsCreatingNew(true);
+    }
+  }, [tickets, selectedTicketId, isCreatingNew]);
+
+  const activeTicket = useMemo(() => {
+    return tickets.find((t) => t.id === selectedTicketId) || null;
+  }, [tickets, selectedTicketId]);
+
+  // Real-time onSnapshot listener on supportTickets/{ticketId}/messages
+  useEffect(() => {
+    if (!activeTicket?.id) {
+      setLiveMessages([]);
+      return;
+    }
+    const msgsQuery = query(
+      collection(db, 'supportTickets', activeTicket.id, 'messages'),
+      orderBy('timestamp', 'asc'),
+    );
+    const unsub = onSnapshot(
+      msgsQuery,
+      (snap) => {
+        setLiveMessages(snap.docs.map((d) => d.data() as SupportChatMessage));
+      },
+      (err) => {
+        console.warn('Support chat listener:', err);
+        setLiveMessages([]);
+      },
+    );
+    return () => unsub();
+  }, [activeTicket?.id]);
+
+  const chatBubbles = useMemo<ChatBubble[]>(() => {
+    if (!activeTicket) return [];
+    if (liveMessages.length > 0) {
+      return liveMessages.map((m) => ({
+        id: m.id,
+        sender: m.sender === 'admin' ? 'support' : 'customer',
+        senderLabel: m.sender === 'admin' ? 'Suporte MONEY PAY' : activeTicket.ownerName || 'Você',
+        text: m.text,
+        time: m.timestamp ? formatDateTime(m.timestamp) : undefined,
+      }));
+    }
+    return parseLegacyTicketThread(activeTicket);
+  }, [activeTicket, liveMessages]);
+
+  // Scroll to bottom of chat when bubbles change
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [chatBubbles]);
+
+  const handleCreateTicket = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!subject.trim() || !message.trim()) return;
     setBusy(true);
     try {
-      const ok = await createSupportTicket({ subject, category, message });
-      if (ok) {
+      const createdId = await createSupportTicket({
+        subject: subject.trim(),
+        category,
+        message: message.trim(),
+      });
+      if (createdId) {
         setSubject('');
         setMessage('');
+        setSelectedTicketId(createdId);
+        setIsCreatingNew(false);
       }
     } finally {
       setBusy(false);
     }
   };
 
+  const handleSendReply = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeTicket || !replyText.trim()) return;
+    setSendingReply(true);
+    try {
+      const ok = await replyToSupportTicket(activeTicket.id, replyText.trim());
+      if (ok) {
+        setReplyText('');
+      }
+    } finally {
+      setSendingReply(false);
+    }
+  };
+
+  const handleQuickSubject = (s: string, c: TicketCategory) => {
+    setSubject(s);
+    setCategory(c);
+  };
+
   return (
     <div className="grid lg:grid-cols-12 gap-6">
-      <div className="lg:col-span-7 space-y-6">
-        <section className="rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-6">
-          <div className="flex items-center gap-2 mb-1">
-            <LifeBuoy className="w-5 h-5 text-emerald-600" />
-            <h1 className="font-display text-lg font-bold text-[#0A192F] dark:text-white">
-              Abrir pedido de suporte ou reclamação
-            </h1>
-          </div>
-          <p className="text-xs text-slate-500 mb-5">
-            A equipa MONEY PAY responde diretamente no teu histórico abaixo.
-          </p>
-
-          <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
-            <div className="grid sm:grid-cols-3 gap-3">
-              <div className="sm:col-span-2">
-                <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                  Assunto
-                </label>
-                <input
-                  required
-                  type="text"
-                  value={subject}
-                  onChange={(e) => setSubject(e.target.value)}
-                  placeholder="Ex.: Dúvida sobre transferência bancária"
-                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#07111F] text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                  Categoria
-                </label>
-                <select
-                  value={category}
-                  onChange={(e) => setCategory(e.target.value as TicketCategory)}
-                  className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#07111F] text-sm"
-                >
-                  <option value="pagamento">Pagamento</option>
-                  <option value="conversao">Conversão</option>
-                  <option value="envio_usdt">Envio USDT</option>
-                  <option value="reembolso">Reembolso</option>
-                  <option value="kyc">KYC</option>
-                  <option value="outro">Outro</option>
-                </select>
-              </div>
+      {/* Left Column: Tickets List & FAQ */}
+      <div className="lg:col-span-5 space-y-6">
+        <section className="rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-5 space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <LifeBuoy className="w-5 h-5 text-emerald-600" />
+              <h1 className="font-display text-base font-bold text-[#0A192F] dark:text-white">
+                Os meus atendimentos
+              </h1>
             </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                Descrição
-              </label>
-              <textarea
-                required
-                rows={4}
-                value={message}
-                onChange={(e) => setMessage(e.target.value)}
-                placeholder="Descreve o pedido com a referência da operação se aplicável..."
-                className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#07111F] text-sm"
-              />
-            </div>
-
             <button
-              type="submit"
-              disabled={busy}
-              className="px-5 py-2.5 rounded-lg bg-[#0A192F] dark:bg-emerald-600 text-white text-sm font-semibold hover:opacity-90 transition disabled:opacity-50"
+              type="button"
+              onClick={() => {
+                setIsCreatingNew(true);
+                setSelectedTicketId(null);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-xs transition"
             >
-              {busy ? 'A enviar...' : 'Enviar pedido'}
+              <Plus className="w-3.5 h-3.5" />
+              <span>Novo Atendimento</span>
             </button>
-          </form>
-        </section>
+          </div>
 
-        <section className="rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-6">
-          <h2 className="font-display text-base font-semibold text-[#0A192F] dark:text-white mb-4">
-            Histórico de pedidos
-          </h2>
-          {tickets.length === 0 ? (
-            <p className="text-xs text-slate-500">Sem pedidos registados.</p>
-          ) : (
-            <div className="divide-y divide-slate-100 dark:divide-slate-800 space-y-4">
-              {tickets.map((t) => (
-                <div key={t.id} className="pt-4 first:pt-0 space-y-1.5">
-                  <div className="flex items-center justify-between gap-4">
-                    <p className="text-sm font-semibold text-[#0A192F] dark:text-white">{t.subject}</p>
-                    <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
-                      {statusLabelPt(t.status)}
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-500">{t.category} · {formatDateTime(t.createdAt)}</p>
-                  <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">{t.message}</p>
-                  {t.adminReply && (
-                    <div className="mt-2 rounded-lg bg-slate-50 dark:bg-[#07111F] border border-slate-200 dark:border-slate-800 p-3 text-xs">
-                      <p className="font-semibold text-[#0A192F] dark:text-white">Resposta da MONEY PAY:</p>
-                      <p className="mt-1 text-slate-600 dark:text-slate-300">{t.adminReply}</p>
+          <div className="space-y-2 max-h-[480px] overflow-y-auto pr-1">
+            {tickets.length === 0 ? (
+              <div className="p-6 text-center rounded-lg bg-slate-50 dark:bg-[#07111F] border border-slate-200 dark:border-slate-800 space-y-2">
+                <MessageSquare className="w-8 h-8 text-slate-400 mx-auto" />
+                <p className="text-xs text-slate-500 font-medium">Nenhum atendimento anterior registado.</p>
+                <p className="text-[11px] text-slate-400">
+                  Clica em &quot;Novo Atendimento&quot; para conversar com o suporte.
+                </p>
+              </div>
+            ) : (
+              tickets.map((t) => {
+                const isSelected = t.id === selectedTicketId && !isCreatingNew;
+                const isResolved = t.status === 'resolved' || t.status === 'closed';
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedTicketId(t.id);
+                      setIsCreatingNew(false);
+                    }}
+                    className={`w-full text-left p-3.5 rounded-xl border transition space-y-2 ${
+                      isSelected
+                        ? 'bg-emerald-500/10 dark:bg-emerald-500/15 border-emerald-500/40 text-emerald-950 dark:text-emerald-100'
+                        : 'bg-slate-50 dark:bg-[#07111F] border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="text-xs font-bold text-[#0A192F] dark:text-white line-clamp-1">
+                        {t.subject}
+                      </p>
+                      <span
+                        className={`text-[10px] font-semibold px-2 py-0.5 rounded-full whitespace-nowrap shrink-0 ${
+                          isResolved
+                            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                            : t.status === 'in_progress'
+                            ? 'bg-blue-100 text-blue-800 dark:bg-blue-950/50 dark:text-blue-300'
+                            : 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
+                        }`}
+                      >
+                        {statusLabelPt(t.status)}
+                      </span>
                     </div>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-      </div>
 
-      <div className="lg:col-span-5">
-        <section className="rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-6">
-          <h2 className="font-display text-base font-semibold text-[#0A192F] dark:text-white mb-4">
-            Perguntas frequentes
-          </h2>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2">
+                      {t.adminReply ? `Suporte: ${t.adminReply}` : t.message}
+                    </p>
+
+                    <div className="flex items-center justify-between text-[10px] text-slate-400 pt-1">
+                      <span className="capitalize">{t.category}</span>
+                      <span>{formatDateTime(t.createdAt)}</span>
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </section>
+
+        {/* FAQ Accordion */}
+        <section className="rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-5">
+          <div className="flex items-center gap-2 mb-3">
+            <HelpCircle className="w-4 h-4 text-emerald-600" />
+            <h2 className="font-display text-sm font-semibold text-[#0A192F] dark:text-white">
+              Perguntas frequentes
+            </h2>
+          </div>
           <div className="divide-y divide-slate-100 dark:divide-slate-800">
             {FAQ_ITEMS.map((item, idx) => (
               <div key={item.q}>
                 <button
                   type="button"
                   onClick={() => setOpenFaq(openFaq === idx ? null : idx)}
-                  className="w-full py-3.5 flex items-center justify-between gap-3 text-left text-sm font-medium text-[#0A192F] dark:text-white"
+                  className="w-full py-3 flex items-center justify-between gap-3 text-left text-xs font-medium text-[#0A192F] dark:text-white"
                 >
                   <span>{item.q}</span>
                   <ChevronDown
-                    className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${
+                    className={`w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform ${
                       openFaq === idx ? 'rotate-180' : ''
                     }`}
                   />
                 </button>
                 {openFaq === idx && (
-                  <p className="pb-3.5 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                  <p className="pb-3 text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
                     {item.a}
                   </p>
                 )}
@@ -159,6 +317,259 @@ export const SupportView: React.FC = () => {
             ))}
           </div>
         </section>
+      </div>
+
+      {/* Right Column: Active Chat or New Ticket Form */}
+      <div className="lg:col-span-7 space-y-6">
+        {isCreatingNew || !activeTicket ? (
+          /* FORM: Novo Atendimento */
+          <section className="rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-6 space-y-5">
+            <div>
+              <div className="flex items-center gap-2 mb-1">
+                <LifeBuoy className="w-5 h-5 text-emerald-600" />
+                <h2 className="font-display text-lg font-bold text-[#0A192F] dark:text-white">
+                  Iniciar novo atendimento
+                </h2>
+              </div>
+              <p className="text-xs text-slate-500">
+                A equipa de suporte e conformidade da MONEY PAY responde diretamente no chat abaixo.
+              </p>
+            </div>
+
+            {/* Quick chips */}
+            <div>
+              <p className="text-[11px] font-medium text-slate-500 mb-2">Sugestões rápidas de assunto:</p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleQuickSubject('Dúvida sobre verificação KYC e fotografias', 'kyc')}
+                  className="text-xs px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#07111F] text-slate-700 dark:text-slate-300 hover:border-emerald-500 hover:text-emerald-600 transition"
+                >
+                  Verificação KYC pendente
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleQuickSubject('Comprovativo de depósito bancário em Kwanzas', 'pagamento')}
+                  className="text-xs px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#07111F] text-slate-700 dark:text-slate-300 hover:border-emerald-500 hover:text-emerald-600 transition"
+                >
+                  Depósito em Kwanzas
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleQuickSubject('Pedido de ativação do Cartão Digital', 'outro')}
+                  className="text-xs px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#07111F] text-slate-700 dark:text-slate-300 hover:border-emerald-500 hover:text-emerald-600 transition"
+                >
+                  Cartão Digital MONEY PAY
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleQuickSubject('Dúvida sobre taxa de conversão AOA para USDT', 'conversao')}
+                  className="text-xs px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#07111F] text-slate-700 dark:text-slate-300 hover:border-emerald-500 hover:text-emerald-600 transition"
+                >
+                  Câmbio / Conversão USDT
+                </button>
+              </div>
+            </div>
+
+            <form onSubmit={(e) => void handleCreateTicket(e)} className="space-y-4">
+              <div className="grid sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                    Assunto do atendimento *
+                  </label>
+                  <input
+                    required
+                    type="text"
+                    value={subject}
+                    onChange={(e) => setSubject(e.target.value)}
+                    placeholder="Ex.: Confirmação de documentos KYC..."
+                    className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#07111F] text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                    Categoria *
+                  </label>
+                  <select
+                    value={category}
+                    onChange={(e) => setCategory(e.target.value as TicketCategory)}
+                    className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#07111F] text-sm"
+                  >
+                    <option value="kyc">KYC / Verificação</option>
+                    <option value="pagamento">Depósitos e Pagamentos</option>
+                    <option value="conversao">Conversão e Criptomoedas</option>
+                    <option value="envio_usdt">Levantamento USDT</option>
+                    <option value="outro">Cartão Digital / Outro</option>
+                    <option value="reembolso">Reembolso / Estorno</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                  Mensagem detalhada *
+                </label>
+                <textarea
+                  required
+                  rows={5}
+                  value={message}
+                  onChange={(e) => setMessage(e.target.value)}
+                  placeholder="Descreve detalhadamente a tua questão, dúvida ou pedido de assistência..."
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#07111F] text-sm"
+                />
+              </div>
+
+              <div className="flex items-center justify-between pt-2">
+                {tickets.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsCreatingNew(false);
+                      setSelectedTicketId(tickets[0].id);
+                    }}
+                    className="text-xs text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
+                  >
+                    Cancelar e voltar aos atendimentos
+                  </button>
+                )}
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-xs transition disabled:opacity-50 ml-auto flex items-center gap-2"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>{busy ? 'A iniciar...' : 'Iniciar Atendimento'}</span>
+                </button>
+              </div>
+            </form>
+          </section>
+        ) : (
+          /* CHAT VIEW: Atendimento Selecionado */
+          <section className="rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 flex flex-col h-[640px] overflow-hidden">
+            {/* Chat Header */}
+            <div className="p-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#07111F]/60 flex flex-wrap items-center justify-between gap-3 shrink-0">
+              <div className="space-y-0.5 min-w-0">
+                <div className="flex items-center gap-2">
+                  <h2 className="font-display text-sm font-bold text-[#0A192F] dark:text-white truncate">
+                    {activeTicket.subject}
+                  </h2>
+                  <span
+                    className={`text-[10px] font-semibold px-2 py-0.5 rounded-full shrink-0 ${
+                      activeTicket.status === 'resolved' || activeTicket.status === 'closed'
+                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                        : activeTicket.status === 'in_progress'
+                        ? 'bg-blue-100 text-blue-800 dark:bg-blue-950/50 dark:text-blue-300'
+                        : 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
+                    }`}
+                  >
+                    {statusLabelPt(activeTicket.status)}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  Categoria: <span className="capitalize font-medium">{activeTicket.category}</span> · Criado em {formatDateTime(activeTicket.createdAt)}
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setIsCreatingNew(true);
+                  setSelectedTicketId(null);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Novo</span>
+              </button>
+            </div>
+
+            {/* Chat Messages Area */}
+            <div className="flex-1 p-4 overflow-y-auto space-y-3 bg-slate-50/50 dark:bg-[#07111F]/30">
+              <div className="text-center py-2">
+                <span className="text-[10px] font-medium px-3 py-1 rounded-full bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400">
+                  Canal encriptado e monitorizado pela conformidade MONEY PAY
+                </span>
+              </div>
+
+              {chatBubbles.map((bubble) => {
+                const isCustomer = bubble.sender === 'customer';
+                return (
+                  <div
+                    key={bubble.id}
+                    className={`flex gap-2.5 max-w-[85%] ${isCustomer ? 'ml-auto flex-row-reverse' : 'mr-auto'}`}
+                  >
+                    <div
+                      className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 text-xs font-bold ${
+                        isCustomer
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-[#0A192F] text-emerald-400 border border-emerald-500/30'
+                      }`}
+                    >
+                      {isCustomer ? <User className="w-3.5 h-3.5" /> : <ShieldCheck className="w-3.5 h-3.5" />}
+                    </div>
+
+                    <div className="space-y-1">
+                      <div
+                        className={`p-3.5 rounded-2xl text-xs leading-relaxed whitespace-pre-wrap ${
+                          isCustomer
+                            ? 'bg-emerald-600 text-white rounded-tr-none'
+                            : 'bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200 rounded-tl-none shadow-xs'
+                        }`}
+                      >
+                        <p className="font-semibold text-[10px] opacity-75 mb-1">
+                          {bubble.senderLabel}
+                        </p>
+                        <p>{bubble.text}</p>
+                      </div>
+
+                      {bubble.time && (
+                        <p
+                          className={`text-[9px] text-slate-400 px-1 ${
+                            isCustomer ? 'text-right' : 'text-left'
+                          }`}
+                        >
+                          {bubble.time}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+
+              {activeTicket.status === 'resolved' && (
+                <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-900 dark:text-emerald-200 text-xs flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>
+                    Este atendimento foi marcado como resolvido. Podes enviar uma nova mensagem abaixo para reabrir caso ainda precises de suporte.
+                  </span>
+                </div>
+              )}
+
+              <div ref={messagesEndRef} />
+            </div>
+
+            {/* Chat Input Area */}
+            <form onSubmit={(e) => void handleSendReply(e)} className="p-3 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0A192F] shrink-0">
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={replyText}
+                  onChange={(e) => setReplyText(e.target.value)}
+                  placeholder="Escreve uma mensagem para a equipa de suporte..."
+                  className="flex-1 px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] text-xs focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                />
+                <button
+                  type="submit"
+                  disabled={sendingReply || !replyText.trim()}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition disabled:opacity-50 flex items-center gap-1.5 shrink-0"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>{sendingReply ? 'A enviar...' : 'Enviar'}</span>
+                </button>
+              </div>
+            </form>
+          </section>
+        )}
       </div>
     </div>
   );

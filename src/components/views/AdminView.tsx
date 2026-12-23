@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { collection, onSnapshot, orderBy, query } from 'firebase/firestore';
 import {
   Bar,
   BarChart,
@@ -11,28 +12,43 @@ import {
 import {
   Check,
   Download,
+  ExternalLink,
+  Gift,
   KeyRound,
+  Landmark,
+  LifeBuoy,
   Lock,
+  MessageSquare,
   Plus,
   RefreshCw,
+  Send,
   ShieldAlert,
+  ShieldCheck,
   Trash2,
   Unlock,
+  User,
   UserCheck,
   Users,
+  Wallet,
 } from 'lucide-react';
 import { getWalletBalance, useApp } from '../../contexts/AppContext';
+import { db } from '../../lib/firebase';
 import {
   BankDetailsConfig,
   CardStatus,
   CryptoCode,
   KycStatus,
   NetworkConfig,
+  P2PMessage,
+  PlatformEarnConfig,
+  PlatformFeesConfig,
+  PlatformWalletsConfig,
   RefundStatus,
   StaffMemberRecord,
   StaffPermission,
   StaffRole,
   StaffStatus,
+  SupportChatMessage,
   TicketStatus,
   TransactionRecord,
   TransactionStatus,
@@ -53,7 +69,21 @@ import {
   txTypeLabelPt,
 } from '../../lib/format';
 
-type AdminTab = 'summary' | 'rates' | 'transactions' | 'wallets' | 'custody' | 'integrations' | 'refunds' | 'treasury' | 'compliance' | 'staff';
+type AdminTab =
+  | 'summary'
+  | 'rates'
+  | 'transactions'
+  | 'wallets'
+  | 'custody'
+  | 'integrations'
+  | 'refunds'
+  | 'treasury'
+  | 'compliance'
+  | 'support'
+  | 'p2p_disputes'
+  | 'lifestyle_orders'
+  | 'platform_settings'
+  | 'staff';
 
 export const AdminView: React.FC = () => {
   const {
@@ -63,6 +93,10 @@ export const AdminView: React.FC = () => {
     staffRole,
     hasPermission,
     exchangeConfig,
+    platformRates,
+    platformWallets,
+    platformFees,
+    platformEarn,
     networks,
     integrations,
     bankDetails,
@@ -70,12 +104,18 @@ export const AdminView: React.FC = () => {
     allRefunds,
     allTickets,
     allUsers,
+    allP2POrders,
+    allLifestyleOrders,
     staffList,
     rateHistory,
     treasuryWithdrawals,
     auditLogs,
     refreshAdminData,
     updateExchangeConfig,
+    updatePlatformRates,
+    savePlatformWalletsConfig,
+    savePlatformFeesConfig,
+    savePlatformEarnConfig,
     updateNetworkConfig,
     updateBankDetails,
     adminUpdateTransactionStatus,
@@ -85,6 +125,8 @@ export const AdminView: React.FC = () => {
     adminUpdateUserCard,
     adminRequestTreasuryWithdrawal,
     adminUpdateTreasuryStatus,
+    resolveP2PDispute,
+    adminDeliverLifestyleOrder,
     createStaffMember,
     updateStaffMember,
     linkStaffUid,
@@ -98,6 +140,7 @@ export const AdminView: React.FC = () => {
   const [txStatusFilter, setTxStatusFilter] = useState('all');
   const [txDateFilter, setTxDateFilter] = useState('');
   const [userSearch, setUserSearch] = useState('');
+  const [cardSpreadInput, setCardSpreadInput] = useState<number>(platformRates.spreadPercent ?? 1.2);
 
   // Exchange Rate editor state
   const [rateForm, setRateForm] = useState({
@@ -149,6 +192,14 @@ export const AdminView: React.FC = () => {
   const [bankForm, setBankForm] = useState<BankDetailsConfig>(bankDetails);
   const [networkAddrDraft, setNetworkAddrDraft] = useState<Record<string, string>>({});
 
+  // Platform Wallets, Fees & Earn Config state (platformSettings/wallets, fees, earn)
+  const [walletsForm, setWalletsForm] = useState<PlatformWalletsConfig>(platformWallets);
+  const [feesForm, setFeesForm] = useState<PlatformFeesConfig>(platformFees);
+  const [earnForm, setEarnForm] = useState<PlatformEarnConfig>(platformEarn);
+  const [savingWallets, setSavingWallets] = useState(false);
+  const [savingFees, setSavingFees] = useState(false);
+  const [savingEarn, setSavingEarn] = useState(false);
+
   // Treasury Withdrawal form (no fake IBAN default)
   const [twAmount, setTwAmount] = useState('');
   const [twBank, setTwBank] = useState('');
@@ -180,8 +231,82 @@ export const AdminView: React.FC = () => {
   const [txidDraft, setTxidDraft] = useState<Record<string, string>>({});
   const [refundNoteDraft, setRefundNoteDraft] = useState<Record<string, string>>({});
   const [ticketReplyDraft, setTicketReplyDraft] = useState<Record<string, string>>({});
+  const [ticketFilter, setTicketFilter] = useState<'pending' | 'all' | 'resolved'>('pending');
+  const [selectedSupportTicketId, setSelectedSupportTicketId] = useState<string | null>(null);
+  const [supportChatMsgs, setSupportChatMsgs] = useState<SupportChatMessage[]>([]);
+  const [adminChatText, setAdminChatText] = useState('');
+  const [adminSendingChat, setAdminSendingChat] = useState(false);
+  const adminChatEndRef = useRef<HTMLDivElement>(null);
   const [cardLast4Draft, setCardLast4Draft] = useState<Record<string, string>>({});
   const [cardExpiryDraft, setCardExpiryDraft] = useState<Record<string, string>>({});
+
+  // P2P Disputes & Lifestyle Admin state
+  const [selectedDisputeOrderId, setSelectedDisputeOrderId] = useState<string | null>(null);
+  const [disputeMessages, setDisputeMessages] = useState<P2PMessage[]>([]);
+  const [disputeReasonDraft, setDisputeReasonDraft] = useState<Record<string, string>>({});
+  const [resolvingDisputeId, setResolvingDisputeId] = useState<string | null>(null);
+  const [p2pAdminFilter, setP2pAdminFilter] = useState<'disputed' | 'all'>('disputed');
+  const [lifestyleCodeDraft, setLifestyleCodeDraft] = useState<Record<string, string>>({});
+  const [lifestyleNotesDraft, setLifestyleNotesDraft] = useState<Record<string, string>>({});
+  const [deliveringOrderId, setDeliveringOrderId] = useState<string | null>(null);
+  const [lifestyleAdminFilter, setLifestyleAdminFilter] = useState<'processing' | 'all'>('processing');
+
+  useEffect(() => {
+    if (allTickets.length > 0 && !selectedSupportTicketId) {
+      const firstOpen = allTickets.find((t) => t.status === 'open' || t.status === 'in_progress') || allTickets[0];
+      setSelectedSupportTicketId(firstOpen.id);
+    }
+  }, [allTickets, selectedSupportTicketId]);
+
+  useEffect(() => {
+    if (!selectedSupportTicketId) {
+      setSupportChatMsgs([]);
+      return;
+    }
+    const q = query(
+      collection(db, 'supportTickets', selectedSupportTicketId, 'messages'),
+      orderBy('timestamp', 'asc'),
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => setSupportChatMsgs(snap.docs.map((d) => d.data() as SupportChatMessage)),
+      () => setSupportChatMsgs([]),
+    );
+    return () => unsub();
+  }, [selectedSupportTicketId]);
+
+  useEffect(() => {
+    if (!selectedDisputeOrderId) {
+      setDisputeMessages([]);
+      return;
+    }
+    const q = query(
+      collection(db, 'p2pOrders', selectedDisputeOrderId, 'messages'),
+      orderBy('createdAt', 'asc'),
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => setDisputeMessages(snap.docs.map((d) => ({ ...(d.data() as P2PMessage), id: d.id }))),
+      () => setDisputeMessages([]),
+    );
+    return () => unsub();
+  }, [selectedDisputeOrderId]);
+
+  useEffect(() => {
+    adminChatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [supportChatMsgs]);
+
+  useEffect(() => {
+    setWalletsForm(platformWallets);
+  }, [platformWallets]);
+
+  useEffect(() => {
+    setFeesForm(platformFees);
+  }, [platformFees]);
+
+  useEffect(() => {
+    setEarnForm(platformEarn);
+  }, [platformEarn]);
 
   // Segregated Treasury & Multi-Currency Metrics
   const metrics = useMemo(() => {
@@ -249,7 +374,7 @@ export const AdminView: React.FC = () => {
       rejectedCount: allTransactions.filter((t) => t.status === 'rejected' || t.status === 'failed' || t.status === 'returned').length,
       processingCount: allTransactions.filter((t) => t.status === 'processing' || t.status === 'pending' || t.status === 'under_review').length,
       registeredUsers: allUsers.length,
-      verifiedUsers: allUsers.filter((u) => u.kycStatus === 'verified').length,
+      verifiedUsers: allUsers.filter((u) => u.kycStatus === 'verified' || u.kycStatus === 'approved').length,
     };
   }, [allTransactions, allUsers, allRefunds, treasuryWithdrawals, exchangeConfig.buyRateAoa, exchangeConfig.operationalCostAoa]);
 
@@ -389,6 +514,9 @@ export const AdminView: React.FC = () => {
   const canViewUsers = isSuperAdmin || hasPermission('view_users') || hasPermission('manage_kyc') || hasPermission('view_reports');
   const canViewAudit = isSuperAdmin || hasPermission('view_audit');
 
+  const disputedP2PCount = allP2POrders.filter((o) => o.status === 'DISPUTED').length;
+  const pendingLifestyleCount = allLifestyleOrders.filter((o) => o.status === 'PROCESSING').length;
+
   const tabs: { id: AdminTab; label: string; allowed: boolean }[] = [
     {
       id: 'summary',
@@ -441,6 +569,26 @@ export const AdminView: React.FC = () => {
       id: 'compliance',
       label: 'Clientes, Cartões e KYC',
       allowed: canViewUsers || canManageSupport || canViewAudit,
+    },
+    {
+      id: 'support',
+      label: 'Suporte / Tickets',
+      allowed: canManageSupport,
+    },
+    {
+      id: 'p2p_disputes',
+      label: disputedP2PCount > 0 ? `Disputas P2P (${disputedP2PCount})` : 'Disputas P2P',
+      allowed: isSuperAdmin || hasPermission('manage_support') || hasPermission('manage_deposits'),
+    },
+    {
+      id: 'lifestyle_orders',
+      label: pendingLifestyleCount > 0 ? `Pedidos Lifestyle (${pendingLifestyleCount})` : 'Pedidos Lifestyle',
+      allowed: isSuperAdmin || hasPermission('manage_support') || hasPermission('manage_deposits'),
+    },
+    {
+      id: 'platform_settings',
+      label: 'Carteiras, Bancos & Taxas',
+      allowed: isSuperAdmin || hasPermission('manage_wallets') || hasPermission('manage_rates') || hasPermission('manage_banks'),
     },
     {
       id: 'staff',
@@ -516,6 +664,9 @@ export const AdminView: React.FC = () => {
       },
       rateReason || 'Ajuste operacional de câmbio, ativos e limites',
     );
+    if (isSuperAdmin) {
+      await updatePlatformRates(cardSpreadInput, true);
+    }
     setRateReason('');
   };
 
@@ -539,6 +690,36 @@ export const AdminView: React.FC = () => {
       txid: txidDraft[tx.id] ?? tx.txid,
       notes: `Ação administrativa (${nextStatus})`,
     });
+  };
+
+  const handleSavePlatformWallets = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingWallets(true);
+    try {
+      await savePlatformWalletsConfig(walletsForm);
+    } finally {
+      setSavingWallets(false);
+    }
+  };
+
+  const handleSavePlatformFees = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingFees(true);
+    try {
+      await savePlatformFeesConfig(feesForm);
+    } finally {
+      setSavingFees(false);
+    }
+  };
+
+  const handleSavePlatformEarn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingEarn(true);
+    try {
+      await savePlatformEarnConfig(earnForm);
+    } finally {
+      setSavingEarn(false);
+    }
   };
 
   return (
@@ -749,9 +930,26 @@ export const AdminView: React.FC = () => {
                   className="w-full px-3 py-2 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-white dark:bg-[#07111F] font-mono text-sm"
                 />
               </div>
-              <p className="text-[11px] text-emerald-800 dark:text-emerald-300 self-end">
-                Aplicada uma única vez nas compras e depósitos de moedas (não incide sobre vendas).
-              </p>
+              {isSuperAdmin ? (
+                <div>
+                  <label className="block text-xs font-semibold text-emerald-900 dark:text-emerald-300 mb-1">
+                    Spread Cartão Cripto (%) — platformSettings/rates
+                  </label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    min="0"
+                    max="15"
+                    value={cardSpreadInput}
+                    onChange={(e) => setCardSpreadInput(Number(e.target.value))}
+                    className="w-full px-3 py-2 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-white dark:bg-[#07111F] font-mono text-sm"
+                  />
+                </div>
+              ) : (
+                <p className="text-[11px] text-emerald-800 dark:text-emerald-300 self-end">
+                  Aplicada uma única vez nas compras e depósitos de moedas (não incide sobre vendas).
+                </p>
+              )}
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -956,13 +1154,26 @@ export const AdminView: React.FC = () => {
                         </td>
                         <td className="py-3 px-3 font-mono tabular-nums whitespace-nowrap">{displayAmt}</td>
                         <td className="py-3 px-3">
-                          <input
-                            type="text"
-                            value={txidDraft[tx.id] ?? tx.txid ?? ''}
-                            onChange={(e) => setTxidDraft({ ...txidDraft, [tx.id]: e.target.value })}
-                            placeholder={tx.proofNote || tx.iban || 'TXID'}
-                            className="w-36 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#07111F] font-mono text-[11px]"
-                          />
+                          <div className="space-y-1">
+                            <input
+                              type="text"
+                              value={txidDraft[tx.id] ?? tx.txid ?? ''}
+                              onChange={(e) => setTxidDraft({ ...txidDraft, [tx.id]: e.target.value })}
+                              placeholder={tx.proofNote || tx.iban || 'TXID'}
+                              className="w-36 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#07111F] font-mono text-[11px]"
+                            />
+                            {tx.proofUrl && (
+                              <a
+                                href={tx.proofUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline"
+                              >
+                                <ExternalLink className="w-3 h-3" />
+                                <span>Ver comprovativo</span>
+                              </a>
+                            )}
+                          </div>
                         </td>
                         <td className="py-3 px-3 font-medium whitespace-nowrap">{statusLabelPt(tx.status)}</td>
                         <td className="py-3 pl-3 text-right space-x-2 whitespace-nowrap">
@@ -1281,7 +1492,8 @@ export const AdminView: React.FC = () => {
                         <option value="unverified">KYC: Não verificado</option>
                         <option value="pending">KYC: Pendente</option>
                         <option value="additional_docs">KYC: Doc. adicional</option>
-                        <option value="verified">KYC: Aprovado</option>
+                        <option value="verified">KYC: Verificado</option>
+                        <option value="approved">KYC: Aprovado</option>
                         <option value="rejected">KYC: Recusado</option>
                       </select>
                     </div>
@@ -1377,31 +1589,172 @@ export const AdminView: React.FC = () => {
           {/* Support Tickets & Audit Logs */}
           <div className="grid lg:grid-cols-2 gap-6">
             {canManageSupport && (
-              <div className="rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-6">
-                <h2 className="font-display text-base font-semibold mb-3">Tickets de Suporte</h2>
-                <div className="space-y-3 max-h-72 overflow-y-auto text-xs">
-                  {allTickets.map((tkt) => (
-                    <div key={tkt.id} className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 space-y-2">
-                      <p className="font-semibold text-[#0A192F] dark:text-white">{tkt.subject} — {tkt.ownerName}</p>
-                      <p className="text-slate-500">{tkt.message}</p>
-                      <div className="flex gap-2">
-                        <input
-                          type="text"
-                          value={ticketReplyDraft[tkt.id] ?? tkt.adminReply ?? ''}
-                          onChange={(e) => setTicketReplyDraft({ ...ticketReplyDraft, [tkt.id]: e.target.value })}
-                          placeholder="Resposta..."
-                          className="flex-1 px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#07111F]"
-                        />
-                        <button
-                          onClick={() => void adminUpdateTicket(tkt.id, 'resolved' as TicketStatus, ticketReplyDraft[tkt.id] || 'Resolvido pela equipa.')}
-                          className="px-3 py-1.5 rounded bg-emerald-600 text-white font-semibold"
-                        >
-                          Resolver
-                        </button>
-                      </div>
-                    </div>
-                  ))}
+              <div className="rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-6 flex flex-col">
+                <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                  <div className="flex items-center gap-2">
+                    <LifeBuoy className="w-5 h-5 text-emerald-600" />
+                    <h2 className="font-display text-base font-semibold">Tickets de Suporte</h2>
+                    <span className="text-xs px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 font-semibold text-slate-600 dark:text-slate-300">
+                      {allTickets.length}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-[#07111F] text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setTicketFilter('pending')}
+                      className={`px-2.5 py-1 rounded-md font-medium transition ${
+                        ticketFilter === 'pending'
+                          ? 'bg-white dark:bg-emerald-600 text-[#0A192F] dark:text-white shadow-xs'
+                          : 'text-slate-500'
+                      }`}
+                    >
+                      Pendentes ({allTickets.filter((t) => t.status !== 'resolved' && t.status !== 'closed').length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTicketFilter('all')}
+                      className={`px-2.5 py-1 rounded-md font-medium transition ${
+                        ticketFilter === 'all'
+                          ? 'bg-white dark:bg-emerald-600 text-[#0A192F] dark:text-white shadow-xs'
+                          : 'text-slate-500'
+                      }`}
+                    >
+                      Todos
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTicketFilter('resolved')}
+                      className={`px-2.5 py-1 rounded-md font-medium transition ${
+                        ticketFilter === 'resolved'
+                          ? 'bg-white dark:bg-emerald-600 text-[#0A192F] dark:text-white shadow-xs'
+                          : 'text-slate-500'
+                      }`}
+                    >
+                      Resolvidos ({allTickets.filter((t) => t.status === 'resolved' || t.status === 'closed').length})
+                    </button>
+                  </div>
                 </div>
+
+                {allTickets.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-6 text-center">Nenhum pedido de suporte registado.</p>
+                ) : (
+                  <div className="space-y-4 max-h-96 overflow-y-auto pr-1">
+                    {allTickets
+                      .filter((t) => {
+                        if (ticketFilter === 'pending') return t.status !== 'resolved' && t.status !== 'closed';
+                        if (ticketFilter === 'resolved') return t.status === 'resolved' || t.status === 'closed';
+                        return true;
+                      })
+                      .map((tkt) => {
+                        const isResolved = tkt.status === 'resolved' || tkt.status === 'closed';
+                        const draft = ticketReplyDraft[tkt.id] ?? '';
+                        return (
+                          <div
+                            key={tkt.id}
+                            className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#07111F]/70 space-y-3 text-xs"
+                          >
+                            <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-200 dark:border-slate-800/80 pb-2.5">
+                              <div>
+                                <p className="font-bold text-sm text-[#0A192F] dark:text-white">
+                                  {tkt.subject}
+                                </p>
+                                <p className="text-[11px] text-slate-500 mt-0.5">
+                                  {tkt.ownerName} ({tkt.ownerEmail}) · Categoria:{' '}
+                                  <span className="capitalize font-medium text-slate-700 dark:text-slate-300">
+                                    {tkt.category}
+                                  </span>
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <span
+                                  className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${
+                                    isResolved
+                                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                                      : tkt.status === 'in_progress'
+                                      ? 'bg-blue-100 text-blue-800 dark:bg-blue-950/50 dark:text-blue-300'
+                                      : 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
+                                  }`}
+                                >
+                                  {tkt.status === 'resolved'
+                                    ? 'Resolvido'
+                                    : tkt.status === 'in_progress'
+                                    ? 'Em Análise'
+                                    : 'Aberto'}
+                                </span>
+                              </div>
+                            </div>
+
+                            {/* Thread representation */}
+                            <div className="space-y-2">
+                              {/* Customer Message */}
+                              <div className="p-3 rounded-lg bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800">
+                                <p className="font-semibold text-[10px] text-slate-400 mb-1">
+                                  Mensagem do Cliente ({formatDateTime(tkt.createdAt)}):
+                                </p>
+                                <p className="text-slate-700 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">
+                                  {tkt.message}
+                                </p>
+                              </div>
+
+                              {/* Admin Previous Reply */}
+                              {tkt.adminReply && (
+                                <div className="p-3 rounded-lg bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200/60 dark:border-emerald-900/40">
+                                  <p className="font-semibold text-[10px] text-emerald-700 dark:text-emerald-400 mb-1">
+                                    Resposta da Equipa MONEY PAY ({formatDateTime(tkt.updatedAt)}):
+                                  </p>
+                                  <p className="text-slate-700 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">
+                                    {tkt.adminReply}
+                                  </p>
+                                </div>
+                              )}
+                            </div>
+
+                            {/* Reply input */}
+                            <div className="pt-1 space-y-2">
+                              <textarea
+                                rows={2}
+                                value={draft}
+                                onChange={(e) =>
+                                  setTicketReplyDraft({ ...ticketReplyDraft, [tkt.id]: e.target.value })
+                                }
+                                placeholder="Digita uma resposta direta para o cliente..."
+                                className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#07111F] text-xs focus:ring-1 focus:ring-emerald-500"
+                              />
+
+                              <div className="flex flex-wrap items-center justify-end gap-2">
+                                <button
+                                  type="button"
+                                  disabled={!draft.trim()}
+                                  onClick={async () => {
+                                    await adminUpdateTicket(tkt.id, 'in_progress', draft);
+                                    setTicketReplyDraft((prev) => ({ ...prev, [tkt.id]: '' }));
+                                  }}
+                                  className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 transition disabled:opacity-40"
+                                >
+                                  Responder (Em Análise)
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await adminUpdateTicket(
+                                      tkt.id,
+                                      'resolved',
+                                      draft.trim() || 'Atendimento resolvido com sucesso pela equipa.',
+                                    );
+                                    setTicketReplyDraft((prev) => ({ ...prev, [tkt.id]: '' }));
+                                  }}
+                                  className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-xs transition"
+                                >
+                                  Responder e Resolver
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                  </div>
+                )}
               </div>
             )}
 
@@ -1422,6 +1775,245 @@ export const AdminView: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* DEDICATED SUPPORT / TICKETS REAL-TIME DESK */}
+      {activeTab === 'support' && canManageSupport && (() => {
+        const filteredAdminTickets = allTickets.filter((t) => {
+          if (ticketFilter === 'pending') return t.status !== 'resolved' && t.status !== 'closed';
+          if (ticketFilter === 'resolved') return t.status === 'resolved' || t.status === 'closed';
+          return true;
+        });
+        const currentSupportTicket =
+          allTickets.find((t) => t.id === selectedSupportTicketId) || filteredAdminTickets[0] || null;
+
+        return (
+          <div className="grid lg:grid-cols-12 gap-6">
+            <div className="lg:col-span-5 rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <LifeBuoy className="w-5 h-5 text-emerald-600" />
+                  <h2 className="font-display text-base font-bold text-[#0A192F] dark:text-white">
+                    Suporte / Tickets ({allTickets.length})
+                  </h2>
+                </div>
+                <div className="flex items-center gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-[#07111F] text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setTicketFilter('pending')}
+                    className={`px-2.5 py-1 rounded-md font-medium transition ${
+                      ticketFilter === 'pending'
+                        ? 'bg-white dark:bg-emerald-600 text-[#0A192F] dark:text-white shadow-xs'
+                        : 'text-slate-500'
+                    }`}
+                  >
+                    Abertos ({allTickets.filter((t) => t.status !== 'resolved' && t.status !== 'closed').length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTicketFilter('resolved')}
+                    className={`px-2.5 py-1 rounded-md font-medium transition ${
+                      ticketFilter === 'resolved'
+                        ? 'bg-white dark:bg-emerald-600 text-[#0A192F] dark:text-white shadow-xs'
+                        : 'text-slate-500'
+                    }`}
+                  >
+                    Fechados ({allTickets.filter((t) => t.status === 'resolved' || t.status === 'closed').length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTicketFilter('all')}
+                    className={`px-2.5 py-1 rounded-md font-medium transition ${
+                      ticketFilter === 'all'
+                        ? 'bg-white dark:bg-emerald-600 text-[#0A192F] dark:text-white shadow-xs'
+                        : 'text-slate-500'
+                    }`}
+                  >
+                    Todos
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-2 max-h-[560px] overflow-y-auto pr-1">
+                {filteredAdminTickets.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-8 text-center">Nenhum ticket nesta categoria.</p>
+                ) : (
+                  filteredAdminTickets.map((tkt) => {
+                    const isSelected = currentSupportTicket?.id === tkt.id;
+                    const isClosed = tkt.status === 'closed' || tkt.status === 'resolved';
+                    return (
+                      <button
+                        key={tkt.id}
+                        type="button"
+                        onClick={() => setSelectedSupportTicketId(tkt.id)}
+                        className={`w-full text-left p-3.5 rounded-xl border transition space-y-1.5 ${
+                          isSelected
+                            ? 'bg-emerald-500/10 border-emerald-500/40'
+                            : 'bg-slate-50 dark:bg-[#07111F] border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <p className="text-xs font-bold text-[#0A192F] dark:text-white line-clamp-1">
+                            {tkt.subject}
+                          </p>
+                          <span
+                            className={`text-[10px] font-semibold px-2 py-0.5 rounded shrink-0 ${
+                              isClosed
+                                ? 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                                : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            }`}
+                          >
+                            {statusLabelPt(tkt.status)}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 truncate">
+                          {tkt.ownerName} · {tkt.userEmail || tkt.ownerEmail}
+                        </p>
+                        <div className="flex items-center justify-between text-[10px] text-slate-400">
+                          <span className="capitalize">{tkt.category}</span>
+                          <span>{formatDateTime(tkt.updatedAt || tkt.createdAt)}</span>
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+
+            <div className="lg:col-span-7 rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 flex flex-col h-[640px] overflow-hidden">
+              {!currentSupportTicket ? (
+                <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-slate-500 space-y-2">
+                  <MessageSquare className="w-8 h-8 text-slate-400" />
+                  <p className="text-sm font-medium">Seleciona um ticket à esquerda para responder em tempo real.</p>
+                </div>
+              ) : (
+                <>
+                  <div className="p-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#07111F]/60 flex flex-wrap items-center justify-between gap-3 shrink-0">
+                    <div className="min-w-0">
+                      <h3 className="font-display text-sm font-bold text-[#0A192F] dark:text-white truncate">
+                        {currentSupportTicket.subject}
+                      </h3>
+                      <p className="text-[11px] text-slate-500">
+                        {currentSupportTicket.ownerName} ({currentSupportTicket.userEmail || currentSupportTicket.ownerEmail}) · {statusLabelPt(currentSupportTicket.status)}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {currentSupportTicket.status === 'closed' || currentSupportTicket.status === 'resolved' ? (
+                        <button
+                          type="button"
+                          onClick={() => void adminUpdateTicket(currentSupportTicket.id, 'open', '')}
+                          className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                        >
+                          Reabrir ticket
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void adminUpdateTicket(currentSupportTicket.id, 'closed', '')}
+                          className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                        >
+                          Fechar ticket
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex-1 p-4 overflow-y-auto space-y-3 bg-slate-50/50 dark:bg-[#07111F]/30">
+                    {supportChatMsgs.length > 0 ? (
+                      supportChatMsgs.map((m) => {
+                        const isAdm = m.sender === 'admin';
+                        return (
+                          <div
+                            key={m.id}
+                            className={`flex gap-2.5 max-w-[85%] ${isAdm ? 'ml-auto flex-row-reverse' : 'mr-auto'}`}
+                          >
+                            <div
+                              className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 text-xs font-bold ${
+                                isAdm
+                                  ? 'bg-[#0A192F] text-emerald-400 border border-emerald-500/30'
+                                  : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+                              }`}
+                            >
+                              {isAdm ? <ShieldCheck className="w-3.5 h-3.5" /> : <User className="w-3.5 h-3.5" />}
+                            </div>
+                            <div className="space-y-1">
+                              <div
+                                className={`p-3 rounded-2xl text-xs leading-relaxed whitespace-pre-wrap ${
+                                  isAdm
+                                    ? 'bg-emerald-600 text-white rounded-tr-none'
+                                    : 'bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200 rounded-tl-none'
+                                }`}
+                              >
+                                <p className="font-semibold text-[10px] opacity-75 mb-0.5">
+                                  {isAdm ? 'Suporte Admin' : currentSupportTicket.ownerName}
+                                </p>
+                                <p>{m.text}</p>
+                              </div>
+                              {Boolean(m.timestamp) && (
+                                <p className={`text-[9px] text-slate-400 px-1 ${isAdm ? 'text-right' : 'text-left'}`}>
+                                  {formatDateTime(m.timestamp)}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })
+                    ) : (
+                      <div className="space-y-2">
+                        <div className="p-3 rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 text-xs">
+                          <p className="font-semibold text-[10px] text-slate-400 mb-1">
+                            {currentSupportTicket.ownerName}:
+                          </p>
+                          <p className="whitespace-pre-wrap">{currentSupportTicket.message}</p>
+                        </div>
+                        {currentSupportTicket.adminReply && (
+                          <div className="p-3 rounded-xl bg-emerald-600 text-white text-xs ml-auto max-w-[85%]">
+                            <p className="font-semibold text-[10px] opacity-75 mb-1">Suporte Admin:</p>
+                            <p className="whitespace-pre-wrap">{currentSupportTicket.adminReply}</p>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    <div ref={adminChatEndRef} />
+                  </div>
+
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      if (!adminChatText.trim()) return;
+                      setAdminSendingChat(true);
+                      try {
+                        await adminUpdateTicket(currentSupportTicket.id, 'open', adminChatText.trim());
+                        setAdminChatText('');
+                      } finally {
+                        setAdminSendingChat(false);
+                      }
+                    }}
+                    className="p-3 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0A192F] shrink-0"
+                  >
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={adminChatText}
+                        onChange={(e) => setAdminChatText(e.target.value)}
+                        placeholder="Escreve a resposta em tempo real como Suporte Admin..."
+                        className="flex-1 px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] text-xs focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                      />
+                      <button
+                        type="submit"
+                        disabled={adminSendingChat || !adminChatText.trim()}
+                        className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition disabled:opacity-50 flex items-center gap-1.5 shrink-0"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>{adminSendingChat ? 'A enviar...' : 'Enviar'}</span>
+                      </button>
+                    </div>
+                  </form>
+                </>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* STAFF MANAGEMENT (RBAC) */}
       {activeTab === 'staff' && (
@@ -1847,6 +2439,819 @@ export const AdminView: React.FC = () => {
                 ))}
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* P2P DISPUTES & ESCROW RESOLUTION */}
+      {activeTab === 'p2p_disputes' && (() => {
+        const filteredOrders = p2pAdminFilter === 'disputed'
+          ? allP2POrders.filter((o) => o.status === 'DISPUTED')
+          : allP2POrders;
+        const activeDisputeOrder =
+          filteredOrders.find((o) => o.id === selectedDisputeOrderId) || filteredOrders[0] || null;
+
+        return (
+          <div className="grid lg:grid-cols-12 gap-6">
+            <div className="lg:col-span-5 rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <ShieldAlert className="w-5 h-5 text-purple-500" />
+                  <h2 className="font-display text-base font-bold text-[#0A192F] dark:text-white">
+                    Disputas P2P ({disputedP2PCount})
+                  </h2>
+                </div>
+                <div className="flex items-center gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-[#07111F] text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setP2pAdminFilter('disputed')}
+                    className={`px-2.5 py-1 rounded-md font-medium transition ${
+                      p2pAdminFilter === 'disputed'
+                        ? 'bg-white dark:bg-purple-600 text-[#0A192F] dark:text-white shadow-xs'
+                        : 'text-slate-500'
+                    }`}
+                  >
+                    Em Disputa ({disputedP2PCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setP2pAdminFilter('all')}
+                    className={`px-2.5 py-1 rounded-md font-medium transition ${
+                      p2pAdminFilter === 'all'
+                        ? 'bg-white dark:bg-emerald-600 text-[#0A192F] dark:text-white shadow-xs'
+                        : 'text-slate-500'
+                    }`}
+                  >
+                    Todas ({allP2POrders.length})
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-2 max-h-[560px] overflow-y-auto pr-1">
+                {filteredOrders.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-8 text-center">
+                    Nenhuma ordem P2P nesta categoria.
+                  </p>
+                ) : (
+                  filteredOrders.map((ord) => {
+                    const isSelected = activeDisputeOrder?.id === ord.id;
+                    return (
+                      <button
+                        key={ord.id}
+                        type="button"
+                        onClick={() => setSelectedDisputeOrderId(ord.id)}
+                        className={`w-full text-left p-3.5 rounded-xl border transition space-y-1.5 ${
+                          isSelected
+                            ? 'bg-purple-500/10 border-purple-500/40'
+                            : 'bg-slate-50 dark:bg-[#07111F] border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono text-xs font-bold text-[#0A192F] dark:text-white">
+                            {ord.cryptoAmount} {ord.asset} · {ord.fiatAmount.toLocaleString('pt-PT')} {ord.fiatCurrency}
+                          </span>
+                          <span
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded ${
+                              ord.status === 'DISPUTED'
+                                ? 'bg-purple-500/15 text-purple-600 dark:text-purple-300'
+                                : ord.status === 'RELEASED'
+                                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            {statusLabelPt(ord.status)}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 truncate">
+                          Comprador: {ord.buyerName} · Vendedor: {ord.sellerName}
+                        </p>
+                        <p className="text-[10px] text-slate-400">
+                          {ord.paymentMethod.code} · {formatDateTime(ord.createdAt)}
+                        </p>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+
+            <div className="lg:col-span-7 rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-5 flex flex-col gap-4">
+              {!activeDisputeOrder ? (
+                <div className="flex-1 flex flex-col items-center justify-center py-16 text-center text-slate-500">
+                  <ShieldCheck className="w-8 h-8 text-slate-400 mb-2" />
+                  <p className="text-sm font-medium">Sem disputas P2P selecionadas.</p>
+                </div>
+              ) : (
+                <>
+                  <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
+                    <div>
+                      <p className="font-mono text-xs text-slate-400">Ordem #{activeDisputeOrder.id}</p>
+                      <h3 className="font-display text-base font-bold text-[#0A192F] dark:text-white">
+                        {activeDisputeOrder.cryptoAmount} {activeDisputeOrder.asset} ↔{' '}
+                        {activeDisputeOrder.fiatAmount.toLocaleString('pt-PT')} {activeDisputeOrder.fiatCurrency}
+                      </h3>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Comprador: <strong>{activeDisputeOrder.buyerName}</strong> · Vendedor:{' '}
+                        <strong>{activeDisputeOrder.sellerName}</strong>
+                      </p>
+                    </div>
+                    <span className="px-2.5 py-1 rounded-md text-xs font-bold bg-purple-500/15 text-purple-600 dark:text-purple-300">
+                      {statusLabelPt(activeDisputeOrder.status)}
+                    </span>
+                  </div>
+
+                  <div className="grid sm:grid-cols-2 gap-3 text-xs bg-slate-50 dark:bg-[#07111F] p-3.5 rounded-xl border border-slate-200 dark:border-slate-800">
+                    <div>
+                      <span className="text-slate-400 block">Método &amp; Dados</span>
+                      <span className="font-semibold">{activeDisputeOrder.paymentDetails}</span>
+                    </div>
+                    <div>
+                      <span className="text-slate-400 block">Ref. Comprovativo / Motivo Disputa</span>
+                      <span className="font-semibold">
+                        {activeDisputeOrder.paymentProofRef ? `Ref: ${activeDisputeOrder.paymentProofRef} · ` : ''}
+                        {activeDisputeOrder.disputeReason || 'Sem motivo detalhado'}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Real-time chat log of this order */}
+                  <div className="flex-1 min-h-[220px] max-h-[280px] overflow-y-auto p-3 rounded-xl bg-slate-50 dark:bg-[#07111F] border border-slate-200 dark:border-slate-800 space-y-2 text-xs">
+                    {disputeMessages.length === 0 ? (
+                      <p className="text-slate-400 text-center py-6">
+                        Clique na ordem à esquerda para carregar o histórico de chat em tempo real.
+                      </p>
+                    ) : (
+                      disputeMessages.map((m) => (
+                        <div key={m.id} className="p-2.5 rounded-lg bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800">
+                          <div className="flex items-center justify-between text-[10px] text-slate-400 mb-0.5">
+                            <span className="font-bold text-slate-700 dark:text-slate-200">{m.senderName}</span>
+                            <span>{formatDateTime(m.createdAt)}</span>
+                          </div>
+                          <p className="text-slate-700 dark:text-slate-300">{m.text}</p>
+                        </div>
+                      ))
+                    )}
+                  </div>
+
+                  {activeDisputeOrder.status === 'DISPUTED' && (
+                    <div className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                          Nota / Justificação da Decisão Administrativa
+                        </label>
+                        <input
+                          type="text"
+                          value={disputeReasonDraft[activeDisputeOrder.id] ?? ''}
+                          onChange={(e) =>
+                            setDisputeReasonDraft((prev) => ({
+                              ...prev,
+                              [activeDisputeOrder.id]: e.target.value,
+                            }))
+                          }
+                          placeholder="Ex.: Comprovativo bancário validado pelo suporte"
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#07111F] text-xs"
+                        />
+                      </div>
+
+                      <div className="flex flex-wrap gap-3">
+                        <button
+                          type="button"
+                          disabled={resolvingDisputeId === activeDisputeOrder.id}
+                          onClick={async () => {
+                            setResolvingDisputeId(activeDisputeOrder.id);
+                            try {
+                              await resolveP2PDispute(
+                                activeDisputeOrder.id,
+                                'release_to_buyer',
+                                disputeReasonDraft[activeDisputeOrder.id] || 'Pagamento comprovado — libertado ao comprador.',
+                              );
+                            } finally {
+                              setResolvingDisputeId(null);
+                            }
+                          }}
+                          className="flex-1 py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-50 transition"
+                        >
+                          Liberar Cripto ao Comprador
+                        </button>
+                        <button
+                          type="button"
+                          disabled={resolvingDisputeId === activeDisputeOrder.id}
+                          onClick={async () => {
+                            setResolvingDisputeId(activeDisputeOrder.id);
+                            try {
+                              await resolveP2PDispute(
+                                activeDisputeOrder.id,
+                                'refund_to_seller',
+                                disputeReasonDraft[activeDisputeOrder.id] || 'Pagamento não confirmado — devolvido ao vendedor.',
+                              );
+                            } finally {
+                              setResolvingDisputeId(null);
+                            }
+                          }}
+                          className="flex-1 py-2.5 px-4 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold disabled:opacity-50 transition"
+                        >
+                          Devolver Cripto ao Vendedor
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* LIFESTYLE ORDERS (GIFT CARDS & ESIM DELIVERY) */}
+      {activeTab === 'lifestyle_orders' && (() => {
+        const filteredLifestyle = lifestyleAdminFilter === 'processing'
+          ? allLifestyleOrders.filter((o) => o.status === 'PROCESSING')
+          : allLifestyleOrders;
+
+        return (
+          <div className="rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display text-lg font-bold flex items-center gap-2 text-[#0A192F] dark:text-white">
+                  <Gift className="w-5 h-5 text-emerald-600" />
+                  <span>Pedidos Loja Lifestyle ({allLifestyleOrders.length})</span>
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Cole o código do Gift Card ou link/LPA de ativação do eSIM e marque como entregue (DELIVERED).
+                </p>
+              </div>
+
+              <div className="flex items-center gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-[#07111F] text-xs">
+                <button
+                  type="button"
+                  onClick={() => setLifestyleAdminFilter('processing')}
+                  className={`px-3 py-1.5 rounded-md font-medium transition ${
+                    lifestyleAdminFilter === 'processing'
+                      ? 'bg-white dark:bg-amber-600 text-[#0A192F] dark:text-white shadow-xs'
+                      : 'text-slate-500'
+                  }`}
+                >
+                  A Processar ({pendingLifestyleCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLifestyleAdminFilter('all')}
+                  className={`px-3 py-1.5 rounded-md font-medium transition ${
+                    lifestyleAdminFilter === 'all'
+                      ? 'bg-white dark:bg-emerald-600 text-[#0A192F] dark:text-white shadow-xs'
+                      : 'text-slate-500'
+                  }`}
+                >
+                  Todos ({allLifestyleOrders.length})
+                </button>
+              </div>
+            </div>
+
+            {filteredLifestyle.length === 0 ? (
+              <p className="text-xs text-slate-500 py-10 text-center">
+                Nenhum pedido Lifestyle encontrado neste filtro.
+              </p>
+            ) : (
+              <div className="space-y-4">
+                {filteredLifestyle.map((ord) => {
+                  const isDelivered = ord.status === 'DELIVERED';
+                  return (
+                    <div
+                      key={ord.id}
+                      className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#07111F] space-y-3 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="font-bold text-sm text-[#0A192F] dark:text-white">
+                              {ord.itemTitle} — {ord.tierLabel}
+                            </span>
+                            <span
+                              className={`px-2 py-0.5 rounded font-bold text-[10px] ${
+                                isDelivered
+                                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                  : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                              }`}
+                            >
+                              {statusLabelPt(ord.status)}
+                            </span>
+                          </div>
+                          <p className="text-slate-500 mt-0.5">
+                            Cliente: <strong>{ord.ownerName}</strong> ({ord.ownerEmail}) · Região: {ord.region} ·{' '}
+                            {formatDateTime(ord.createdAt)}
+                          </p>
+                        </div>
+                        <div className="text-right font-mono">
+                          <span className="font-bold text-sm text-[#0A192F] dark:text-white">
+                            {ord.priceAmount.toLocaleString('pt-PT')} {ord.currency}
+                          </span>
+                          <span className="block text-[11px] text-slate-400">
+                            Ref. ${ord.usdEquivalent.toFixed(2)} USD
+                          </span>
+                        </div>
+                      </div>
+
+                      {isDelivered ? (
+                        <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/25 space-y-1">
+                          <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                            Entregue por {ord.deliveredBy || 'Admin'}
+                          </p>
+                          <p className="font-mono font-bold text-slate-900 dark:text-white break-all">
+                            {ord.deliveryCode}
+                          </p>
+                          {ord.deliveryNotes && <p className="text-slate-600 dark:text-slate-300">{ord.deliveryNotes}</p>}
+                        </div>
+                      ) : (
+                        <div className="grid sm:grid-cols-12 gap-2.5 pt-2 border-t border-slate-200 dark:border-slate-800">
+                          <input
+                            type="text"
+                            value={lifestyleCodeDraft[ord.id] ?? ''}
+                            onChange={(e) =>
+                              setLifestyleCodeDraft((prev) => ({ ...prev, [ord.id]: e.target.value }))
+                            }
+                            placeholder={
+                              ord.category === 'gift_card'
+                                ? 'Cole o código do Voucher / Gift Card...'
+                                : 'Cole o código LPA / Link QR do eSIM...'
+                            }
+                            className="sm:col-span-5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0A192F] font-mono"
+                          />
+                          <input
+                            type="text"
+                            value={lifestyleNotesDraft[ord.id] ?? ''}
+                            onChange={(e) =>
+                              setLifestyleNotesDraft((prev) => ({ ...prev, [ord.id]: e.target.value }))
+                            }
+                            placeholder="Instruções de ativação (opcional)"
+                            className="sm:col-span-4 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0A192F]"
+                          />
+                          <button
+                            type="button"
+                            disabled={deliveringOrderId === ord.id || !(lifestyleCodeDraft[ord.id] || '').trim()}
+                            onClick={async () => {
+                              setDeliveringOrderId(ord.id);
+                              try {
+                                await adminDeliverLifestyleOrder(
+                                  ord.id,
+                                  lifestyleCodeDraft[ord.id] || '',
+                                  lifestyleNotesDraft[ord.id] || '',
+                                );
+                              } finally {
+                                setDeliveringOrderId(null);
+                              }
+                            }}
+                            className="sm:col-span-3 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold disabled:opacity-50 transition"
+                          >
+                            {deliveringOrderId === ord.id ? 'A entregar...' : 'Entregar Pedido'}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* PLATFORM SETTINGS: WALLETS, BANKS, FEES & EARN */}
+      {activeTab === 'platform_settings' && (
+        <div className="grid lg:grid-cols-12 gap-6 items-start">
+          {/* Wallets / Checkout / Banks Config (platformSettings/wallets) */}
+          <form
+            onSubmit={(e) => void handleSavePlatformWallets(e)}
+            className="lg:col-span-7 rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-6 space-y-5"
+          >
+            <div>
+              <h2 className="font-display text-lg font-bold flex items-center gap-2 text-[#0A192F] dark:text-white">
+                <Wallet className="w-5 h-5 text-emerald-600" />
+                <span>Carteiras, Bancos & Checkout</span>
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Gravado em <code className="font-mono">platformSettings/wallets</code>. Todos os campos são opcionais — apenas os dados preenchidos aparecem aos clientes na tela de Depósito.
+              </p>
+            </div>
+
+            {/* 1. Checkout Cartão / PayPal */}
+            <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                Checkout Cartão Visa / Mastercard / PayPal
+              </h3>
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-[11px] text-slate-500 mb-1">
+                    Link de Checkout Externo (visaCheckoutUrl — PayPal.Me / Stripe / Checkout)
+                  </label>
+                  <input
+                    type="url"
+                    value={walletsForm.visaCheckoutUrl || ''}
+                    onChange={(e) => setWalletsForm({ ...walletsForm, visaCheckoutUrl: e.target.value })}
+                    placeholder="https://paypal.me/... ou https://buy.stripe.com/..."
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-500 mb-1">
+                    Instruções ao cliente (visaInstructions — opcional)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={walletsForm.visaInstructions || ''}
+                    onChange={(e) => setWalletsForm({ ...walletsForm, visaInstructions: e.target.value })}
+                    placeholder="Ex.: Indique o seu e-mail registado na MONEY PAY na descrição do pagamento e anexe o recibo."
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] text-xs"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* 2. Conta Bancária Europa (SEPA / Malta) */}
+            <div className="space-y-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                Conta Bancária Europa (SEPA / Malta)
+              </h3>
+              <div className="grid sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] text-slate-500 mb-1">Banco / País (euBankName)</label>
+                  <input
+                    type="text"
+                    value={walletsForm.euBankName ?? walletsForm.bankNameEur ?? ''}
+                    onChange={(e) =>
+                      setWalletsForm({ ...walletsForm, euBankName: e.target.value, bankNameEur: e.target.value })
+                    }
+                    placeholder="Ex: RedotPay / Malta"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-500 mb-1">Titular (euAccountHolder)</label>
+                  <input
+                    type="text"
+                    value={walletsForm.euAccountHolder ?? walletsForm.accountHolderEur ?? ''}
+                    onChange={(e) =>
+                      setWalletsForm({ ...walletsForm, euAccountHolder: e.target.value, accountHolderEur: e.target.value })
+                    }
+                    placeholder="Nome completo do titular"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-500 mb-1">IBAN SEPA / Malta (euIban)</label>
+                  <input
+                    type="text"
+                    value={walletsForm.euIban ?? walletsForm.ibanEur ?? ''}
+                    onChange={(e) =>
+                      setWalletsForm({ ...walletsForm, euIban: e.target.value, ibanEur: e.target.value })
+                    }
+                    placeholder="MT... / PT50..."
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-500 mb-1">BIC / SWIFT (euBicSwift)</label>
+                  <input
+                    type="text"
+                    value={walletsForm.euBicSwift ?? walletsForm.bicEur ?? ''}
+                    onChange={(e) =>
+                      setWalletsForm({ ...walletsForm, euBicSwift: e.target.value, bicEur: e.target.value })
+                    }
+                    placeholder="Ex: REVOLT21 / ..."
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] font-mono text-xs"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* 3. Conta Bancária Angola (AOA) */}
+            <div className="space-y-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                Conta Bancária Angola (AOA)
+              </h3>
+              <div className="grid sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] text-slate-500 mb-1">Banco AOA (opcional)</label>
+                  <input
+                    type="text"
+                    value={walletsForm.bankNameAoa || ''}
+                    onChange={(e) => setWalletsForm({ ...walletsForm, bankNameAoa: e.target.value })}
+                    placeholder="Ex: BAI / BFA / Atlântico"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-500 mb-1">Titular (aoAccountHolder)</label>
+                  <input
+                    type="text"
+                    value={walletsForm.aoAccountHolder ?? walletsForm.accountHolderAoa ?? ''}
+                    onChange={(e) =>
+                      setWalletsForm({ ...walletsForm, aoAccountHolder: e.target.value, accountHolderAoa: e.target.value })
+                    }
+                    placeholder="Nome do titular"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-500 mb-1">IBAN Angola (aoIban)</label>
+                  <input
+                    type="text"
+                    value={walletsForm.aoIban ?? walletsForm.ibanAoa ?? ''}
+                    onChange={(e) =>
+                      setWalletsForm({ ...walletsForm, aoIban: e.target.value, ibanAoa: e.target.value })
+                    }
+                    placeholder="AO06 ..."
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-500 mb-1">Multicaixa Express (aoMulticaixaExpress)</label>
+                  <input
+                    type="text"
+                    value={walletsForm.aoMulticaixaExpress ?? walletsForm.multicaixaExpress ?? ''}
+                    onChange={(e) =>
+                      setWalletsForm({
+                        ...walletsForm,
+                        aoMulticaixaExpress: e.target.value,
+                        multicaixaExpress: e.target.value,
+                      })
+                    }
+                    placeholder="9XX XXX XXX"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] font-mono text-xs"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* 4. Endereços Cripto Tesouraria */}
+            <div className="space-y-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                Endereços Cripto Tesouraria
+              </h3>
+              <div className="space-y-2.5">
+                {(
+                  [
+                    { key: 'TRC20', field: 'trc20Address', label: 'TRC20 — Tron (trc20Address)', ph: 'T...' },
+                    { key: 'BEP20', field: 'bep20Address', label: 'BEP20 — BNB Smart Chain (bep20Address)', ph: '0x...' },
+                    { key: 'ERC20', field: 'erc20Address', label: 'ERC20 — Ethereum (erc20Address)', ph: '0x...' },
+                    { key: 'Solana', field: 'solanaAddress', label: 'Solana — SPL (solanaAddress)', ph: 'Base58...' },
+                  ] as const
+                ).map((item) => {
+                  const val =
+                    (walletsForm[item.field] as string | undefined) ??
+                    walletsForm.cryptoAddresses?.[item.key] ??
+                    '';
+                  return (
+                    <div key={item.key}>
+                      <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                        {item.label}
+                      </label>
+                      <input
+                        type="text"
+                        value={val}
+                        onChange={(e) =>
+                          setWalletsForm({
+                            ...walletsForm,
+                            [item.field]: e.target.value,
+                            cryptoAddresses: {
+                              ...walletsForm.cryptoAddresses,
+                              [item.key]: e.target.value,
+                            },
+                          })
+                        }
+                        placeholder={item.ph}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] font-mono text-xs"
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={savingWallets}
+              className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-50 transition"
+            >
+              {savingWallets ? 'A guardar...' : 'Guardar Carteiras, Bancos & Checkout'}
+            </button>
+          </form>
+
+          {/* Right column: Withdrawal Fees (platformSettings/fees) + Earn/Credit (platformSettings/earn) */}
+          <div className="lg:col-span-5 space-y-6">
+            <form
+              onSubmit={(e) => void handleSavePlatformFees(e)}
+              className="rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-6 space-y-4"
+            >
+              <div>
+                <h2 className="font-display text-lg font-bold flex items-center gap-2 text-[#0A192F] dark:text-white">
+                  <ShieldCheck className="w-5 h-5 text-emerald-600" />
+                  <span>Taxas de Saque (Lucro Admin)</span>
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Gravado em <code className="font-mono">platformSettings/fees</code> e aplicado imediatamente nos levantamentos Cripto (USDT/USDC) e Fiat (SEPA).
+                </p>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <div>
+                  <label className="block text-[11px] text-slate-500 mb-1">TRC20 (withdrawFeeTrc20)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={feesForm.withdrawFeeTrc20}
+                    onChange={(e) => setFeesForm({ ...feesForm, withdrawFeeTrc20: Number(e.target.value) })}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-500 mb-1">BEP20 (withdrawFeeBep20)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={feesForm.withdrawFeeBep20}
+                    onChange={(e) => setFeesForm({ ...feesForm, withdrawFeeBep20: Number(e.target.value) })}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-500 mb-1">ERC20 (withdrawFeeErc20)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={feesForm.withdrawFeeErc20}
+                    onChange={(e) => setFeesForm({ ...feesForm, withdrawFeeErc20: Number(e.target.value) })}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-500 mb-1">Solana (withdrawFeeSolana)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={feesForm.withdrawFeeSolana}
+                    onChange={(e) => setFeesForm({ ...feesForm, withdrawFeeSolana: Number(e.target.value) })}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] font-mono text-xs"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] text-slate-500 mb-1">
+                  Taxa Saque Fiat % (withdrawFeeFiatPercent)
+                </label>
+                <input
+                  type="number"
+                  step="0.05"
+                  min="0"
+                  max="25"
+                  value={feesForm.withdrawFeeFiatPercent}
+                  onChange={(e) => setFeesForm({ ...feesForm, withdrawFeeFiatPercent: Number(e.target.value) })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] font-mono text-xs"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={savingFees}
+                className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-50 transition"
+              >
+                {savingFees ? 'A guardar...' : 'Guardar Taxas de Saque'}
+              </button>
+            </form>
+
+            {/* Simple Earn & Credit Config (platformSettings/earn) */}
+            <form
+              onSubmit={(e) => void handleSavePlatformEarn(e)}
+              className="rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-6 space-y-5"
+            >
+            <div>
+              <h2 className="font-display text-lg font-bold flex items-center gap-2 text-[#0A192F] dark:text-white">
+                <Landmark className="w-5 h-5 text-emerald-600" />
+                <span>Taxas Simple Earn & Crédito Cripto</span>
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Gravado em <code className="font-mono">platformSettings/earn</code> para subscrições Earn e empréstimos colateralizados.
+              </p>
+            </div>
+
+            <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                Rendimento APY (%)
+              </h3>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] text-slate-500 mb-1">USDT Flexível (%)</label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    min="0"
+                    value={earnForm.usdtFlexibleApy}
+                    onChange={(e) => setEarnForm({ ...earnForm, usdtFlexibleApy: Number(e.target.value) })}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-500 mb-1">USDT 30 Dias (%)</label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    min="0"
+                    value={earnForm.usdtLocked30dApy}
+                    onChange={(e) => setEarnForm({ ...earnForm, usdtLocked30dApy: Number(e.target.value) })}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-500 mb-1">USDC Flexível (%)</label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    min="0"
+                    value={earnForm.usdcFlexibleApy}
+                    onChange={(e) => setEarnForm({ ...earnForm, usdcFlexibleApy: Number(e.target.value) })}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-500 mb-1">USDC 30 Dias (%)</label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    min="0"
+                    value={earnForm.usdcLocked30dApy}
+                    onChange={(e) => setEarnForm({ ...earnForm, usdcLocked30dApy: Number(e.target.value) })}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] font-mono text-xs"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-500 mb-1">Subscrição Mínima (USDT/USDC)</label>
+                <input
+                  type="number"
+                  step="1"
+                  min="1"
+                  value={earnForm.minSubscribeAmount}
+                  onChange={(e) => setEarnForm({ ...earnForm, minSubscribeAmount: Number(e.target.value) })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] font-mono text-xs"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                Parâmetros Crédito Cripto (BTC / ETH)
+              </h3>
+              <div className="grid grid-cols-3 gap-2.5">
+                <div>
+                  <label className="block text-[11px] text-slate-500 mb-1">LTV Mín. (%)</label>
+                  <input
+                    type="number"
+                    step="1"
+                    min="10"
+                    max="90"
+                    value={earnForm.loanMinLtvPct}
+                    onChange={(e) => setEarnForm({ ...earnForm, loanMinLtvPct: Number(e.target.value) })}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-500 mb-1">LTV Máx. (%)</label>
+                  <input
+                    type="number"
+                    step="1"
+                    min="10"
+                    max="90"
+                    value={earnForm.loanMaxLtvPct}
+                    onChange={(e) => setEarnForm({ ...earnForm, loanMaxLtvPct: Number(e.target.value) })}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-500 mb-1">Juro APR (%)</label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    min="0"
+                    value={earnForm.loanInterestAprPct}
+                    onChange={(e) => setEarnForm({ ...earnForm, loanInterestAprPct: Number(e.target.value) })}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] font-mono text-xs"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={savingEarn}
+              className="w-full py-2.5 rounded-xl bg-[#0A192F] dark:bg-emerald-600 text-white text-xs font-bold disabled:opacity-50 transition"
+            >
+              {savingEarn ? 'A guardar...' : 'Guardar Taxas Earn & Crédito'}
+            </button>
+          </form>
           </div>
         </div>
       )}

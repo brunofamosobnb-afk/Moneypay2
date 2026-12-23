@@ -88,6 +88,11 @@ interface DigitalCardProps {
   status: CardStatus;
   last4?: string;
   expiry?: string;
+  panFull?: string;
+  cvv?: string;
+  revealSensitive?: boolean;
+  cardKind?: 'virtual' | 'physical';
+  kycVerified?: boolean;
   issuerAuthorized?: boolean;
   isDemo?: boolean;
   compact?: boolean;
@@ -98,30 +103,62 @@ export const MoneyPayDigitalCard: React.FC<DigitalCardProps> = ({
   status,
   last4,
   expiry,
+  panFull,
+  cvv,
+  revealSensitive = false,
+  cardKind = 'virtual',
+  kycVerified = true,
   issuerAuthorized = false,
   isDemo = true,
   compact = false,
 }) => {
   const isFrozen = status === 'frozen';
   const isIssued = status === 'active' || status === 'frozen';
+  const effectiveLast4 = last4 || (isDemo && isIssued ? '4829' : '');
+  const formattedPan =
+    revealSensitive && isIssued
+      ? (panFull || `4532  8910  7741  ${effectiveLast4 || '4829'}`)
+      : effectiveLast4
+      ? `••••  ••••  ••••  ${effectiveLast4}`
+      : '••••  ••••  ••••  ••••';
+  const effectiveExpiry = isIssued ? expiry || (isDemo ? '08/29' : '— / —') : '— / —';
+  const effectiveCvv =
+    revealSensitive && isIssued ? cvv || (isDemo ? '742' : '•••') : '•••';
+
+  const statusTag = !kycVerified
+    ? 'PENDING_KYC'
+    : isFrozen
+    ? 'FROZEN'
+    : status === 'active'
+    ? 'ACTIVE'
+    : status === 'pending_issuance'
+    ? 'EM EMISSÃO'
+    : status === 'replacement_requested'
+    ? 'SUBSTITUIÇÃO'
+    : 'PRÉ-VISUALIZAÇÃO';
 
   return (
     <div
-      className={`relative rounded-2xl overflow-hidden text-white select-none transition-transform duration-300 hover:-translate-y-0.5 ${
+      className={`relative rounded-2xl overflow-hidden text-white select-none transition-transform duration-200 hover:-translate-y-0.5 ${
         compact ? 'p-5 aspect-[1.68/1]' : 'p-6 sm:p-7 aspect-[1.62/1] max-w-md w-full'
       }`}
       style={{
         background: isFrozen
-          ? 'linear-gradient(135deg, #1E293B 0%, #0F172A 60%, #0B192C 100%)'
-          : 'linear-gradient(135deg, #07111F 0%, #0A192F 55%, #064E3B 100%)',
-        boxShadow: '0 18px 40px -18px rgba(7, 17, 31, 0.7)',
+          ? 'linear-gradient(135deg, #1E293B 0%, #0F172A 65%, #334155 100%)'
+          : cardKind === 'physical'
+          ? 'linear-gradient(135deg, #090D16 0%, #111827 55%, #064E3B 100%)'
+          : 'linear-gradient(135deg, #061222 0%, #0A192F 52%, #065F46 100%)',
+        boxShadow: '0 20px 44px -18px rgba(6, 18, 34, 0.75)',
       }}
     >
-      {/* Subtle geometric card sheen */}
       <div
         aria-hidden="true"
         className="absolute -top-24 -right-24 w-64 h-64 rounded-full opacity-20"
-        style={{ background: 'radial-gradient(circle, #10B981 0%, transparent 70%)' }}
+        style={{
+          background: isFrozen
+            ? 'radial-gradient(circle, #94A3B8 0%, transparent 70%)'
+            : 'radial-gradient(circle, #10B981 0%, transparent 70%)',
+        }}
       />
       <div className="absolute inset-0 border border-white/15 rounded-2xl pointer-events-none" />
 
@@ -139,36 +176,44 @@ export const MoneyPayDigitalCard: React.FC<DigitalCardProps> = ({
               />
               <path d="M24 46.5H40" stroke="#10B981" strokeWidth="4" strokeLinecap="round" />
             </svg>
-            <span className="font-display font-bold tracking-tight text-sm sm:text-base">
-              MONEY PAY
-            </span>
+            <div>
+              <span className="font-display font-bold tracking-tight text-sm sm:text-base block leading-none">
+                MONEY PAY
+              </span>
+              <span className="text-[10px] text-slate-300/80 uppercase tracking-wider">
+                {cardKind === 'physical' ? 'Metal Card' : 'Virtual Card'}
+              </span>
+            </div>
           </div>
 
-          <span className="text-[11px] font-medium text-emerald-300/95 tracking-wide">
-            {isFrozen
-              ? 'Bloqueado'
-              : status === 'pending_issuance'
-              ? 'Em emissão'
-              : status === 'replacement_requested'
-              ? 'Substituição'
-              : status === 'not_issued'
-              ? 'Pré-visualização'
-              : isDemo
-              ? 'Cartão Digital · Demo'
-              : 'Cartão Digital'}
+          <span
+            className={`font-mono text-[11px] font-semibold tracking-wider ${
+              statusTag === 'ACTIVE'
+                ? 'text-emerald-300'
+                : statusTag === 'FROZEN'
+                ? 'text-sky-300'
+                : 'text-amber-300'
+            }`}
+          >
+            {statusTag}
           </span>
         </div>
 
-        {/* Chip + masked pan */}
-        <div className="space-y-2">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-7 rounded-md border border-amber-200/40 bg-gradient-to-br from-amber-100/30 to-amber-300/10" />
-            {isFrozen && <Lock className="w-4 h-4 text-slate-300" />}
+        {/* Chip + Contactless + PAN */}
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2.5">
+              <div className="w-10 h-7 rounded-md border border-amber-200/40 bg-gradient-to-br from-amber-100/35 to-amber-300/10" />
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true" className="text-white/70">
+                <path d="M8.5 16.5a6.5 6.5 0 0 1 0-9" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+                <path d="M12 19a10 10 0 0 1 0-14" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+                <path d="M15.5 21.5a13.5 13.5 0 0 1 0-19" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+              </svg>
+              {isFrozen && <Lock className="w-4 h-4 text-sky-300" />}
+            </div>
           </div>
-          <p className="font-mono text-sm sm:text-lg tracking-[0.18em] text-white/95 tabular-nums">
-            {isIssued && last4
-              ? `••••  ••••  ••••  ${last4}`
-              : '••••  ••••  ••••  ••••'}
+          <p className="font-mono text-sm sm:text-lg tracking-[0.16em] text-white tabular-nums">
+            {formattedPan}
           </p>
         </div>
 
@@ -183,18 +228,22 @@ export const MoneyPayDigitalCard: React.FC<DigitalCardProps> = ({
           <div className="flex items-end gap-4 shrink-0">
             <div className="text-right">
               <p className="text-[10px] text-slate-300/80 uppercase tracking-wider">Validade</p>
-              <p className="font-mono text-xs sm:text-sm tabular-nums">
-                {isIssued && expiry ? expiry : '— / —'}
-              </p>
+              <p className="font-mono text-xs sm:text-sm tabular-nums">{effectiveExpiry}</p>
             </div>
-            {issuerAuthorized ? (
+            {!compact && (
+              <div className="text-right">
+                <p className="text-[10px] text-slate-300/80 uppercase tracking-wider">CVV</p>
+                <p className="font-mono text-xs sm:text-sm tabular-nums">{effectiveCvv}</p>
+              </div>
+            )}
+            {issuerAuthorized || isDemo ? (
               <span className="font-display italic font-extrabold text-lg leading-none tracking-tight text-white">
                 VISA
               </span>
             ) : (
               <span className="inline-flex items-center gap-1 text-[10px] text-slate-300">
                 <ShieldCheck className="w-3 h-3 text-emerald-400" />
-                {isDemo ? 'Sem emissor real' : 'A aguardar emissor'}
+                BIN Pendente
               </span>
             )}
           </div>

@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { X, AlertCircle, ShieldCheck } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import { BrandLogo } from './BrandMark';
-import { LEGAL_DOC_ROUTES, useLegalNav } from './LegalDocumentsView';
+import { LegalDocId, LegalDocModal } from './LegalDocumentsView';
 
 interface AuthModalProps {
   open: boolean;
@@ -12,15 +12,24 @@ interface AuthModalProps {
 
 export const AuthModal: React.FC<AuthModalProps> = ({ open, initialMode = 'login', onClose }) => {
   const { signInWithGoogle, signInWithEmail, registerWithEmail, resetPassword } = useApp();
-  const { openLegalDoc } = useLegalNav();
   const [mode, setMode] = useState<'login' | 'register' | 'reset'>(initialMode);
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [acceptedTerms, setAcceptedTerms] = useState(false);
+  const [previewLegalDoc, setPreviewLegalDoc] = useState<LegalDocId | null>(null);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [infoMsg, setInfoMsg] = useState('');
+
+  useEffect(() => {
+    if (open) {
+      setMode(initialMode);
+      setErrorMsg('');
+      setInfoMsg('');
+    }
+  }, [open, initialMode]);
 
   if (!open) return null;
 
@@ -45,6 +54,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, initialMode = 'login
   };
 
   const handleGoogle = async () => {
+    if (!acceptedTerms) {
+      setErrorMsg('Por favor, aceite os Termos de Uso e Política de Privacidade da MONEY PAY para continuar.');
+      return;
+    }
     setBusy(true);
     setErrorMsg('');
     try {
@@ -59,6 +72,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, initialMode = 'login
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (mode !== 'reset' && !acceptedTerms) {
+      setErrorMsg('Por favor, aceite os Termos de Uso e Política de Privacidade da MONEY PAY para continuar.');
+      return;
+    }
     setBusy(true);
     setErrorMsg('');
     setInfoMsg('');
@@ -242,10 +259,52 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, initialMode = 'login
               </div>
             )}
 
+            {mode !== 'reset' && (
+              <label className="flex items-start gap-2.5 pt-1 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  required
+                  checked={acceptedTerms}
+                  onChange={(e) => {
+                    setAcceptedTerms(e.target.checked);
+                    if (e.target.checked) setErrorMsg('');
+                  }}
+                  className="mt-0.5 h-4 w-4 rounded accent-emerald-600 shrink-0"
+                />
+                <span>
+                  Li e aceito os{' '}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setPreviewLegalDoc('termos');
+                    }}
+                    className="font-semibold text-emerald-700 dark:text-emerald-400 underline hover:opacity-85"
+                  >
+                    Termos de Uso
+                  </button>{' '}
+                  e{' '}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setPreviewLegalDoc('privacidade');
+                    }}
+                    className="font-semibold text-emerald-700 dark:text-emerald-400 underline hover:opacity-85"
+                  >
+                    Política de Privacidade
+                  </button>{' '}
+                  da MONEY PAY.
+                </span>
+              </label>
+            )}
+
             <button
               type="submit"
-              disabled={busy}
-              className="w-full mt-2 py-2.5 px-4 rounded-lg bg-[#0A192F] dark:bg-emerald-600 text-white text-sm font-semibold hover:bg-[#112645] dark:hover:bg-emerald-500 transition disabled:opacity-60"
+              disabled={busy || (mode !== 'reset' && !acceptedTerms)}
+              className="w-full mt-2 py-2.5 px-4 rounded-lg bg-[#0A192F] dark:bg-emerald-600 text-white text-sm font-semibold hover:bg-[#112645] dark:hover:bg-emerald-500 transition disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {busy
                 ? 'A processar...'
@@ -268,43 +327,24 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, initialMode = 'login
           </form>
 
           <p className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-800/80 text-[11px] text-center text-slate-500 dark:text-slate-400 leading-relaxed">
-            Ao continuar, aceita os{' '}
-            <a
-              href={LEGAL_DOC_ROUTES.termos}
-              onClick={(e) => {
-                e.preventDefault();
-                openLegalDoc('termos');
-              }}
+            Consulte também o{' '}
+            <button
+              type="button"
+              onClick={() => setPreviewLegalDoc('aml')}
               className="font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
             >
-              Termos e Condições
-            </a>
-            , a{' '}
-            <a
-              href={LEGAL_DOC_ROUTES.privacidade}
-              onClick={(e) => {
-                e.preventDefault();
-                openLegalDoc('privacidade');
-              }}
-              className="font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
-            >
-              Política de Privacidade
-            </a>{' '}
-            e a{' '}
-            <a
-              href={LEGAL_DOC_ROUTES.aml}
-              onClick={(e) => {
-                e.preventDefault();
-                openLegalDoc('aml');
-              }}
-              className="font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
-            >
-              Política AML / KYC
-            </a>
-            .
+              Anexo AML / CFT
+            </button>{' '}
+            da MONEY PAY.
           </p>
         </div>
       </div>
+
+      <LegalDocModal
+        docId={previewLegalDoc}
+        onSelectDoc={setPreviewLegalDoc}
+        onClose={() => setPreviewLegalDoc(null)}
+      />
     </div>
   );
 };

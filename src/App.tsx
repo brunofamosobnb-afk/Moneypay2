@@ -24,6 +24,10 @@ import { AccountSecurityView } from './components/views/AccountSecurityView';
 import { SupportView } from './components/views/SupportView';
 import { AdminView } from './components/views/AdminView';
 import { P2PMarketView } from './components/views/P2PMarketView';
+import { PayView } from './components/views/PayView';
+import { LifestyleView } from './components/views/LifestyleView';
+import { EarnCreditView } from './components/views/EarnCreditView';
+import { ReferralsView } from './components/views/ReferralsView';
 
 function AppShell() {
   const { authReady, user, toasts, dismissToast, t } = useApp();
@@ -118,7 +122,11 @@ function AppShell() {
       ) : (
         <DashboardLayout activeView={activeView} onSelectView={setActiveView}>
           {activeView === 'overview' && <OverviewView onNavigate={setActiveView} />}
+          {activeView === 'pay' && <PayView />}
           {activeView === 'p2p' && <P2PMarketView />}
+          {activeView === 'lifestyle' && <LifestyleView />}
+          {activeView === 'earn' && <EarnCreditView />}
+          {activeView === 'referrals' && <ReferralsView />}
           {activeView === 'buy' && <DepositView />}
           {activeView === 'sell' && <SellCryptoView />}
           {activeView === 'converter' && <ConverterView onNavigate={setActiveView} />}
@@ -126,7 +134,7 @@ function AppShell() {
           {activeView === 'card' && <CardView onNavigate={setActiveView} />}
           {activeView === 'deposit' && <DepositView />}
           {activeView === 'withdraw' && <WithdrawView />}
-          {activeView === 'security' && <AccountSecurityView />}
+          {activeView === 'security' && <AccountSecurityView onNavigate={setActiveView} />}
           {activeView === 'support' && <SupportView />}
           {activeView === 'admin' && <AdminView />}
         </DashboardLayout>

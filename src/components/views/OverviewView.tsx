@@ -1,13 +1,16 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   ArrowRight,
   Building2,
+  Check,
+  ChevronDown,
   CreditCard,
+  Eye,
+  EyeOff,
   PlusCircle,
   QrCode,
   Send,
-  TrendingDown,
   Users,
 } from 'lucide-react';
 import {
@@ -19,42 +22,116 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { getWalletBalance, useApp } from '../../contexts/AppContext';
-import { AppView, WalletCurrency } from '../../types';
+import { getWalletBalance, getWalletLocked, useApp } from '../../contexts/AppContext';
+import { AppView, CryptoCode, WalletCurrency } from '../../types';
 import {
+  formatAOA,
   formatCrypto,
   formatDateTime,
   formatFiat,
   formatRate,
+  getAssetUsdValue,
   statusLabelPt,
   txTypeLabelPt,
 } from '../../lib/format';
-import { MoneyPayDigitalCard } from '../AssetLogos';
+import { CryptoLogo, MoneyPayDigitalCard } from '../AssetLogos';
 
 interface OverviewViewProps {
   onNavigate: (view: AppView) => void;
 }
 
-const WALLET_STRIP: { code: WalletCurrency; label: string; isCrypto: boolean }[] = [
-  { code: 'AOA', label: 'Kwanza', isCrypto: false },
-  { code: 'EUR', label: 'Euro', isCrypto: false },
-  { code: 'USD', label: 'Dólar', isCrypto: false },
-  { code: 'GBP', label: 'Libra', isCrypto: false },
-  { code: 'USDT', label: 'Tether', isCrypto: true },
-  { code: 'USDC', label: 'USD Coin', isCrypto: true },
-  { code: 'BTC', label: 'Bitcoin', isCrypto: true },
-  { code: 'ETH', label: 'Ethereum', isCrypto: true },
-  { code: 'SOL', label: 'Solana', isCrypto: true },
-  { code: 'BNB', label: 'BNB', isCrypto: true },
-  { code: 'TRX', label: 'TRON', isCrypto: true },
-  { code: 'XRP', label: 'Ripple', isCrypto: true },
-];
+const ALL_CURRENCIES: WalletCurrency[] = ['USD', 'AOA', 'USDT', 'USDC', 'EUR', 'BTC'];
+
+const CURRENCY_META: Record<WalletCurrency, { label: string; isCrypto: boolean; flag?: string; decimals: number }> = {
+  USD: { label: 'Dólar Americano', isCrypto: false, flag: '🇺🇸', decimals: 2 },
+  AOA: { label: 'Kwanza Angolano', isCrypto: false, flag: '🇦🇴', decimals: 2 },
+  USDT: { label: 'Tether USD', isCrypto: true, decimals: 2 },
+  USDC: { label: 'USD Coin', isCrypto: true, decimals: 2 },
+  EUR: { label: 'Euro', isCrypto: false, flag: '🇪🇺', decimals: 2 },
+  BTC: { label: 'Bitcoin', isCrypto: true, decimals: 8 },
+};
 
 export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
-  const { profile, exchangeConfig, integrations, transactions, environment, t } = useApp();
-  const applePayReady = integrations.some((i) => i.id === 'apple_pay' && i.enabled && i.connectionState === 'connected');
+  const { profile, exchangeConfig, integrations, transactions, environment } = useApp();
+  const [selectedCurrency, setSelectedCurrency] = useState<WalletCurrency>('USD');
+  const [privacyHidden, setPrivacyHidden] = useState<boolean>(false);
+  const [currencyMenuOpen, setCurrencyMenuOpen] = useState<boolean>(false);
+  const currencyMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const onDocClick = (e: MouseEvent) => {
+      if (currencyMenuRef.current && !currencyMenuRef.current.contains(e.target as Node)) {
+        setCurrencyMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, []);
+
+  const applePayReady = integrations.some(
+    (i) => i.id === 'apple_pay' && i.enabled && i.connectionState === 'connected',
+  );
 
   const recentTx = transactions.slice(0, 6);
+
+  // Conversion rates baseline
+  const aoaRate = ((exchangeConfig.buyRateAoa || 920) + (exchangeConfig.sellRateAoa || 1000)) / 2;
+  const eurRate = exchangeConfig.eurPerUsd || 0.92;
+
+  // Calculate totals in USD first, then convert to selectedCurrency
+  const portfolioSummary = useMemo(() => {
+    const allCodes = ['USDT', 'USDC', 'BTC', 'EUR', 'USD', 'AOA', 'GBP', 'ETH', 'SOL', 'BNB', 'TRX', 'XRP'];
+    let availUsd = 0;
+    let lockedUsd = 0;
+
+    for (const code of allCodes) {
+      const unitUsd = getAssetUsdValue(code, exchangeConfig);
+      availUsd += getWalletBalance(profile, code) * unitUsd;
+      lockedUsd += getWalletLocked(profile, code) * unitUsd;
+    }
+
+    const totalUsd = availUsd + lockedUsd;
+    return { availUsd, lockedUsd, totalUsd };
+  }, [profile, exchangeConfig]);
+
+  // Convert USD value to selectedCurrency
+  const convertFromUsd = (usd: number, currency: WalletCurrency): number => {
+    const cur = currency.toUpperCase();
+    if (cur === 'USD') return usd;
+    if (cur === 'AOA') return usd * aoaRate;
+    if (cur === 'EUR') return usd * eurRate;
+    if (cur === 'BTC') {
+      const btcPriceUsd = exchangeConfig.btcPriceUsd || 92000;
+      return btcPriceUsd > 0 ? usd / btcPriceUsd : 0;
+    }
+    // For USDT / USDC
+    if (cur === 'USDT' || cur === 'USDC') return usd;
+    return usd;
+  };
+
+  const currentTotal = convertFromUsd(portfolioSummary.totalUsd, selectedCurrency);
+  const currentAvail = convertFromUsd(portfolioSummary.availUsd, selectedCurrency);
+  const currentLocked = convertFromUsd(portfolioSummary.lockedUsd, selectedCurrency);
+
+  const decimals = CURRENCY_META[selectedCurrency]?.decimals ?? 2;
+  const isBtc = selectedCurrency === 'BTC';
+
+  const formatBalanceNumber = (val: number) => {
+    if (privacyHidden) return '••••••••';
+    if (isBtc) {
+      return `${val.toFixed(8)} BTC`;
+    }
+    if (selectedCurrency === 'AOA') {
+      return formatAOA(val);
+    }
+    if (selectedCurrency === 'EUR') {
+      return `€${val.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} EUR`;
+    }
+    if (selectedCurrency === 'USD') {
+      return `$${val.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD`;
+    }
+    return `${val.toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals })} ${selectedCurrency}`;
+  };
 
   const chartData = useMemo(() => {
     const base = exchangeConfig.sellRateAoa || 1000;
@@ -71,56 +148,167 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
 
   return (
     <div className="space-y-6">
-      {/* Primary Buy Crypto Highlight + Compact Digital Card */}
+      {/* Funding & Card Wallet Hero + Digital Card */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
         <div className="lg:col-span-8 rounded-2xl bg-[#0A192F] text-white p-6 lg:p-8 border border-slate-800 flex flex-col justify-between gap-6">
-          <div className="max-w-xl">
-            <p className="text-xs font-medium text-emerald-300">
-              {t('tagline')}
-            </p>
-            <h1 className="mt-2 font-display text-2xl lg:text-3xl font-bold tracking-tight">
-              Adiciona fundos e converte divisas globais
-            </h1>
-            <p className="mt-2 text-sm text-slate-300 leading-relaxed">
-              Carrega via Visa, Mastercard, Transferência Bancária, SEPA ou depósito cripto (USDT, USDC, BTC, ETH, SOL, BNB, TRX, XRP). Cotação de referência: <strong className="font-mono text-white">1 USDT = {formatRate(exchangeConfig.sellRateAoa)}</strong>.
-            </p>
+          <div className="space-y-3">
+            {/* Upper label + Eye/EyeOff toggle right next to PATRIMÓNIO TOTAL */}
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
+                PATRIMÓNIO TOTAL
+              </span>
+              <button
+                type="button"
+                onClick={() => setPrivacyHidden((v) => !v)}
+                className="p-1 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 transition"
+                aria-label={privacyHidden ? 'Mostrar saldos' : 'Ocultar saldos'}
+                title={privacyHidden ? 'Mostrar saldos' : 'Ocultar saldos'}
+              >
+                {privacyHidden ? (
+                  <EyeOff className="w-4 h-4 text-amber-400" />
+                ) : (
+                  <Eye className="w-4 h-4 text-slate-300" />
+                )}
+              </button>
+            </div>
+
+            {/* Main Balance + Compact Currency Dropdown [ USD ▾ ] */}
+            <div className="flex flex-wrap items-center gap-3">
+              <h1 className="font-mono text-3xl sm:text-4xl font-bold tracking-tight tabular-nums text-white">
+                {formatBalanceNumber(currentTotal)}
+              </h1>
+
+              <div className="relative" ref={currencyMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setCurrencyMenuOpen((o) => !o)}
+                  aria-haspopup="listbox"
+                  aria-expanded={currencyMenuOpen}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-mono font-bold text-white transition"
+                >
+                  <span>{selectedCurrency}</span>
+                  <ChevronDown className={`w-3.5 h-3.5 text-slate-300 transition-transform ${currencyMenuOpen ? 'rotate-180' : ''}`} />
+                </button>
+
+                {currencyMenuOpen && (
+                  <div
+                    role="listbox"
+                    className="absolute left-0 mt-2 w-48 rounded-xl bg-[#07111F] border border-slate-700 shadow-2xl py-1.5 z-30"
+                  >
+                    {ALL_CURRENCIES.map((code) => {
+                      const meta = CURRENCY_META[code];
+                      const active = selectedCurrency === code;
+                      return (
+                        <button
+                          key={code}
+                          type="button"
+                          role="option"
+                          aria-selected={active}
+                          onClick={() => {
+                            setSelectedCurrency(code);
+                            setCurrencyMenuOpen(false);
+                          }}
+                          className={`w-full px-3.5 py-2 flex items-center justify-between text-left text-xs transition ${
+                            active
+                              ? 'bg-emerald-500/15 text-emerald-300'
+                              : 'text-slate-200 hover:bg-white/5'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2">
+                            {meta.isCrypto ? (
+                              <CryptoLogo code={code as CryptoCode} size={16} />
+                            ) : (
+                              <span className="text-sm">{meta.flag}</span>
+                            )}
+                            <span className="font-mono font-bold">{code}</span>
+                          </span>
+                          {active && <Check className="w-3.5 h-3.5 text-emerald-400" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {!privacyHidden && selectedCurrency !== 'USD' && (
+              <p className="font-mono text-xs text-slate-400 tabular-nums">
+                ≈ ${portfolioSummary.totalUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD
+              </p>
+            )}
           </div>
 
-          <div className="flex flex-wrap gap-2.5">
+          {/* Available vs Locked Breakdown in Selected Currency */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 py-3 border-y border-white/10">
+            <div>
+              <p className="text-[11px] uppercase tracking-wider text-slate-400">Saldo disponível</p>
+              <p className="mt-1 font-mono text-base font-bold text-emerald-300 tabular-nums">
+                {privacyHidden ? '••••••••' : formatBalanceNumber(currentAvail)}
+              </p>
+            </div>
+            <div>
+              <p className="text-[11px] uppercase tracking-wider text-slate-400">Saldo bloqueado</p>
+              <p className="mt-1 font-mono text-base font-bold text-amber-300 tabular-nums">
+                {privacyHidden ? '••••••••' : formatBalanceNumber(currentLocked)}
+              </p>
+            </div>
+            <div className="col-span-2 sm:col-span-1">
+              <p className="text-[11px] uppercase tracking-wider text-slate-400">Taxa de referência</p>
+              <p className="mt-1 font-mono text-sm font-semibold text-white tabular-nums">
+                1 USDT = {formatRate(exchangeConfig.sellRateAoa)}
+              </p>
+            </div>
+          </div>
+
+          {/* 2x3 Grid Quick Actions */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
             <button
-              onClick={() => onNavigate('p2p')}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-sm font-semibold hover:bg-emerald-500/30 transition whitespace-nowrap"
-            >
-              <Users className="w-4 h-4 text-emerald-400" />
-              Mercado P2P (Escrow)
-            </button>
-            <button
+              type="button"
               onClick={() => onNavigate('deposit')}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500 text-[#050C17] text-sm font-semibold hover:bg-emerald-400 transition whitespace-nowrap"
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500 text-[#050C17] text-xs font-bold hover:bg-emerald-400 transition shadow-sm"
             >
               <PlusCircle className="w-4 h-4" />
-              Adicionar fundos
+              Depositar
             </button>
             <button
-              onClick={() => onNavigate('sell')}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-white/20 text-white text-sm font-medium hover:bg-white/10 transition whitespace-nowrap"
+              type="button"
+              onClick={() => onNavigate('withdraw')}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-white/20 text-white text-xs font-semibold hover:bg-white/10 transition"
             >
-              <TrendingDown className="w-4 h-4" />
-              Vender
+              <Send className="w-4 h-4" />
+              Enviar
             </button>
             <button
+              type="button"
               onClick={() => onNavigate('converter')}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-white/20 text-white text-sm font-medium hover:bg-white/10 transition whitespace-nowrap"
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-white/20 text-white text-xs font-semibold hover:bg-white/10 transition"
             >
               <ArrowLeftRight className="w-4 h-4" />
               Converter
             </button>
             <button
-              onClick={() => onNavigate('withdraw')}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-white/20 text-white text-sm font-medium hover:bg-white/10 transition whitespace-nowrap"
+              type="button"
+              onClick={() => onNavigate('card')}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-white/20 text-white text-xs font-semibold hover:bg-white/10 transition"
             >
-              <Send className="w-4 h-4" />
-              Levantar
+              <CreditCard className="w-4 h-4 text-emerald-400" />
+              Cartão
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('pay')}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500/20 text-emerald-200 border border-emerald-400/30 text-xs font-bold hover:bg-emerald-500/30 transition"
+            >
+              <QrCode className="w-4 h-4 text-emerald-300" />
+              MONEY PAY Pay
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('p2p')}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white/5 text-emerald-300 border border-emerald-500/30 text-xs font-bold hover:bg-white/10 transition"
+            >
+              <Users className="w-4 h-4 text-emerald-400" />
+              Mercado P2P
             </button>
           </div>
         </div>
@@ -135,6 +323,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
             status={profile?.cardStatus || 'not_issued'}
             last4={profile?.cardLast4}
             expiry={profile?.cardExpiry}
+            kycVerified={profile?.kycStatus === 'verified' || profile?.kycStatus === 'approved'}
             issuerAuthorized={Boolean(profile?.cardIssuerAuthorized)}
             isDemo={environment === 'demo'}
             compact
@@ -142,46 +331,79 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
         </button>
       </section>
 
-      {/* Segregated Multi-Currency Wallet Strip */}
+      {/* 6 Currencies Wallet Cards Grid */}
       <section className="space-y-3">
         <div className="flex items-center justify-between">
           <h2 className="font-display text-sm font-bold text-[#0A192F] dark:text-white">
-            Carteiras segregadas ({environment === 'demo' ? 'Demonstração' : 'Produção'})
+            Moedas Funding &amp; Cartão (USDT, USDC, BTC, EUR, USD, AOA)
           </h2>
           <button
+            type="button"
             onClick={() => onNavigate('wallets')}
             className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline inline-flex items-center gap-1"
           >
-            Ver todas
+            Ver todas as carteiras
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-          {WALLET_STRIP.map((w) => {
-            const bal = getWalletBalance(profile, w.code);
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+          {ALL_CURRENCIES.map((code) => {
+            const avail = getWalletBalance(profile, code);
+            const locked = getWalletLocked(profile, code);
+            const meta = CURRENCY_META[code];
+            const usdVal = avail * getAssetUsdValue(code, exchangeConfig);
+
             return (
               <button
-                key={w.code}
+                key={code}
                 type="button"
                 onClick={() => onNavigate('wallets')}
-                className="rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-3.5 text-left hover:border-emerald-500 transition"
+                className="rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-4 text-left hover:border-emerald-500 transition flex flex-col justify-between gap-3 shadow-xs"
               >
-                <p className="text-[11px] text-slate-500 font-medium flex items-center justify-between">
-                  <span>{w.label}</span>
-                  <span className="font-mono font-bold text-[#0A192F] dark:text-white">{w.code}</span>
-                </p>
-                <p
-                  className={`mt-2 font-mono text-sm font-bold tabular-nums truncate ${
-                    w.isCrypto
-                      ? 'text-emerald-600 dark:text-emerald-400'
-                      : 'text-[#0A192F] dark:text-white'
-                  }`}
-                >
-                  {w.isCrypto
-                    ? (w.code === 'BTC' || w.code === 'ETH' ? bal.toFixed(4) : bal.toFixed(2))
-                    : bal.toLocaleString('pt-PT', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                </p>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    {meta.isCrypto ? (
+                      <CryptoLogo code={code as CryptoCode} size={26} />
+                    ) : (
+                      <span className="text-lg leading-none" aria-hidden="true">
+                        {meta.flag}
+                      </span>
+                    )}
+                    <div>
+                      <p className="font-mono text-sm font-bold text-[#0A192F] dark:text-white leading-none">
+                        {code}
+                      </p>
+                      <p className="text-[11px] text-slate-500 mt-0.5">{meta.label}</p>
+                    </div>
+                  </div>
+                  <span className="font-mono text-xs text-slate-500 tabular-nums">
+                    {privacyHidden ? '••••••' : `≈ $${usdVal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                  </span>
+                </div>
+
+                <div className="flex items-end justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <div>
+                    <p className="text-[10px] uppercase tracking-wider text-slate-400">Disponível</p>
+                    <p className="font-mono text-sm font-bold tabular-nums text-[#0A192F] dark:text-white">
+                      {privacyHidden
+                        ? '••••••••'
+                        : meta.isCrypto
+                        ? formatCrypto(avail, code as CryptoCode)
+                        : formatFiat(avail, code)}
+                    </p>
+                  </div>
+                  <div className="text-right">
+                    <p className="text-[10px] uppercase tracking-wider text-slate-400">Bloqueado</p>
+                    <p className="font-mono text-xs font-medium tabular-nums text-amber-600 dark:text-amber-400">
+                      {privacyHidden
+                        ? '••••••'
+                        : meta.isCrypto
+                        ? formatCrypto(locked, code as CryptoCode)
+                        : formatFiat(locked, code)}
+                    </p>
+                  </div>
+                </div>
               </button>
             );
           })}
@@ -190,7 +412,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
 
       {/* Chart + Payment Methods */}
       <section className="grid lg:grid-cols-12 gap-6">
-        <div className="lg:col-span-8 min-w-0 rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-6">
+        <div className="lg:col-span-8 min-w-0 rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-6 shadow-xs">
           <div className="flex items-center justify-between mb-4">
             <div>
               <h2 className="font-display text-base font-semibold text-[#0A192F] dark:text-white">
@@ -201,10 +423,11 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
               </p>
             </div>
             <button
+              type="button"
               onClick={() => onNavigate('deposit')}
               className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline inline-flex items-center gap-1"
             >
-              Adicionar fundos
+              Depositar
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
@@ -248,13 +471,13 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
           </div>
         </div>
 
-        <div className="lg:col-span-4 rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-6 flex flex-col justify-between">
+        <div className="lg:col-span-4 rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-6 flex flex-col justify-between shadow-xs">
           <div>
             <h2 className="font-display text-base font-semibold text-[#0A192F] dark:text-white">
-              Métodos de pagamento
+              Canais de carregamento
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              Canais disponíveis e em preparação
+              Métodos suportados para financiar o cartão e carteiras
             </p>
 
             <div className="mt-5 divide-y divide-slate-100 dark:divide-slate-800">
@@ -263,12 +486,13 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
                 { name: 'Cartão Mastercard', fee: `Taxa ${exchangeConfig.feePurchasePct ?? 3}%`, icon: CreditCard },
                 { name: 'Apple Pay', fee: applePayReady ? `Taxa ${exchangeConfig.feePurchasePct ?? 3}%` : 'Pendente', icon: CreditCard },
                 { name: 'Transferência / SEPA', fee: `Taxa ${exchangeConfig.feePurchasePct ?? 3}%`, icon: Building2 },
-                { name: 'Depósito Cripto On-Chain', fee: '8 criptos', icon: QrCode },
+                { name: 'Depósito Cripto On-Chain', fee: 'USDT · USDC · BTC', icon: QrCode },
               ].map((m) => {
                 const Icon = m.icon;
                 return (
                   <button
                     key={m.name}
+                    type="button"
                     onClick={() => onNavigate('deposit')}
                     className="w-full py-3 flex items-center justify-between text-left hover:text-emerald-700 dark:hover:text-emerald-400 transition"
                   >
@@ -286,6 +510,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
           </div>
 
           <button
+            type="button"
             onClick={() => onNavigate('deposit')}
             className="mt-4 w-full py-2.5 rounded-lg bg-[#0A192F] dark:bg-emerald-600 text-white text-xs font-semibold hover:opacity-90 transition"
           >
@@ -295,12 +520,13 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
       </section>
 
       {/* Recent Transactions */}
-      <section className="rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-6">
+      <section className="rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-6 shadow-xs">
         <div className="flex items-center justify-between mb-4">
           <h2 className="font-display text-base font-semibold text-[#0A192F] dark:text-white">
-            {t('recentOps')}
+            Atividade recente
           </h2>
           <button
+            type="button"
             onClick={() => onNavigate('wallets')}
             className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
           >
@@ -310,12 +536,13 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
 
         {recentTx.length === 0 ? (
           <div className="py-10 text-center">
-            <p className="text-sm text-slate-500 dark:text-slate-400">{t('noTransactions')}</p>
+            <p className="text-sm text-slate-500 dark:text-slate-400">Sem operações registadas ainda.</p>
             <button
+              type="button"
               onClick={() => onNavigate('deposit')}
               className="mt-4 px-5 py-2.5 rounded-lg bg-[#0A192F] dark:bg-emerald-600 text-white text-xs font-semibold hover:opacity-90 transition"
             >
-              Adicionar fundos
+              Depositar fundos
             </button>
           </div>
         ) : (
@@ -334,8 +561,8 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
                 {recentTx.map((tx) => {
                   const currencyLabel = tx.toCurrency || (tx.type === 'deposit' ? 'AOA' : 'USDT');
                   const displayVal =
-                    currencyLabel === 'USDT' || currencyLabel === 'USDC' || currencyLabel === 'ETH'
-                      ? formatCrypto(tx.amountTo ?? tx.netAmount ?? tx.amountUsdt, currencyLabel)
+                    currencyLabel === 'USDT' || currencyLabel === 'USDC' || currencyLabel === 'BTC' || currencyLabel === 'ETH'
+                      ? formatCrypto(tx.amountTo ?? tx.netAmount ?? tx.amountUsdt, currencyLabel as CryptoCode)
                       : formatFiat(tx.amountTo ?? tx.netAmount ?? tx.amountAoa, currencyLabel);
                   return (
                     <tr key={tx.id} className="hover:bg-slate-50 dark:hover:bg-[#07111F]/50 transition">
@@ -351,7 +578,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
                       <td className="py-3 px-4 text-xs whitespace-nowrap">
                         <span
                           className={
-                            tx.status === 'completed'
+                            tx.status === 'completed' || tx.status === 'approved'
                               ? 'text-emerald-700 dark:text-emerald-400 font-medium'
                               : tx.status === 'pending' || tx.status === 'processing' || tx.status === 'under_review'
                               ? 'text-amber-700 dark:text-amber-400 font-medium'
@@ -363,7 +590,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
                         <span className="text-slate-400"> · {tx.environment === 'demo' ? 'Demo' : 'Prod'}</span>
                       </td>
                       <td className="py-3 pl-4 text-right font-mono tabular-nums font-medium text-[#0A192F] dark:text-white whitespace-nowrap">
-                        {displayVal}
+                        {privacyHidden ? '••••••' : displayVal}
                       </td>
                     </tr>
                   );

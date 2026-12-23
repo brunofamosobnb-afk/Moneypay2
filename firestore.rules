@@ -391,12 +391,19 @@ service cloud.firestore {
         'amount', 'environment', 'reference', 'description', 'actorUid', 'actorEmail', 'createdAt'
       ])
       && data.keys().hasOnly([
-        'id', 'operationId', 'entryType', 'debitAccount', 'creditAccount', 'asset',
+        'id', 'operationId', 'entryType', 'direction', 'channel', 'debitAccount', 'creditAccount', 'asset',
         'amount', 'environment', 'reference', 'ownerId', 'description', 'actorUid', 'actorEmail', 'createdAt'
       ])
       && isValidId(data.id)
       && data.operationId is string && data.operationId.size() >= 4 && data.operationId.size() <= 128
-      && data.entryType in ['deposit', 'withdrawal', 'conversion', 'buy', 'sell', 'commission', 'network_fee', 'refund', 'authorized_adjustment', 'internal_transfer']
+      && data.entryType in [
+        'deposit', 'withdrawal', 'conversion', 'buy', 'sell', 'commission', 'network_fee', 'refund',
+        'authorized_adjustment', 'internal_transfer', 'pay_transfer', 'p2p_escrow_hold', 'p2p_escrow_release', 'p2p_escrow_cancel',
+        'p2p_fee', 'card_purchase', 'card_refund', 'card_fee', 'card_authorization', 'lifestyle_purchase',
+        'earn_subscribe', 'earn_redeem', 'loan_collateral_lock', 'loan_disburse', 'loan_repay'
+      ]
+      && (!('direction' in data) || data.direction in ['DEBIT', 'CREDIT', 'LOCK', 'UNLOCK'])
+      && isOptString(data, 'channel', 24)
       && data.debitAccount is string && data.debitAccount.size() >= 2 && data.debitAccount.size() <= 120
       && data.creditAccount is string && data.creditAccount.size() >= 2 && data.creditAccount.size() <= 120
       && data.asset is string && data.asset.size() >= 2 && data.asset.size() <= 12
@@ -408,6 +415,81 @@ service cloud.firestore {
       && isValidId(data.actorUid)
       && data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 160
       && data.createdAt == request.time;
+    }
+
+    function isSinglePayBalanceCredit(key, ex, inc) {
+      return inc.diff(ex).affectedKeys().hasOnly([key, 'updatedAt'])
+        && inc[key] is number
+        && inc[key] > ex.get(key, 0)
+        && inc[key] <= ex.get(key, 0) + 10000000
+        && inc.updatedAt == request.time;
+    }
+
+    function isP2PEscrowConservationLock(assetKey, balKey, ex, inc) {
+      return inc.diff(ex).affectedKeys().hasOnly([balKey, 'lockedBalances', 'lastP2pOrderId', 'updatedAt'])
+        && inc.lastP2pOrderId is string
+        && isValidId(inc.lastP2pOrderId)
+        && inc.updatedAt == request.time
+        && inc[balKey] is number
+        && inc[balKey] >= 0
+        && inc[balKey] < ex.get(balKey, 0)
+        && inc.lockedBalances is map
+        && inc.lockedBalances.get(assetKey, 0) is number
+        && inc.lockedBalances.get(assetKey, 0) > ex.get('lockedBalances', {}).get(assetKey, 0)
+        && (inc[balKey] + inc.lockedBalances.get(assetKey, 0)) >= (ex.get(balKey, 0) + ex.get('lockedBalances', {}).get(assetKey, 0) - 0.001)
+        && (inc[balKey] + inc.lockedBalances.get(assetKey, 0)) <= (ex.get(balKey, 0) + ex.get('lockedBalances', {}).get(assetKey, 0) + 0.001)
+        && existsAfter(/databases/$(database)/documents/p2pOrders/$(inc.lastP2pOrderId))
+        && getAfter(/databases/$(database)/documents/p2pOrders/$(inc.lastP2pOrderId)).data.status == 'AWAITING_PAYMENT'
+        && getAfter(/databases/$(database)/documents/p2pOrders/$(inc.lastP2pOrderId)).data.asset == assetKey;
+    }
+
+    function isP2PEscrowSellerReleaseUnlock(uid, ex, inc) {
+      return isVerified()
+        && request.auth.uid == uid
+        && inc.diff(ex).affectedKeys().hasOnly(['lockedBalances', 'lastP2pOrderId', 'updatedAt'])
+        && inc.lastP2pOrderId is string
+        && isValidId(inc.lastP2pOrderId)
+        && inc.updatedAt == request.time
+        && inc.lockedBalances is map
+        && existsAfter(/databases/$(database)/documents/p2pOrders/$(inc.lastP2pOrderId))
+        && getAfter(/databases/$(database)/documents/p2pOrders/$(inc.lastP2pOrderId)).data.status == 'RELEASED'
+        && getAfter(/databases/$(database)/documents/p2pOrders/$(inc.lastP2pOrderId)).data.sellerId == uid
+        && (
+          (
+            getAfter(/databases/$(database)/documents/p2pOrders/$(inc.lastP2pOrderId)).data.asset == 'USDT'
+            && inc.lockedBalances.get('USDT', 0) is number
+            && inc.lockedBalances.get('USDT', 0) >= 0
+            && inc.lockedBalances.get('USDT', 0) < ex.get('lockedBalances', {}).get('USDT', 0)
+          )
+          || (
+            getAfter(/databases/$(database)/documents/p2pOrders/$(inc.lastP2pOrderId)).data.asset == 'USDC'
+            && inc.lockedBalances.get('USDC', 0) is number
+            && inc.lockedBalances.get('USDC', 0) >= 0
+            && inc.lockedBalances.get('USDC', 0) < ex.get('lockedBalances', {}).get('USDC', 0)
+          )
+        );
+    }
+
+    function isP2PEscrowCancelRefund(uid, assetKey, balKey, ex, inc) {
+      return isVerified()
+        && request.auth.uid != uid
+        && inc.diff(ex).affectedKeys().hasOnly([balKey, 'lockedBalances', 'lastP2pOrderId', 'updatedAt'])
+        && inc.lastP2pOrderId is string
+        && isValidId(inc.lastP2pOrderId)
+        && inc.updatedAt == request.time
+        && inc[balKey] is number
+        && inc[balKey] > ex.get(balKey, 0)
+        && inc.lockedBalances is map
+        && inc.lockedBalances.get(assetKey, 0) is number
+        && inc.lockedBalances.get(assetKey, 0) >= 0
+        && inc.lockedBalances.get(assetKey, 0) < ex.get('lockedBalances', {}).get(assetKey, 0)
+        && (inc[balKey] + inc.lockedBalances.get(assetKey, 0)) >= (ex.get(balKey, 0) + ex.get('lockedBalances', {}).get(assetKey, 0) - 0.001)
+        && (inc[balKey] + inc.lockedBalances.get(assetKey, 0)) <= (ex.get(balKey, 0) + ex.get('lockedBalances', {}).get(assetKey, 0) + 0.001)
+        && exists(/databases/$(database)/documents/p2pOrders/$(inc.lastP2pOrderId))
+        && get(/databases/$(database)/documents/p2pOrders/$(inc.lastP2pOrderId)).data.status == 'AWAITING_PAYMENT'
+        && get(/databases/$(database)/documents/p2pOrders/$(inc.lastP2pOrderId)).data.buyerId == request.auth.uid
+        && get(/databases/$(database)/documents/p2pOrders/$(inc.lastP2pOrderId)).data.sellerId == uid
+        && getAfter(/databases/$(database)/documents/p2pOrders/$(inc.lastP2pOrderId)).data.status == 'CANCELLED';
     }
 
     function isValidBlockedAddress(data) {
@@ -459,15 +541,18 @@ service cloud.firestore {
         'balanceAoa', 'reservedAoa', 'balanceUsdt', 'reservedUsdt', 'createdAt', 'updatedAt'
       ])
       && data.keys().hasOnly([
-        'uid', 'fullName', 'email', 'phone', 'dateOfBirth', 'country',
+        'uid', 'payId', 'fullName', 'email', 'phone', 'dateOfBirth', 'country',
         'preferredLang', 'kycStatus', 'kycDocumentType', 'kycDocumentNumber',
         'kycDocumentFileName', 'kycFrontUrl', 'kycBackUrl', 'kycSelfieUrl', 'kycSelfieConfirmed',
-        'cardStatus', 'cardLast4', 'cardExpiry', 'cardIssuerAuthorized',
+        'cardStatus', 'cardFrozen', 'cardLast4', 'cardExpiry', 'cardPanFull', 'cardCvv',
+        'cardDailyLimitUsd', 'cardPerTxLimitUsd', 'cardPaymentPriority', 'cardIssuerAuthorized',
         'twoFactorEnabled', 'phoneVerified', 'emailVerified', 'role',
         'balanceAoa', 'reservedAoa', 'balanceEur', 'reservedEur',
         'balanceUsd', 'reservedUsd', 'balanceGbp', 'reservedGbp',
         'balanceUsdt', 'reservedUsdt', 'balanceUsdc', 'reservedUsdc',
-        'balanceEth', 'reservedEth', 'extraBalances', 'extraReserved',
+        'balanceBtc', 'reservedBtc', 'balanceEth', 'reservedEth',
+        'lockedBalances', 'extraBalances', 'extraReserved',
+        'lastP2pOrderId', 'pinHash', 'referralCode', 'referredBy',
         'createdAt', 'updatedAt'
       ])
       && isValidId(data.uid)
@@ -550,14 +635,14 @@ service cloud.firestore {
         'amountAoa', 'amountUsdt', 'grossUsdt', 'rateApplied', 'feePctApplied', 'feeAoa',
         'feeUsdt', 'totalCharged', 'netAmount', 'networkCode', 'walletProvider', 'destinationAddress',
         'iban', 'beneficiaryName', 'bankName', 'country',
-        'txid', 'proofNote', 'reviewedBy', 'status', 'idempotencyKey', 'notes', 'createdAt', 'updatedAt'
+        'txid', 'proofNote', 'proofUrl', 'reviewedBy', 'status', 'idempotencyKey', 'notes', 'createdAt', 'updatedAt'
       ])
       && isValidId(data.id)
       && isValidId(data.ownerId)
       && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 120
       && data.ownerEmail is string && data.ownerEmail.size() >= 3 && data.ownerEmail.size() <= 160
       && data.environment in ['demo', 'production']
-      && data.type in ['deposit', 'buy_crypto', 'sell_crypto', 'conversion', 'withdrawal_usdt', 'withdrawal_usdc', 'withdrawal_btc', 'withdrawal_eth', 'withdrawal_sol', 'withdrawal_bnb', 'withdrawal_trx', 'withdrawal_xrp', 'withdrawal_eur', 'refund']
+      && data.type in ['deposit', 'buy_crypto', 'sell_crypto', 'conversion', 'withdrawal_usdt', 'withdrawal_usdc', 'withdrawal_btc', 'withdrawal_eth', 'withdrawal_sol', 'withdrawal_bnb', 'withdrawal_trx', 'withdrawal_xrp', 'withdrawal_eur', 'pay_transfer', 'refund', 'card_purchase', 'card_refund', 'card_fee']
       && data.method is string && data.method.size() >= 1 && data.method.size() <= 40
       && data.reference is string && data.reference.size() >= 1 && data.reference.size() <= 64
       && isOptString(data, 'fromCurrency', 16)
@@ -582,6 +667,7 @@ service cloud.firestore {
       && isOptString(data, 'country', 80)
       && isOptString(data, 'txid', 128)
       && isOptString(data, 'proofNote', 300)
+      && isOptString(data, 'proofUrl', 600)
       && isOptString(data, 'reviewedBy', 160)
       && isOptString(data, 'notes', 300)
       && data.status in ['pending', 'under_review', 'approved', 'processing', 'completed', 'failed', 'rejected', 'returned', 'refunded', 'cancelled']
@@ -649,11 +735,13 @@ service cloud.firestore {
 
     function isValidSupportTicket(data) {
       return data.keys().hasAll(['id', 'ownerId', 'ownerName', 'ownerEmail', 'subject', 'category', 'message', 'status', 'createdAt', 'updatedAt'])
-      && data.keys().hasOnly(['id', 'ownerId', 'ownerName', 'ownerEmail', 'subject', 'category', 'message', 'status', 'adminReply', 'createdAt', 'updatedAt'])
+      && data.keys().hasOnly(['id', 'ownerId', 'userId', 'ownerName', 'ownerEmail', 'userEmail', 'subject', 'category', 'message', 'status', 'adminReply', 'createdAt', 'updatedAt'])
       && isValidId(data.id)
       && isValidId(data.ownerId)
+      && isOptString(data, 'userId', 128)
       && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 120
       && data.ownerEmail is string && data.ownerEmail.size() >= 3 && data.ownerEmail.size() <= 160
+      && isOptString(data, 'userEmail', 160)
       && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 120
       && data.category in ['pagamento', 'conversao', 'envio_usdt', 'reembolso', 'kyc', 'outro']
       && data.message is string && data.message.size() >= 1 && data.message.size() <= 1000
@@ -673,6 +761,128 @@ service cloud.firestore {
       && data.resource is string && data.resource.size() >= 1 && data.resource.size() <= 120
       && data.details is string && data.details.size() <= 400
       && data.createdAt == request.time;
+    }
+
+    function isValidP2POffer(data) {
+      return data.keys().hasAll([
+        'id', 'creatorId', 'creatorName', 'creatorEmail', 'type', 'asset', 'fiatCurrency',
+        'price', 'totalAmount', 'availableAmount', 'minLimit', 'maxLimit',
+        'paymentMethods', 'paymentDetails', 'paymentTimeLimitMin', 'status',
+        'environment', 'tradesCount', 'completionRate', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'creatorId', 'creatorName', 'creatorEmail', 'type', 'asset', 'fiatCurrency',
+        'price', 'totalAmount', 'availableAmount', 'minLimit', 'maxLimit',
+        'paymentMethods', 'paymentDetails', 'paymentTimeLimitMin', 'terms', 'status',
+        'environment', 'tradesCount', 'completionRate', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.id)
+      && isValidId(data.creatorId)
+      && data.creatorName is string && data.creatorName.size() >= 1 && data.creatorName.size() <= 120
+      && data.creatorEmail is string && data.creatorEmail.size() >= 3 && data.creatorEmail.size() <= 160
+      && data.type in ['buy', 'sell']
+      && data.asset in ['USDT', 'USDC']
+      && data.fiatCurrency in ['AOA', 'EUR', 'USD']
+      && data.price is number && data.price > 0 && data.price <= 100000000
+      && data.totalAmount is number && data.totalAmount > 0 && data.totalAmount <= 100000000
+      && data.availableAmount is number && data.availableAmount >= 0 && data.availableAmount <= data.totalAmount
+      && data.minLimit is number && data.minLimit > 0
+      && data.maxLimit is number && data.maxLimit >= data.minLimit
+      && data.paymentMethods is list && data.paymentMethods.size() >= 1 && data.paymentMethods.size() <= 4
+      && data.paymentDetails is string && data.paymentDetails.size() <= 500
+      && data.paymentTimeLimitMin is number && data.paymentTimeLimitMin >= 5 && data.paymentTimeLimitMin <= 60
+      && isOptString(data, 'terms', 400)
+      && data.status in ['active', 'paused', 'completed', 'cancelled']
+      && data.environment in ['demo', 'production']
+      && data.tradesCount is number && data.tradesCount >= 0
+      && data.completionRate is number && data.completionRate >= 0 && data.completionRate <= 100
+      && data.createdAt is timestamp
+      && data.updatedAt == request.time;
+    }
+
+    function isValidP2POrder(data) {
+      return data.keys().hasAll([
+        'id', 'offerId', 'orderType', 'asset', 'fiatCurrency', 'cryptoAmount', 'price', 'fiatAmount',
+        'buyerId', 'buyerName', 'sellerId', 'sellerName', 'paymentMethod', 'paymentDetails',
+        'status', 'expiresAtMs', 'expiresAt', 'idempotencyKey', 'environment', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'offerId', 'orderType', 'asset', 'fiatCurrency', 'cryptoAmount', 'price', 'fiatAmount',
+        'buyerId', 'buyerName', 'sellerId', 'sellerName', 'paymentMethod', 'paymentDetails',
+        'status', 'paymentProofRef', 'expiresAtMs', 'expiresAt', 'paidAt', 'releasedAt',
+        'cancelledAt', 'cancelledReason', 'disputedAt', 'disputedBy', 'disputeReason',
+        'disputeResolution', 'disputeResolvedBy', 'idempotencyKey', 'escrowHoldLedgerId',
+        'environment', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.id)
+      && isValidId(data.offerId)
+      && data.orderType in ['buy', 'sell']
+      && data.asset in ['USDT', 'USDC']
+      && data.fiatCurrency in ['AOA', 'EUR', 'USD']
+      && data.cryptoAmount is number && data.cryptoAmount > 0 && data.cryptoAmount <= 100000000
+      && data.price is number && data.price > 0
+      && data.fiatAmount is number && data.fiatAmount > 0
+      && isValidId(data.buyerId)
+      && data.buyerName is string && data.buyerName.size() >= 1 && data.buyerName.size() <= 120
+      && isValidId(data.sellerId)
+      && data.buyerId != data.sellerId
+      && data.sellerName is string && data.sellerName.size() >= 1 && data.sellerName.size() <= 120
+      && data.paymentMethod is map
+      && data.paymentDetails is string && data.paymentDetails.size() <= 500
+      && data.status in ['AWAITING_PAYMENT', 'PAID_CONFIRMED', 'RELEASED', 'CANCELLED', 'DISPUTED']
+      && isOptString(data, 'paymentProofRef', 200)
+      && data.expiresAtMs is number && data.expiresAtMs > 0
+      && data.expiresAt is string && data.expiresAt.size() <= 64
+      && (!('paidAt' in data) || data.paidAt == null || (data.paidAt is string && data.paidAt.size() <= 64))
+      && (!('releasedAt' in data) || data.releasedAt == null || (data.releasedAt is string && data.releasedAt.size() <= 64))
+      && (!('cancelledAt' in data) || data.cancelledAt == null || (data.cancelledAt is string && data.cancelledAt.size() <= 64))
+      && (!('cancelledReason' in data) || data.cancelledReason == null || (data.cancelledReason is string && data.cancelledReason.size() <= 300))
+      && (!('disputedAt' in data) || data.disputedAt == null || (data.disputedAt is string && data.disputedAt.size() <= 64))
+      && (!('disputedBy' in data) || data.disputedBy == null || (data.disputedBy is string && data.disputedBy.size() <= 128))
+      && (!('disputeReason' in data) || data.disputeReason == null || (data.disputeReason is string && data.disputeReason.size() <= 500))
+      && (!('disputeResolution' in data) || data.disputeResolution == null || data.disputeResolution in ['release_to_buyer', 'refund_to_seller'])
+      && (!('disputeResolvedBy' in data) || data.disputeResolvedBy == null || (data.disputeResolvedBy is string && data.disputeResolvedBy.size() <= 160))
+      && data.idempotencyKey is string && data.idempotencyKey.size() >= 6 && data.idempotencyKey.size() <= 96
+      && isOptString(data, 'escrowHoldLedgerId', 128)
+      && data.environment in ['demo', 'production']
+      && data.createdAt is timestamp
+      && data.updatedAt == request.time;
+    }
+
+    function isValidLifestyleOrder(data) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'ownerName', 'ownerEmail', 'itemId', 'itemTitle', 'brand', 'region',
+        'category', 'tierLabel', 'currency', 'priceAmount', 'usdEquivalent', 'status',
+        'idempotencyKey', 'environment', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'ownerId', 'ownerName', 'ownerEmail', 'itemId', 'itemTitle', 'brand', 'region',
+        'category', 'tierLabel', 'currency', 'priceAmount', 'usdEquivalent', 'status',
+        'deliveryCode', 'deliveryNotes', 'deliveredBy', 'deliveredAt',
+        'idempotencyKey', 'environment', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.id)
+      && isValidId(data.ownerId)
+      && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 120
+      && data.ownerEmail is string && data.ownerEmail.size() >= 3 && data.ownerEmail.size() <= 160
+      && data.itemId is string && data.itemId.size() >= 1 && data.itemId.size() <= 64
+      && data.itemTitle is string && data.itemTitle.size() >= 1 && data.itemTitle.size() <= 120
+      && data.brand is string && data.brand.size() >= 1 && data.brand.size() <= 60
+      && data.region is string && data.region.size() >= 1 && data.region.size() <= 60
+      && data.category in ['gift_card', 'esim']
+      && data.tierLabel is string && data.tierLabel.size() >= 1 && data.tierLabel.size() <= 60
+      && data.currency in ['USDT', 'USDC', 'EUR', 'AOA']
+      && data.priceAmount is number && data.priceAmount > 0 && data.priceAmount <= 100000000
+      && data.usdEquivalent is number && data.usdEquivalent > 0 && data.usdEquivalent <= 100000
+      && data.status in ['PROCESSING', 'DELIVERED']
+      && isOptString(data, 'deliveryCode', 500)
+      && isOptString(data, 'deliveryNotes', 600)
+      && isOptString(data, 'deliveredBy', 160)
+      && (!('deliveredAt' in data) || data.deliveredAt is timestamp)
+      && data.idempotencyKey is string && data.idempotencyKey.size() >= 6 && data.idempotencyKey.size() <= 96
+      && data.environment in ['demo', 'production']
+      && data.createdAt is timestamp
+      && data.updatedAt == request.time;
     }
 
     // --- Public Exchange Configuration ---
@@ -768,7 +978,27 @@ service cloud.firestore {
         && incoming().id == entryId
         && incoming().actorUid == request.auth.uid
         && isValidLedgerEntry(incoming())
-        && (isActiveStaff() || incoming().ownerId == request.auth.uid);
+        && (
+          isActiveStaff()
+          || incoming().ownerId == request.auth.uid
+          || (
+            incoming().entryType == 'pay_transfer'
+            && incoming().channel == 'PAY'
+            && incoming().direction == 'CREDIT'
+          )
+          || (
+            incoming().entryType in ['p2p_escrow_hold', 'p2p_escrow_release', 'p2p_escrow_cancel']
+            && incoming().channel == 'P2P'
+            && incoming().direction in ['LOCK', 'UNLOCK', 'DEBIT', 'CREDIT']
+          )
+        );
+      allow update, delete: if false;
+    }
+
+    // --- Platform Settings (Rates & Card Engine Spread, super admin writes only) ---
+    match /platformSettings/{settingId} {
+      allow get, list: if isSignedIn();
+      allow write: if isBootstrappedAdmin();
     }
 
     // --- Antifraud & Sanctions Blocked Addresses ---
@@ -799,6 +1029,20 @@ service cloud.firestore {
       allow delete: if isSuperAdmin() && isValidId(staffId);
     }
 
+    // --- MONEY PAY Pay Public Lookup Directory (Minimal masked identity only) ---
+    match /payDirectory/{uid} {
+      allow get, list: if isSignedIn();
+      allow create, update: if isValidId(uid)
+        && ((request.auth != null && request.auth.uid == uid) || isSuperAdmin())
+        && incoming().uid == uid
+        && incoming().payId is string
+        && incoming().payId.matches('^[0-9]{8}$')
+        && incoming().emailLower is string
+        && incoming().emailLower.size() >= 3 && incoming().emailLower.size() <= 160
+        && incoming().maskedName is string
+        && incoming().maskedName.size() >= 1 && incoming().maskedName.size() <= 120;
+    }
+
     // --- User Profiles & Private Subcollections ---
     match /users/{uid} {
       allow get: if isValidId(uid) && (
@@ -822,7 +1066,9 @@ service cloud.firestore {
         && (!('balanceAoa' in incoming()) || incoming().balanceAoa == 0)
         && (!('reservedAoa' in incoming()) || incoming().reservedAoa == 0)
         && (!('balanceUsdt' in incoming()) || incoming().balanceUsdt == 0)
-        && (!('reservedUsdt' in incoming()) || incoming().reservedUsdt == 0);
+        && (!('reservedUsdt' in incoming()) || incoming().reservedUsdt == 0)
+        && (!('balanceBtc' in incoming()) || incoming().balanceBtc == 0)
+        && (!('reservedBtc' in incoming()) || incoming().reservedBtc == 0);
 
       allow update: if isValidId(uid)
         && (
@@ -839,8 +1085,33 @@ service cloud.firestore {
               'balanceAoa', 'reservedAoa', 'balanceEur', 'reservedEur',
               'balanceUsd', 'reservedUsd', 'balanceGbp', 'reservedGbp',
               'balanceUsdt', 'reservedUsdt', 'balanceUsdc', 'reservedUsdc',
-              'balanceEth', 'reservedEth', 'extraBalances', 'extraReserved', 'updatedAt'
+              'balanceBtc', 'reservedBtc', 'balanceEth', 'reservedEth',
+              'lockedBalances', 'extraBalances', 'extraReserved', 'updatedAt'
             ])
+          )
+          || (
+            isVerified()
+            && request.auth.uid != uid
+            && (
+              isSinglePayBalanceCredit('balanceUsdt', existing(), incoming())
+              || isSinglePayBalanceCredit('balanceUsdc', existing(), incoming())
+              || isSinglePayBalanceCredit('balanceEur', existing(), incoming())
+              || isSinglePayBalanceCredit('balanceUsd', existing(), incoming())
+              || isSinglePayBalanceCredit('balanceAoa', existing(), incoming())
+              || isP2PEscrowConservationLock('USDT', 'balanceUsdt', existing(), incoming())
+              || isP2PEscrowConservationLock('USDC', 'balanceUsdc', existing(), incoming())
+              || isP2PEscrowCancelRefund(uid, 'USDT', 'balanceUsdt', existing(), incoming())
+              || isP2PEscrowCancelRefund(uid, 'USDC', 'balanceUsdc', existing(), incoming())
+            )
+          )
+          || (
+            isVerified()
+            && request.auth.uid == uid
+            && (
+              isP2PEscrowConservationLock('USDT', 'balanceUsdt', existing(), incoming())
+              || isP2PEscrowConservationLock('USDC', 'balanceUsdc', existing(), incoming())
+              || isP2PEscrowSellerReleaseUnlock(uid, existing(), incoming())
+            )
           )
           || (
             request.auth != null
@@ -852,11 +1123,23 @@ service cloud.firestore {
               || (isBootstrappedAdmin() && incoming().role == 'super_admin')
             )
             && !incoming().diff(existing()).affectedKeys().hasAny([
-              'balanceAoa', 'reservedAoa', 'balanceEur', 'reservedEur',
-              'balanceUsd', 'reservedUsd', 'balanceGbp', 'reservedGbp',
-              'balanceUsdt', 'reservedUsdt', 'balanceUsdc', 'reservedUsdc',
-              'balanceEth', 'reservedEth', 'extraBalances', 'extraReserved'
+              'reservedAoa', 'reservedEur', 'reservedUsd', 'balanceGbp', 'reservedGbp',
+              'reservedUsdt', 'reservedUsdc', 'reservedBtc', 'reservedEth',
+              'extraBalances', 'extraReserved'
             ])
+            && (
+              !incoming().diff(existing()).affectedKeys().hasAny(['balanceUsdt', 'balanceUsdc', 'balanceEur', 'balanceUsd', 'balanceAoa', 'balanceBtc', 'balanceEth', 'lockedBalances'])
+              || (
+                isVerified()
+                && (!incoming().diff(existing()).affectedKeys().hasAny(['balanceUsdt']) || (incoming().balanceUsdt is number && incoming().balanceUsdt >= 0))
+                && (!incoming().diff(existing()).affectedKeys().hasAny(['balanceUsdc']) || (incoming().balanceUsdc is number && incoming().balanceUsdc >= 0))
+                && (!incoming().diff(existing()).affectedKeys().hasAny(['balanceEur']) || (incoming().balanceEur is number && incoming().balanceEur >= 0 && incoming().balanceEur <= existing().get('balanceEur', 0)))
+                && (!incoming().diff(existing()).affectedKeys().hasAny(['balanceUsd']) || (incoming().balanceUsd is number && incoming().balanceUsd >= 0 && incoming().balanceUsd <= existing().get('balanceUsd', 0)))
+                && (!incoming().diff(existing()).affectedKeys().hasAny(['balanceAoa']) || (incoming().balanceAoa is number && incoming().balanceAoa >= 0 && incoming().balanceAoa <= existing().get('balanceAoa', 0)))
+                && (!incoming().diff(existing()).affectedKeys().hasAny(['balanceBtc']) || (incoming().balanceBtc is number && incoming().balanceBtc >= 0))
+                && (!incoming().diff(existing()).affectedKeys().hasAny(['balanceEth']) || (incoming().balanceEth is number && incoming().balanceEth >= 0))
+              )
+            )
           )
         );
 
@@ -908,7 +1191,7 @@ service cloud.firestore {
         && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
         && (
-          incoming().type in ['conversion', 'sell_crypto']
+          incoming().type in ['conversion', 'sell_crypto', 'card_purchase', 'card_refund', 'pay_transfer']
           || incoming().status in ['pending', 'under_review']
         );
       allow update: if isValidId(txId) && isValidTransaction(incoming())
@@ -986,11 +1269,11 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
     }
 
-    // --- Customer Support Tickets ---
+    // --- Customer Support Tickets & Real-Time Messages Subcollection ---
     match /supportTickets/{ticketId} {
-      allow get: if isValidId(ticketId) && (hasPermission('manage_support') || (isVerified() && existing().ownerId == request.auth.uid));
-      allow list: if hasPermission('manage_support') || (isVerified() && resource.data.ownerId == request.auth.uid);
-      allow create: if isValidId(ticketId) && isVerified() && isValidSupportTicket(incoming())
+      allow get: if isValidId(ticketId) && (hasPermission('manage_support') || (request.auth != null && existing().ownerId == request.auth.uid));
+      allow list: if hasPermission('manage_support') || (request.auth != null && resource.data.ownerId == request.auth.uid);
+      allow create: if isValidId(ticketId) && request.auth != null && isValidSupportTicket(incoming())
         && incoming().id == ticketId
         && incoming().ownerId == request.auth.uid
         && incoming().status == 'open'
@@ -1002,10 +1285,32 @@ service cloud.firestore {
         && (
           hasPermission('manage_support')
           || (
-            isOwner(existing().ownerId)
-            && incoming().diff(existing()).affectedKeys().hasOnly(['message', 'updatedAt'])
+            request.auth != null && request.auth.uid == existing().ownerId
+            && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['message', 'updatedAt'])
+              || incoming().diff(existing()).affectedKeys().hasOnly(['updatedAt'])
+              || (incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) && incoming().status == 'open')
+            )
           )
         );
+
+      match /messages/{messageId} {
+        allow read: if isValidId(ticketId) && isSignedIn() && (
+          hasPermission('manage_support')
+          || isSuperAdmin()
+          || get(/databases/$(database)/documents/supportTickets/$(ticketId)).data.ownerId == request.auth.uid
+        );
+        allow create: if isValidId(ticketId) && isValidId(messageId) && isSignedIn()
+          && incoming().id == messageId
+          && incoming().sender in ['user', 'admin']
+          && incoming().text is string && incoming().text.size() >= 1 && incoming().text.size() <= 1500
+          && incoming().timestamp == request.time
+          && (
+            (incoming().sender == 'admin' && (hasPermission('manage_support') || isSuperAdmin()))
+            || (incoming().sender == 'user' && get(/databases/$(database)/documents/supportTickets/$(ticketId)).data.ownerId == request.auth.uid)
+          );
+        allow update, delete: if false;
+      }
     }
 
     // --- Immutable Audit Logs ---
@@ -1017,7 +1322,212 @@ service cloud.firestore {
         && incoming().actorUid == request.auth.uid;
     }
 
-    // --- Mercado P2P Offers ---
+    // --- Mercado P2P Offers (Firestore-Native com KYC Verificado) ---
+    match /p2pOffers/{offerId} {
+      allow get: if isValidId(offerId) && isSignedIn();
+      allow list: if isSignedIn() && (
+        resource.data.status == 'active'
+        || resource.data.creatorId == request.auth.uid
+        || isActiveStaff()
+      );
+      allow create: if isValidId(offerId)
+        && isVerified()
+        && isValidP2POffer(incoming())
+        && incoming().id == offerId
+        && incoming().creatorId == request.auth.uid
+        && incoming().createdAt == request.time
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.kycStatus in ['verified', 'approved'];
+      allow update: if isValidId(offerId)
+        && isVerified()
+        && isValidP2POffer(incoming())
+        && incoming().id == existing().id
+        && incoming().creatorId == existing().creatorId
+        && incoming().createdAt == existing().createdAt
+        && (
+          existing().creatorId == request.auth.uid
+          || isActiveStaff()
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['availableAmount', 'tradesCount', 'status', 'updatedAt'])
+            && incoming().availableAmount >= 0
+            && incoming().availableAmount <= existing().totalAmount
+          )
+        );
+      allow delete: if isValidId(offerId) && isVerified() && (existing().creatorId == request.auth.uid || isSuperAdmin());
+    }
+
+    // --- Mercado P2P Orders & Atomic Escrow + Real-Time Messages ---
+    match /p2pOrders/{orderId} {
+      allow get: if isValidId(orderId) && isSignedIn()
+        && (existing().buyerId == request.auth.uid || existing().sellerId == request.auth.uid || isActiveStaff());
+      allow list: if isSignedIn()
+        && (resource.data.buyerId == request.auth.uid || resource.data.sellerId == request.auth.uid || isActiveStaff());
+      allow create: if isValidId(orderId)
+        && isVerified()
+        && isValidP2POrder(incoming())
+        && incoming().id == orderId
+        && (incoming().buyerId == request.auth.uid || incoming().sellerId == request.auth.uid)
+        && incoming().status == 'AWAITING_PAYMENT'
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/p2pOffers/$(incoming().offerId));
+      allow update: if isValidId(orderId)
+        && isVerified()
+        && isValidP2POrder(incoming())
+        && incoming().id == existing().id
+        && incoming().offerId == existing().offerId
+        && incoming().buyerId == existing().buyerId
+        && incoming().sellerId == existing().sellerId
+        && incoming().createdAt == existing().createdAt
+        && (
+          isSuperAdmin()
+          || isActiveStaff()
+          || (
+            !(existing().status in ['RELEASED', 'CANCELLED'])
+            && (
+              (
+                request.auth.uid == existing().buyerId
+                && existing().status == 'AWAITING_PAYMENT'
+                && incoming().status == 'PAID_CONFIRMED'
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentProofRef', 'paidAt', 'updatedAt'])
+              )
+              || (
+                request.auth.uid == existing().buyerId
+                && existing().status == 'AWAITING_PAYMENT'
+                && incoming().status == 'CANCELLED'
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'cancelledAt', 'cancelledReason', 'updatedAt'])
+              )
+              || (
+                request.auth.uid == existing().sellerId
+                && existing().status in ['AWAITING_PAYMENT', 'PAID_CONFIRMED']
+                && incoming().status == 'RELEASED'
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'releasedAt', 'updatedAt'])
+              )
+              || (
+                (request.auth.uid == existing().buyerId || request.auth.uid == existing().sellerId)
+                && existing().status in ['AWAITING_PAYMENT', 'PAID_CONFIRMED']
+                && incoming().status == 'DISPUTED'
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'disputedAt', 'disputedBy', 'disputeReason', 'updatedAt'])
+              )
+            )
+          )
+        );
+
+      match /messages/{messageId} {
+        allow read: if isValidId(orderId) && isSignedIn() && (
+          isActiveStaff()
+          || get(/databases/$(database)/documents/p2pOrders/$(orderId)).data.buyerId == request.auth.uid
+          || get(/databases/$(database)/documents/p2pOrders/$(orderId)).data.sellerId == request.auth.uid
+        );
+        allow create: if isValidId(orderId)
+          && isValidId(messageId)
+          && isVerified()
+          && incoming().id == messageId
+          && incoming().orderId == orderId
+          && incoming().senderId is string && incoming().senderId.size() >= 1 && incoming().senderId.size() <= 128
+          && incoming().senderName is string && incoming().senderName.size() >= 1 && incoming().senderName.size() <= 120
+          && incoming().text is string && incoming().text.size() >= 1 && incoming().text.size() <= 1500
+          && incoming().createdAt == request.time
+          && (
+            isActiveStaff()
+            || getAfter(/databases/$(database)/documents/p2pOrders/$(orderId)).data.buyerId == request.auth.uid
+            || getAfter(/databases/$(database)/documents/p2pOrders/$(orderId)).data.sellerId == request.auth.uid
+          );
+        allow update, delete: if false;
+      }
+    }
+
+    // --- Loja Lifestyle (Gift Cards & eSIM Internacional) ---
+    match /lifestyleOrders/{orderId} {
+      allow get: if isValidId(orderId) && (
+        isActiveStaff()
+        || (isSignedIn() && existing().ownerId == request.auth.uid)
+      );
+      allow list: if isActiveStaff() || (isSignedIn() && resource.data.ownerId == request.auth.uid);
+      allow create: if isValidId(orderId)
+        && isVerified()
+        && isValidLifestyleOrder(incoming())
+        && incoming().id == orderId
+        && incoming().ownerId == request.auth.uid
+        && incoming().status == 'PROCESSING'
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(orderId)
+        && isActiveStaff()
+        && isValidLifestyleOrder(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'deliveryCode', 'deliveryNotes', 'deliveredBy', 'deliveredAt', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // --- Simple Earn Subscriptions ---
+    match /earnSubscriptions/{subId} {
+      allow get: if isValidId(subId) && (isActiveStaff() || (isSignedIn() && existing().ownerId == request.auth.uid));
+      allow list: if isActiveStaff() || (isSignedIn() && resource.data.ownerId == request.auth.uid);
+      allow create: if isValidId(subId)
+        && isVerified()
+        && incoming().id == subId
+        && incoming().ownerId == request.auth.uid
+        && incoming().asset in ['USDT', 'USDC']
+        && incoming().planType in ['flexible', 'locked_30d']
+        && incoming().principal is number && incoming().principal > 0
+        && incoming().status == 'ACTIVE'
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(subId)
+        && isVerified()
+        && (isActiveStaff() || existing().ownerId == request.auth.uid)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && existing().status == 'ACTIVE'
+        && incoming().status == 'REDEEMED'
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'redeemedAmount', 'yieldEarned', 'redeemedAt', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // --- Crypto-Backed Loans (Crédito Cripto) ---
+    match /cryptoLoans/{loanId} {
+      allow get: if isValidId(loanId) && (isActiveStaff() || (isSignedIn() && existing().ownerId == request.auth.uid));
+      allow list: if isActiveStaff() || (isSignedIn() && resource.data.ownerId == request.auth.uid);
+      allow create: if isValidId(loanId)
+        && isVerified()
+        && incoming().id == loanId
+        && incoming().ownerId == request.auth.uid
+        && incoming().collateralAsset in ['BTC', 'ETH']
+        && incoming().collateralAmount is number && incoming().collateralAmount > 0
+        && incoming().principalUsdt is number && incoming().principalUsdt > 0
+        && incoming().ltvPct is number && incoming().ltvPct >= 50 && incoming().ltvPct <= 65
+        && incoming().status == 'ACTIVE'
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(loanId)
+        && isVerified()
+        && (isActiveStaff() || existing().ownerId == request.auth.uid)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && existing().status == 'ACTIVE'
+        && incoming().status == 'REPAID'
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'repaidAt', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // --- Afiliados ("Indique e Ganhe") ---
+    match /referrals/{refId} {
+      allow get: if isValidId(refId) && isSignedIn() && (
+        isActiveStaff()
+        || existing().referredUid == request.auth.uid
+        || existing().referrerUid == request.auth.uid
+        || existing().referrerCode is string
+      );
+      allow list: if isSignedIn();
+      allow create: if isValidId(refId)
+        && isSignedIn()
+        && incoming().id == refId
+        && incoming().referredUid == request.auth.uid
+        && incoming().referrerCode is string && incoming().referrerCode.size() >= 4 && incoming().referrerCode.size() <= 32
+        && incoming().createdAt == request.time;
+      allow update: if isActiveStaff();
+      allow delete: if false;
+    }
+
+    // --- Legacy Mercado P2P Collections (Compatibilidade) ---
     match /p2p_offers/{offerId} {
       allow get, list: if true;
       allow create: if isValidId(offerId) && isSignedIn()
@@ -1027,7 +1537,6 @@ service cloud.firestore {
       allow delete: if isValidId(offerId) && (existing().creatorId == request.auth.uid || isActiveStaff());
     }
 
-    // --- Mercado P2P Orders & Escrow ---
     match /p2p_orders/{orderId} {
       allow get: if isValidId(orderId) && isSignedIn()
         && (existing().buyerId == request.auth.uid || existing().sellerId == request.auth.uid || isActiveStaff());
@@ -1045,7 +1554,6 @@ service cloud.firestore {
       }
     }
 
-    // --- Mercado P2P Order Chat & Payment Proofs ---
     match /p2p_messages/{msgId} {
       allow read, write: if isValidId(msgId) && isSignedIn();
     }

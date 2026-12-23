@@ -10,6 +10,7 @@ import { getWalletBalance, useApp } from '../../contexts/AppContext';
 import { CryptoCode, WalletProvider } from '../../types';
 import { RECEIVE_CRYPTOS, WALLET_PROVIDERS } from '../../lib/constants';
 import { CryptoLogo } from '../AssetLogos';
+import { PinConfirmModal } from '../PinConfirmModal';
 import {
   formatCrypto,
   formatFiat,
@@ -28,6 +29,7 @@ export const WithdrawView: React.FC = () => {
     blockedAddresses,
     savedWallets,
     exchangeConfig,
+    platformFees,
     environment,
     sendCryptoWithdrawal,
     requestEurSepaWithdrawal,
@@ -50,6 +52,7 @@ export const WithdrawView: React.FC = () => {
   const [eurAmountInput, setEurAmountInput] = useState('');
 
   const [submitting, setSubmitting] = useState(false);
+  const [pendingPinAction, setPendingPinAction] = useState<'crypto' | 'eur' | null>(null);
   const [lastResult, setLastResult] = useState<{ ref: string; txid?: string; demo: boolean } | null>(null);
 
   const activeAsset: CryptoCode = tab === 'EUR' ? 'USDT' : tab;
@@ -83,19 +86,50 @@ export const WithdrawView: React.FC = () => {
     }
   };
 
-  const netFee = useMemo(() => {
-    if (!selectedNet || tab === 'EUR') return 0;
-    const bw = blockchainWallets.find((w) => w.asset === tab && w.networkCode === selectedNet.code);
+  const resolveCryptoNetFee = (net: (typeof compatibleNetworks)[number] | undefined, asset: WithdrawTab): number => {
+    if (!net || asset === 'EUR') return 0;
+    const upperCode = net.code.toUpperCase();
+    const adminConfiguredFee =
+      upperCode === 'TRC20'
+        ? platformFees.withdrawFeeTrc20
+        : upperCode === 'BEP20'
+        ? platformFees.withdrawFeeBep20
+        : upperCode === 'ERC20'
+        ? platformFees.withdrawFeeErc20
+        : upperCode === 'SPL' || upperCode === 'SOLANA'
+        ? platformFees.withdrawFeeSolana
+        : undefined;
+    if (
+      adminConfiguredFee !== undefined &&
+      Number.isFinite(adminConfiguredFee) &&
+      adminConfiguredFee >= 0 &&
+      (asset === 'USDT' || asset === 'USDC')
+    ) {
+      return adminConfiguredFee;
+    }
+    const bw = blockchainWallets.find((w) => w.asset === asset && w.networkCode === net.code);
     if (bw?.networkFee !== undefined) return bw.networkFee;
-    if (tab === 'USDC') return selectedNet.feeUsdc ?? selectedNet.feeUsdt;
-    if (tab === 'ETH') return selectedNet.feeEth ?? 0.0012;
-    if (tab === 'BTC') return 0.00015;
-    if (tab === 'SOL') return 0.01;
-    if (tab === 'BNB') return 0.0008;
-    if (tab === 'TRX') return 1.0;
-    if (tab === 'XRP') return 0.25;
-    return selectedNet.feeUsdt;
-  }, [selectedNet, tab, blockchainWallets]);
+    if (asset === 'USDC') return net.feeUsdc ?? net.feeUsdt;
+    if (asset === 'ETH') return net.feeEth ?? 0.0012;
+    if (asset === 'BTC') return 0.00015;
+    if (asset === 'SOL') return 0.01;
+    if (asset === 'BNB') return 0.0008;
+    if (asset === 'TRX') return 1.0;
+    if (asset === 'XRP') return 0.25;
+    return net.feeUsdt;
+  };
+
+  const fiatWithdrawFeePct =
+    typeof platformFees.withdrawFeeFiatPercent === 'number' &&
+    Number.isFinite(platformFees.withdrawFeeFiatPercent) &&
+    platformFees.withdrawFeeFiatPercent >= 0
+      ? platformFees.withdrawFeeFiatPercent
+      : exchangeConfig.feeSepaPct ?? 0.5;
+
+  const netFee = useMemo(
+    () => resolveCryptoNetFee(selectedNet, tab),
+    [selectedNet, tab, blockchainWallets, platformFees],
+  );
 
   const numericAmount = Math.max(0, Number(amountInput.replace(/,/g, '.')) || 0);
   const netCryptoOut = Math.max(0, numericAmount - netFee);
@@ -145,50 +179,62 @@ export const WithdrawView: React.FC = () => {
     numericEur <= maxEur &&
     numericEur <= availBalance;
 
-  const handleCryptoSubmit = async (e: React.FormEvent) => {
+  const handleCryptoSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!canSubmitCrypto || tab === 'EUR' || !selectedNet) return;
-    setSubmitting(true);
-    try {
-      const tx = await sendCryptoWithdrawal({
-        asset: tab,
-        provider,
-        networkCode: selectedNet.code,
-        address: address.trim(),
-        amount: numericAmount,
-      });
-      if (tx) {
-        setLastResult({
-          ref: tx.reference,
-          txid: tx.txid,
-          demo: environment === 'demo',
-        });
-        setAmountInput('');
-        setSecurityConfirmed(false);
-      }
-    } finally {
-      setSubmitting(false);
-    }
+    setPendingPinAction('crypto');
   };
 
-  const handleEurSubmit = async (e: React.FormEvent) => {
+  const handleEurSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!canSubmitEur) return;
-    setSubmitting(true);
-    try {
-      const tx = await requestEurSepaWithdrawal({
-        beneficiaryName: beneficiaryName.trim(),
-        iban: iban.trim().toUpperCase(),
-        bankName: bankName.trim(),
-        country: country.trim(),
-        amountEur: numericEur,
-      });
-      if (tx) {
-        setLastResult({ ref: tx.reference, demo: environment === 'demo' });
-        setEurAmountInput('');
+    setPendingPinAction('eur');
+  };
+
+  const executePendingWithdrawal = async () => {
+    const action = pendingPinAction;
+    setPendingPinAction(null);
+    if (action === 'crypto') {
+      if (!canSubmitCrypto || tab === 'EUR' || !selectedNet) return;
+      setSubmitting(true);
+      try {
+        const tx = await sendCryptoWithdrawal({
+          asset: tab,
+          provider,
+          networkCode: selectedNet.code,
+          address: address.trim(),
+          amount: numericAmount,
+        });
+        if (tx) {
+          setLastResult({
+            ref: tx.reference,
+            txid: tx.txid,
+            demo: environment === 'demo',
+          });
+          setAmountInput('');
+          setSecurityConfirmed(false);
+        }
+      } finally {
+        setSubmitting(false);
       }
-    } finally {
-      setSubmitting(false);
+    } else if (action === 'eur') {
+      if (!canSubmitEur) return;
+      setSubmitting(true);
+      try {
+        const tx = await requestEurSepaWithdrawal({
+          beneficiaryName: beneficiaryName.trim(),
+          iban: iban.trim().toUpperCase(),
+          bankName: bankName.trim(),
+          country: country.trim(),
+          amountEur: numericEur,
+        });
+        if (tx) {
+          setLastResult({ ref: tx.reference, demo: environment === 'demo' });
+          setEurAmountInput('');
+        }
+      } finally {
+        setSubmitting(false);
+      }
     }
   };
 
@@ -364,15 +410,15 @@ export const WithdrawView: React.FC = () => {
                 </dd>
               </div>
               <div className="flex justify-between pt-3">
-                <dt className="text-slate-500">Taxa SEPA ({exchangeConfig.feeSepaPct ?? 0.5}%)</dt>
+                <dt className="text-slate-500">Taxa de plataforma ({fiatWithdrawFeePct}%)</dt>
                 <dd className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
-                  {formatFiat(Number(((numericEur * (exchangeConfig.feeSepaPct ?? 0.5)) / 100).toFixed(2)), 'EUR')}
+                  {formatFiat(Number(((numericEur * fiatWithdrawFeePct) / 100).toFixed(2)), 'EUR')}
                 </dd>
               </div>
               <div className="flex justify-between pt-3 text-base">
-                <dt className="font-bold text-[#0A192F] dark:text-white">Valor líquido</dt>
+                <dt className="font-bold text-[#0A192F] dark:text-white">Valor líquido a receber</dt>
                 <dd className="font-mono font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
-                  {formatFiat(Math.max(0, numericEur * (1 - (exchangeConfig.feeSepaPct ?? 0.5) / 100)), 'EUR')}
+                  {formatFiat(Math.max(0, numericEur * (1 - fiatWithdrawFeePct / 100)), 'EUR')}
                 </dd>
               </div>
             </dl>
@@ -438,15 +484,7 @@ export const WithdrawView: React.FC = () => {
               </label>
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
                 {compatibleNetworks.map((net) => {
-                  const bw = blockchainWallets.find((w) => w.asset === tab && w.networkCode === net.code);
-                  const fee =
-                    bw?.networkFee !== undefined
-                      ? bw.networkFee
-                      : tab === 'USDC'
-                      ? net.feeUsdc ?? net.feeUsdt
-                      : tab === 'ETH'
-                      ? net.feeEth ?? 0.0012
-                      : net.feeUsdt;
+                  const fee = resolveCryptoNetFee(net, tab);
                   const active = selectedNet?.code === net.code;
                   return (
                     <button
@@ -460,9 +498,9 @@ export const WithdrawView: React.FC = () => {
                       }`}
                     >
                       <p className="text-xs font-bold text-[#0A192F] dark:text-white">
-                        {net.code}
+                        {net.code === 'SPL' ? 'Solana (SPL)' : net.code}
                       </p>
-                      <p className="text-[11px] text-slate-500 mt-0.5">
+                      <p className="text-[11px] text-slate-500 mt-0.5 font-mono">
                         {net.name} · Taxa {fee} {tab}
                       </p>
                     </button>
@@ -604,13 +642,13 @@ export const WithdrawView: React.FC = () => {
                 </dd>
               </div>
               <div className="flex justify-between pt-3">
-                <dt className="text-slate-500">Taxa de rede</dt>
-                <dd className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                <dt className="text-slate-500">Taxa de rede / plataforma</dt>
+                <dd className="font-mono tabular-nums text-amber-600 dark:text-amber-400 font-semibold">
                   {formatCrypto(netFee, tab)}
                 </dd>
               </div>
               <div className="flex justify-between pt-3 text-base">
-                <dt className="font-bold text-[#0A192F] dark:text-white">Líquido a enviar</dt>
+                <dt className="font-bold text-[#0A192F] dark:text-white">Valor líquido a receber</dt>
                 <dd className="font-mono font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
                   {formatCrypto(netCryptoOut, tab)}
                 </dd>
@@ -643,6 +681,18 @@ export const WithdrawView: React.FC = () => {
           </div>
         </form>
       )}
+
+      <PinConfirmModal
+        open={Boolean(pendingPinAction)}
+        title="Confirmar Levantamento"
+        description={
+          pendingPinAction === 'eur'
+            ? `Autorize o pedido de levantamento SEPA de ${formatFiat(numericEur, 'EUR')}.`
+            : `Autorize o envio de ${formatCrypto(numericAmount, tab === 'EUR' ? 'USDT' : tab)} pela rede ${selectedNet?.code || ''}.`
+        }
+        onCancel={() => setPendingPinAction(null)}
+        onConfirmed={executePendingWithdrawal}
+      />
     </div>
   );
 };

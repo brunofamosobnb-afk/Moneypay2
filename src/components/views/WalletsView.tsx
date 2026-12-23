@@ -4,6 +4,7 @@ import {
   ArrowLeftRight,
   ArrowUpRight,
   ChevronDown,
+  CreditCard,
   Download,
   Plus,
   Search,
@@ -11,16 +12,18 @@ import {
   Wallet as WalletIcon,
   X,
 } from 'lucide-react';
-import { getWalletBalance, getWalletReserved, useApp } from '../../contexts/AppContext';
+import { getWalletBalance, getWalletLocked, useApp } from '../../contexts/AppContext';
 import { AppView, CryptoCode, WalletProvider } from '../../types';
 import { FEATURED_FIAT_CODES, RECEIVE_CRYPTOS, WALLET_PROVIDERS } from '../../lib/constants';
 import { ISO_CURRENCIES, findCurrency } from '../../lib/isoCurrencies';
 import { CryptoLogo } from '../AssetLogos';
 import {
   downloadTransactionReceipt,
+  formatAOA,
   formatCrypto,
   formatDateTime,
   formatFiat,
+  getAssetUsdValue,
   getCryptoUsdPrice,
   statusLabelPt,
   txTypeLabelPt,
@@ -46,7 +49,7 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
     requestRefundForTx,
   } = useApp();
 
-  const [selectedCurrency, setSelectedCurrency] = useState<string>('AOA');
+  const [selectedCurrency, setSelectedCurrency] = useState<string>('USDT');
   const [modalOpen, setModalOpen] = useState(false);
   const [currencySearch, setCurrencySearch] = useState('');
   const [txSearch, setTxSearch] = useState('');
@@ -63,12 +66,30 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
   const fiatInfo = !isCrypto ? findCurrency(selectedCurrency) : null;
 
   const available = getWalletBalance(profile, selectedCurrency);
-  const reserved = getWalletReserved(profile, selectedCurrency);
+  const reserved = getWalletLocked(profile, selectedCurrency);
   const totalBal = available + reserved;
 
   const usdEq = isCrypto
     ? totalBal * getCryptoUsdPrice(selectedCurrency as CryptoCode, exchangeConfig)
-    : 0;
+    : totalBal * getAssetUsdValue(selectedCurrency, exchangeConfig);
+
+  const portfolioTotals = useMemo(() => {
+    const tracked = ['USDT', 'USDC', 'BTC', 'EUR', 'USD', 'AOA', 'GBP', 'ETH', 'SOL', 'BNB', 'TRX', 'XRP'];
+    const aoaRate = ((exchangeConfig.buyRateAoa || 920) + (exchangeConfig.sellRateAoa || 1000)) / 2;
+    let totalUsd = 0;
+    let totalLockedUsd = 0;
+    for (const code of tracked) {
+      const unitUsd = getAssetUsdValue(code, exchangeConfig);
+      totalUsd += getWalletBalance(profile, code) * unitUsd;
+      totalLockedUsd += getWalletLocked(profile, code) * unitUsd;
+    }
+    return {
+      totalUsd: totalUsd + totalLockedUsd,
+      availUsd: totalUsd,
+      lockedUsd: totalLockedUsd,
+      totalAoa: (totalUsd + totalLockedUsd) * aoaRate,
+    };
+  }, [profile, exchangeConfig]);
 
   const activeDepositAddresses = useMemo(() => {
     if (!isCrypto) return [];
@@ -172,9 +193,47 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
           }}
           className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#0A192F] dark:bg-emerald-600 text-white text-sm font-semibold hover:opacity-90 transition shrink-0"
         >
-          <span>Selecionar moeda</span>
+          <span>Todas as moedas</span>
           <ChevronDown className="w-4 h-4" />
         </button>
+      </div>
+
+      {/* Portfolio Totals + Quick Select Core Currencies */}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 px-5 py-4">
+        <div className="flex flex-wrap items-center gap-6">
+          <div>
+            <p className="text-[11px] uppercase tracking-wider text-slate-500">Património total</p>
+            <p className="font-mono text-lg font-bold text-[#0A192F] dark:text-white tabular-nums">
+              ${portfolioTotals.totalUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD
+              <span className="text-xs font-normal text-slate-500 ml-2">
+                ≈ {formatAOA(portfolioTotals.totalAoa)}
+              </span>
+            </p>
+          </div>
+          <div>
+            <p className="text-[11px] uppercase tracking-wider text-slate-500">Bloqueado total</p>
+            <p className="font-mono text-sm font-semibold text-amber-600 dark:text-amber-400 tabular-nums">
+              ${portfolioTotals.lockedUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800/80">
+          {['USDT', 'USDC', 'BTC', 'EUR', 'USD', 'AOA'].map((code) => (
+            <button
+              key={code}
+              type="button"
+              onClick={() => setSelectedCurrency(code)}
+              className={`px-3 py-1.5 rounded-md font-mono text-xs font-semibold transition ${
+                selectedCurrency === code
+                  ? 'bg-white dark:bg-[#0A192F] text-[#0A192F] dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-[#0A192F] dark:hover:text-white'
+              }`}
+            >
+              {code}
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* SINGLE ACTIVE WALLET CARD */}
@@ -278,7 +337,7 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
               className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-[#07111F] text-sm font-semibold transition"
             >
               <ArrowDownLeft className="w-4 h-4" />
-              Receber
+              Depositar
             </button>
             <button
               type="button"
@@ -294,7 +353,15 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
               className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-white text-sm font-medium transition"
             >
               <ArrowLeftRight className="w-4 h-4" />
-              Converter
+              Converter (Swap)
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('card')}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-white text-sm font-medium transition"
+            >
+              <CreditCard className="w-4 h-4 text-emerald-300" />
+              Cartão
             </button>
           </div>
         )}

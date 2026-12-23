@@ -1,0 +1,35 @@
+{
+  "id": "/",
+  "name": "MONEY PAY",
+  "short_name": "MONEY PAY",
+  "description": "Plataforma digital multimoeda com câmbio, cartões virtuais e físicos, transferências cripto e Mercado P2P com escrow.",
+  "lang": "pt",
+  "dir": "ltr",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "theme_color": "#0A192F",
+  "background_color": "#07111F",
+  "categories": ["finance", "business"],
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

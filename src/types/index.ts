@@ -6,9 +6,9 @@ export type FiatCode = string; // ISO 4217 code (e.g. AOA, USD, EUR, GBP, BRL, M
 export type CryptoCode = 'USDT' | 'USDC' | 'BTC' | 'ETH' | 'SOL' | 'BNB' | 'TRX' | 'XRP';
 export type WalletCurrency = string; // 'AOA' | 'EUR' | 'USD' | 'GBP' | any ISO 4217 | CryptoCode
 
-export type PaymentMethod = 'visa' | 'mastercard' | 'apple_pay' | 'bank_transfer' | 'sepa' | 'crypto';
+export type PaymentMethod = 'visa' | 'mastercard' | 'paypal' | 'apple_pay' | 'bank_transfer' | 'sepa' | 'crypto';
 export type BankSubMethod = 'national' | 'international' | 'sepa';
-export type WalletProvider = 'Binance' | 'RedotPay' | 'Bybit' | 'Epay Wallet' | 'Outra';
+export type WalletProvider = 'Binance' | 'Trust Wallet' | 'RedotPay' | 'Bybit' | 'Epay Wallet' | 'Rede Blockchain' | 'Outra';
 export type IntegrationState = 'available' | 'pending_integration' | 'demo' | 'unavailable';
 
 export type IntegrationConnectionState =
@@ -196,15 +196,28 @@ export type LedgerEntryType =
   | 'refund'
   | 'authorized_adjustment'
   | 'internal_transfer'
+  | 'pay_transfer'
   | 'p2p_escrow_hold'
   | 'p2p_escrow_release'
   | 'p2p_escrow_cancel'
-  | 'p2p_fee';
+  | 'p2p_fee'
+  | 'card_purchase'
+  | 'card_refund'
+  | 'card_fee'
+  | 'card_authorization'
+  | 'lifestyle_purchase'
+  | 'earn_subscribe'
+  | 'earn_redeem'
+  | 'loan_collateral_lock'
+  | 'loan_disburse'
+  | 'loan_repay';
 
 export interface LedgerEntry {
   id: string;
   operationId: string;
   entryType: LedgerEntryType;
+  direction?: 'DEBIT' | 'CREDIT' | 'LOCK' | 'UNLOCK';
+  channel?: string;
   debitAccount: string;
   creditAccount: string;
   asset: string;
@@ -296,7 +309,12 @@ export type TransactionType =
   | 'withdrawal_trx'
   | 'withdrawal_xrp'
   | 'withdrawal_eur'
-  | 'refund';
+  | 'pay_transfer'
+  | 'refund'
+  | 'card_purchase'
+  | 'card_refund'
+  | 'card_fee'
+  | 'lifestyle_purchase';
 
 export type TransactionStatus =
   | 'pending'
@@ -311,7 +329,7 @@ export type TransactionStatus =
   | 'cancelled';
 
 export type RefundStatus = 'pending' | 'under_review' | 'info_requested' | 'approved' | 'rejected';
-export type KycStatus = 'unverified' | 'pending' | 'verified' | 'rejected' | 'additional_docs';
+export type KycStatus = 'unverified' | 'pending' | 'verified' | 'approved' | 'rejected' | 'additional_docs';
 export type CardStatus = 'not_issued' | 'pending_issuance' | 'active' | 'frozen' | 'replacement_requested';
 export type TicketStatus = 'open' | 'in_progress' | 'resolved' | 'closed';
 export type TicketCategory = 'pagamento' | 'conversao' | 'envio_usdt' | 'reembolso' | 'kyc' | 'outro';
@@ -419,6 +437,7 @@ export interface BankDetailsConfig {
 
 export interface UserProfile {
   uid: string;
+  payId?: string;
   fullName: string;
   email: string;
   phone: string;
@@ -434,8 +453,14 @@ export interface UserProfile {
   kycSelfieUrl?: string;
   kycSelfieConfirmed?: boolean;
   cardStatus?: CardStatus;
+  cardFrozen?: boolean;
   cardLast4?: string;
   cardExpiry?: string;
+  cardPanFull?: string;
+  cardCvv?: string;
+  cardDailyLimitUsd?: number;
+  cardPerTxLimitUsd?: number;
+  cardPaymentPriority?: string[]; // e.g. ['USDT', 'USDC', 'EUR', 'BTC']
   cardIssuerAuthorized?: boolean;
   twoFactorEnabled: boolean;
   phoneVerified: boolean;
@@ -454,11 +479,27 @@ export interface UserProfile {
   reservedUsdt: number;
   balanceUsdc?: number;
   reservedUsdc?: number;
+  balanceBtc?: number;
+  reservedBtc?: number;
   balanceEth?: number;
   reservedEth?: number;
+  lockedBalances?: Record<string, number>;
   extraBalances?: Record<string, number>;
   extraReserved?: Record<string, number>;
+  lastP2pOrderId?: string;
+  pinHash?: string;
+  referralCode?: string;
+  referredBy?: string;
   createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface PlatformRatesConfig {
+  id?: string;
+  spreadPercent: number; // e.g. 1.2%
+  active: boolean;
+  rates?: Record<string, number>;
+  updatedBy: string;
   updatedAt?: unknown;
 }
 
@@ -514,6 +555,7 @@ export interface TransactionRecord {
   country?: string;
   txid?: string;
   proofNote?: string;
+  proofUrl?: string;
   reviewedBy?: string;
   status: TransactionStatus;
   idempotencyKey: string;
@@ -574,14 +616,31 @@ export interface AppNotification {
 export interface SupportTicket {
   id: string;
   ownerId: string;
+  userId?: string;
   ownerName: string;
   ownerEmail: string;
+  userEmail?: string;
   subject: string;
   category: TicketCategory;
   message: string;
   status: TicketStatus;
   adminReply?: string;
   createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface SupportChatMessage {
+  id: string;
+  sender: 'user' | 'admin';
+  text: string;
+  timestamp?: unknown;
+}
+
+export interface PayDirectoryEntry {
+  uid: string;
+  payId: string;
+  emailLower: string;
+  maskedName: string;
   updatedAt?: unknown;
 }
 
@@ -605,6 +664,10 @@ export interface ToastMessage {
 export type AppView =
   | 'overview'
   | 'p2p'
+  | 'lifestyle'
+  | 'earn'
+  | 'referrals'
+  | 'pay'
   | 'buy'
   | 'sell'
   | 'deposit'
@@ -619,33 +682,32 @@ export type AppView =
   | 'support'
   | 'admin';
 
-// --- Mercado P2P (Peer-to-Peer com Escrow) Types ---
+// --- Mercado P2P (Peer-to-Peer com Escrow Firestore) Types ---
 
 export type P2POfferType = 'buy' | 'sell';
+export type P2PAsset = 'USDT' | 'USDC';
+export type P2PFiatCurrency = 'AOA' | 'EUR' | 'USD';
+
+export type P2PLocalPaymentMethod =
+  | 'Multicaixa Express'
+  | 'Transferência Bancária AOA (BAI / BFA / Atlântico)'
+  | 'SEPA (EUR)'
+  | 'Wise';
 
 export type P2POrderStatus =
-  | 'awaiting_payment'
-  | 'paid'
-  | 'released'
-  | 'cancelled'
-  | 'disputed';
-
-export type P2PAngolaBankCode =
-  | 'BAI'
-  | 'BFA'
-  | 'BIC'
-  | 'Banco Atlântico'
-  | 'Banco Sol'
-  | 'Standard Bank'
-  | 'Multicaixa Express'
-  | 'Outro Banco';
+  | 'AWAITING_PAYMENT'
+  | 'PAID_CONFIRMED'
+  | 'RELEASED'
+  | 'CANCELLED'
+  | 'DISPUTED';
 
 export interface P2PPaymentMethodItem {
-  code: P2PAngolaBankCode;
+  code: P2PLocalPaymentMethod | string;
   bankName: string;
   accountHolder: string;
   iban?: string;
   mcxPhone?: string;
+  wiseHandle?: string;
 }
 
 export interface P2POffer {
@@ -653,20 +715,22 @@ export interface P2POffer {
   creatorId: string;
   creatorName: string;
   creatorEmail: string;
-  type: P2POfferType; // 'buy' = anunciante quer comprar cripto e paga AOA; 'sell' = anunciante vende cripto e recebe AOA
-  asset: CryptoCode; // 'USDT' | 'USD' | 'BTC' | etc.
-  priceAoa: number; // Ex: 1020 Kz por 1 USDT
+  type: P2POfferType; // 'buy' = anunciante quer comprar cripto; 'sell' = anunciante vende cripto
+  asset: P2PAsset;
+  fiatCurrency: P2PFiatCurrency;
+  price: number;
   totalAmount: number;
   availableAmount: number;
-  minAoa: number;
-  maxAoa: number;
+  minLimit: number;
+  maxLimit: number;
   paymentMethods: P2PPaymentMethodItem[];
-  paymentTimeLimitMin: number; // default 20 minutos
+  paymentDetails: string;
+  paymentTimeLimitMin: number; // default 15 minutos
   terms?: string;
   status: 'active' | 'paused' | 'completed' | 'cancelled';
   environment: 'demo' | 'production';
   tradesCount: number;
-  completionRate: number; // ex: 99.4%
+  completionRate: number;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -674,28 +738,30 @@ export interface P2POffer {
 export interface P2POrder {
   id: string;
   offerId: string;
-  orderType: P2POfferType; // 'buy' = o utilizador que abriu a ordem está a comprar cripto; 'sell' = a vender
-  asset: CryptoCode;
+  orderType: P2POfferType; // 'buy' = taker está a comprar cripto; 'sell' = taker está a vender cripto
+  asset: P2PAsset;
+  fiatCurrency: P2PFiatCurrency;
   cryptoAmount: number;
-  priceAoa: number;
-  fiatAmountAoa: number;
-  feeAmount: number; // Comissão de plataforma (ex: 0.5% em crypto)
+  price: number;
+  fiatAmount: number;
   buyerId: string;
   buyerName: string;
-  sellerId: string; // Vendedor cujos fundos estão retidos no Escrow
+  sellerId: string; // Vendedor cujos fundos estão bloqueados em lockedBalances.{currency}
   sellerName: string;
   paymentMethod: P2PPaymentMethodItem;
+  paymentDetails: string;
   status: P2POrderStatus;
   paymentProofRef?: string;
-  paymentProofUrl?: string;
-  expiresAt: string; // ISO string (now + 20min)
+  expiresAtMs: number;
+  expiresAt: string;
   paidAt?: string | null;
   releasedAt?: string | null;
   cancelledAt?: string | null;
   cancelledReason?: string | null;
   disputedAt?: string | null;
+  disputedBy?: string | null;
   disputeReason?: string | null;
-  disputeResolution?: 'released_to_buyer' | 'refunded_to_seller' | null;
+  disputeResolution?: 'release_to_buyer' | 'refund_to_seller' | null;
   disputeResolvedBy?: string | null;
   idempotencyKey: string;
   escrowHoldLedgerId?: string;
@@ -707,10 +773,188 @@ export interface P2POrder {
 export interface P2PMessage {
   id: string;
   orderId: string;
-  senderId: string; // user uid or 'system' or 'admin'
+  senderId: string;
   senderName: string;
   text: string;
-  attachmentUrl?: string;
   isProof?: boolean;
+  isSystem?: boolean;
   createdAt?: unknown;
 }
+
+// --- Loja Lifestyle (Gift Cards & eSIM Internacional) ---
+
+export type LifestyleCategory = 'gift_card' | 'esim';
+export type LifestyleCurrency = 'USDT' | 'USDC' | 'EUR' | 'AOA';
+export type LifestyleOrderStatus = 'PROCESSING' | 'DELIVERED';
+
+export interface LifestyleCatalogTier {
+  id: string;
+  label: string;
+  usdPrice: number;
+  detail: string;
+}
+
+export interface LifestyleCatalogItem {
+  id: string;
+  category: LifestyleCategory;
+  brand: string;
+  title: string;
+  subtitle: string;
+  region: string;
+  accentGradient: string;
+  tiers: LifestyleCatalogTier[];
+}
+
+export interface LifestyleOrder {
+  id: string;
+  ownerId: string;
+  ownerName: string;
+  ownerEmail: string;
+  itemId: string;
+  itemTitle: string;
+  brand: string;
+  region: string;
+  category: LifestyleCategory;
+  tierLabel: string;
+  currency: LifestyleCurrency;
+  priceAmount: number;
+  usdEquivalent: number;
+  status: LifestyleOrderStatus;
+  deliveryCode?: string;
+  deliveryNotes?: string;
+  deliveredBy?: string;
+  deliveredAt?: unknown;
+  idempotencyKey: string;
+  environment: 'demo' | 'production';
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+// --- Platform Wallets & Earn Config (platformSettings/wallets & platformSettings/earn) ---
+
+export type CryptoDepositNetwork = 'TRC20' | 'BEP20' | 'ERC20' | 'Solana';
+
+export interface PlatformWalletsConfig {
+  id?: string;
+  // Checkout Cartão / PayPal
+  visaCheckoutUrl?: string;
+  visaInstructions?: string;
+  // Conta Bancária Angola (AOA)
+  bankNameAoa: string;
+  accountHolderAoa: string;
+  ibanAoa: string;
+  multicaixaExpress: string;
+  aoAccountHolder?: string;
+  aoIban?: string;
+  aoMulticaixaExpress?: string;
+  // Conta Bancária Europa (SEPA / Malta)
+  bankNameEur: string;
+  accountHolderEur: string;
+  ibanEur: string;
+  bicEur: string;
+  euAccountHolder?: string;
+  euIban?: string;
+  euBicSwift?: string;
+  euBankName?: string;
+  // Endereços Cripto Tesouraria
+  trc20Address?: string;
+  bep20Address?: string;
+  erc20Address?: string;
+  solanaAddress?: string;
+  cryptoAddresses: {
+    TRC20: string;
+    BEP20: string;
+    ERC20: string;
+    Solana: string;
+  };
+  updatedBy?: string;
+  updatedAt?: unknown;
+}
+
+export interface PlatformFeesConfig {
+  id?: string;
+  withdrawFeeTrc20: number;
+  withdrawFeeBep20: number;
+  withdrawFeeErc20: number;
+  withdrawFeeSolana: number;
+  withdrawFeeFiatPercent: number;
+  updatedBy?: string;
+  updatedAt?: unknown;
+}
+
+export interface PlatformEarnConfig {
+  id?: string;
+  usdtFlexibleApy: number;
+  usdtLocked30dApy: number;
+  usdcFlexibleApy: number;
+  usdcLocked30dApy: number;
+  minSubscribeAmount: number;
+  loanMinLtvPct: number;
+  loanMaxLtvPct: number;
+  loanInterestAprPct: number;
+  updatedBy?: string;
+  updatedAt?: unknown;
+}
+
+// --- Simple Earn & Crédito Cripto ---
+
+export type EarnAsset = 'USDT' | 'USDC';
+export type EarnPlanType = 'flexible' | 'locked_30d';
+
+export interface EarnSubscription {
+  id: string;
+  ownerId: string;
+  ownerEmail: string;
+  asset: EarnAsset;
+  planType: EarnPlanType;
+  principal: number;
+  apyPct: number;
+  startedAtMs: number;
+  maturesAtMs?: number | null;
+  status: 'ACTIVE' | 'REDEEMED';
+  redeemedAmount?: number;
+  yieldEarned?: number;
+  redeemedAt?: unknown;
+  idempotencyKey: string;
+  environment: EnvironmentMode;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type LoanCollateralAsset = 'BTC' | 'ETH';
+
+export interface CryptoLoan {
+  id: string;
+  ownerId: string;
+  ownerEmail: string;
+  collateralAsset: LoanCollateralAsset;
+  collateralAmount: number;
+  collateralPriceUsd: number;
+  collateralValueUsd: number;
+  ltvPct: number;
+  loanAsset: 'USDT';
+  principalUsdt: number;
+  interestAprPct: number;
+  totalRepayUsdt: number;
+  status: 'ACTIVE' | 'REPAID';
+  repaidAt?: unknown;
+  idempotencyKey: string;
+  environment: EnvironmentMode;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+// --- Afiliados ("Indique e Ganhe") ---
+
+export interface ReferralRecord {
+  id: string;
+  referrerCode: string;
+  referrerUid?: string;
+  referredUid: string;
+  referredMaskedName: string;
+  referredEmailMasked: string;
+  status: 'registered' | 'verified';
+  rewardUsd: number;
+  createdAt?: unknown;
+}
+

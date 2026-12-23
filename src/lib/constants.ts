@@ -546,6 +546,13 @@ export const WALLET_PROVIDERS: {
     apiState: 'pending_integration',
   },
   {
+    id: 'Trust Wallet',
+    label: 'Trust Wallet',
+    description: 'Carteira autocustódia multi-rede.',
+    networks: ['TRC20', 'BEP20', 'SPL', 'ERC20', 'POLYGON', 'ARBITRUM', 'BTC', 'XRP'],
+    apiState: 'pending_integration',
+  },
+  {
     id: 'RedotPay',
     label: 'RedotPay',
     description: 'Cartão e carteira digital global.',
@@ -564,6 +571,13 @@ export const WALLET_PROVIDERS: {
     label: 'Epay Wallet',
     description: 'Carteira internacional orientada para remessas.',
     networks: ['TRC20', 'ERC20'],
+    apiState: 'pending_integration',
+  },
+  {
+    id: 'Rede Blockchain',
+    label: 'Rede Blockchain',
+    description: 'Envio direto para qualquer endereço externo compatível.',
+    networks: ['TRC20', 'BEP20', 'SPL', 'ERC20', 'POLYGON', 'ARBITRUM', 'BTC', 'XRP'],
     apiState: 'pending_integration',
   },
   {

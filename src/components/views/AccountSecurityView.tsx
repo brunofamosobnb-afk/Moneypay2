@@ -1,11 +1,28 @@
 import React, { useEffect, useState } from 'react';
-import { AlertCircle, MonitorSmartphone, ShieldCheck, Trash2, Upload, CheckCircle2 } from 'lucide-react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  Clock,
+  FileText,
+  KeyRound,
+  LifeBuoy,
+  Lock,
+  MonitorSmartphone,
+  ShieldCheck,
+  Trash2,
+  Upload,
+} from 'lucide-react';
 import { useApp } from '../../contexts/AppContext';
-import { LanguageCode } from '../../types';
+import { AppView, LanguageCode } from '../../types';
 import { formatDateTime, statusLabelPt } from '../../lib/format';
-import { PWAInstallButton } from '../BrandMark';
+import { InstallAppBanner } from '../InstallAppBanner';
+import { useLegalNav } from '../LegalDocumentsView';
 
-export const AccountSecurityView: React.FC = () => {
+interface AccountSecurityViewProps {
+  onNavigate?: (view: AppView) => void;
+}
+
+export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({ onNavigate }) => {
   const {
     profile,
     user,
@@ -15,7 +32,9 @@ export const AccountSecurityView: React.FC = () => {
     updateAccountProfile,
     submitKyc,
     revokeSession,
+    setTransactionPin,
   } = useApp();
+  const { openLegalDoc } = useLegalNav();
 
   const [fullName, setFullName] = useState(profile?.fullName || '');
   const [phone, setPhone] = useState(profile?.phone || '');
@@ -44,6 +63,13 @@ export const AccountSecurityView: React.FC = () => {
   const [kycProgress, setKycProgress] = useState<string | null>(null);
   const [kycError, setKycError] = useState<string | null>(null);
   const [kycSuccess, setKycSuccess] = useState<string | null>(null);
+
+  // 6-digit Transaction PIN state
+  const [newPin, setNewPin] = useState('');
+  const [confirmPin, setConfirmPin] = useState('');
+  const [pinSaving, setPinSaving] = useState(false);
+  const [pinError, setPinError] = useState<string | null>(null);
+  const [pinSaved, setPinSaved] = useState(false);
 
   useEffect(() => {
     if (profile) {
@@ -79,6 +105,33 @@ export const AccountSecurityView: React.FC = () => {
       });
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleSavePin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPinError(null);
+    setPinSaved(false);
+    if (!/^[0-9]{6}$/.test(newPin)) {
+      setPinError('O PIN deve conter exatamente 6 dígitos numéricos.');
+      return;
+    }
+    if (newPin !== confirmPin) {
+      setPinError('Os dois PINs não coincidem.');
+      return;
+    }
+    setPinSaving(true);
+    try {
+      const res = await setTransactionPin(newPin);
+      if (!res.ok) {
+        setPinError(res.error || 'Erro ao guardar PIN.');
+      } else {
+        setNewPin('');
+        setConfirmPin('');
+        setPinSaved(true);
+      }
+    } finally {
+      setPinSaving(false);
     }
   };
 
@@ -154,6 +207,15 @@ export const AccountSecurityView: React.FC = () => {
   };
 
   const kycState = profile?.kycStatus || 'unverified';
+
+  useEffect(() => {
+    if (kycState === 'rejected' || kycState === 'additional_docs' || kycState === 'unverified') {
+      setKycSuccess(null);
+    }
+  }, [kycState]);
+
+  const isKycPending = kycState === 'pending' || (Boolean(kycSuccess) && kycState !== 'rejected' && kycState !== 'additional_docs');
+  const isKycApproved = kycState === 'verified' || kycState === 'approved';
 
   return (
     <div className="grid lg:grid-cols-12 gap-6">
@@ -250,10 +312,11 @@ export const AccountSecurityView: React.FC = () => {
               >
                 Alternar para tema {theme === 'dark' ? 'claro' : 'escuro'}
               </button>
-              <PWAInstallButton label="Instalar MONEY PAY" />
             </div>
           </form>
         </section>
+
+        <InstallAppBanner variant="account" />
 
         {/* Enhanced KYC with Cloudinary 3 Photos */}
         <section className="rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-6">
@@ -266,7 +329,7 @@ export const AccountSecurityView: React.FC = () => {
             </div>
             <span
               className={`text-xs font-semibold ${
-                kycState === 'verified'
+                isKycApproved
                   ? 'text-emerald-600 dark:text-emerald-400'
                   : kycState === 'rejected'
                   ? 'text-red-500'
@@ -277,10 +340,6 @@ export const AccountSecurityView: React.FC = () => {
             </span>
           </div>
 
-          <p className="text-xs text-slate-500 mt-2">
-            Carrega as 3 fotografias exigidas (Frente, Verso e Selfie com Documento) para desbloquear o Cartão Digital MONEY PAY.
-          </p>
-
           {kycError && (
             <div className="mt-4 p-3 rounded-lg bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-xs flex items-center gap-2">
               <AlertCircle className="w-4 h-4 shrink-0 text-red-500" />
@@ -288,178 +347,353 @@ export const AccountSecurityView: React.FC = () => {
             </div>
           )}
 
-          {kycSuccess && (
-            <div className="mt-4 p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 text-emerald-700 dark:text-emerald-300 text-xs flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-500" />
-              <span>{kycSuccess}</span>
-            </div>
-          )}
-
-          <form onSubmit={(e) => void handleKyc(e)} className="mt-4 grid sm:grid-cols-2 gap-3.5">
-            <div className="sm:col-span-2">
-              <label className="block text-xs text-slate-500 mb-1">Nome completo (conforme documento)</label>
-              <input
-                required
-                type="text"
-                value={kycFullName}
-                onChange={(e) => setKycFullName(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#07111F] text-sm"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs text-slate-500 mb-1">Data de nascimento</label>
-              <input
-                required
-                type="date"
-                value={kycDob}
-                onChange={(e) => setKycDob(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#07111F] text-sm"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs text-slate-500 mb-1">País de residência</label>
-              <input
-                required
-                type="text"
-                value={kycCountry}
-                onChange={(e) => setKycCountry(e.target.value)}
-                placeholder="Ex: Angola"
-                className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#07111F] text-sm"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs text-slate-500 mb-1">Tipo de documento</label>
-              <select
-                value={docType}
-                onChange={(e) => setDocType(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#07111F] text-sm"
-              >
-                <option>Bilhete de Identidade (BI)</option>
-                <option>Passaporte</option>
-                <option>Cartão de Cidadão</option>
-                <option>Título de Residência</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs text-slate-500 mb-1">Número do documento</label>
-              <input
-                required
-                type="text"
-                value={docNumber}
-                onChange={(e) => setDocNumber(e.target.value)}
-                placeholder="Ex: 001234567LA012"
-                className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#07111F] text-sm font-mono"
-              />
-            </div>
-
-            {/* 3 Photos Upload Section */}
-            <div className="sm:col-span-2 grid sm:grid-cols-3 gap-3 pt-2">
-              {/* Front Photo */}
-              <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#07111F] space-y-2">
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  1. Frente do Documento *
-                </label>
-                <input
-                  type="file"
-                  accept="image/*"
-                  onChange={handleFrontChange}
-                  className="w-full text-[11px] text-slate-500 file:mr-2 file:py-1 file:px-2.5 file:rounded file:border-0 file:bg-emerald-500/10 file:text-emerald-600 file:font-semibold"
-                />
-                {frontPreview ? (
-                  <div className="relative h-28 rounded-lg overflow-hidden border border-slate-300 dark:border-slate-700 bg-black/20">
-                    <img src={frontPreview} alt="Frente do Documento" className="w-full h-full object-cover" />
-                  </div>
-                ) : (
-                  <div className="h-28 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 flex items-center justify-center text-xs text-slate-400">
-                    Sem imagem
-                  </div>
-                )}
+          {/* 1. KYC PENDENTE (Formulário e uploads totalmente ocultos) */}
+          {isKycPending ? (
+            <div className="mt-5 p-6 rounded-2xl bg-amber-500/5 dark:bg-amber-950/20 border border-amber-500/30 text-center space-y-4">
+              <div className="w-14 h-14 mx-auto rounded-full bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-600 dark:text-amber-400">
+                <Clock className="w-7 h-7" />
+              </div>
+              <div className="space-y-1.5">
+                <h3 className="font-display text-lg font-bold text-[#0A192F] dark:text-white">
+                  Documentos em Análise
+                </h3>
+                <p className="text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 max-w-md mx-auto leading-relaxed">
+                  Documentos enviados — A processar. Aguarde a aprovação dentro de 24 horas.
+                </p>
               </div>
 
-              {/* Back Photo */}
-              <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#07111F] space-y-2">
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  2. Verso do Documento *
-                </label>
-                <input
-                  type="file"
-                  accept="image/*"
-                  onChange={handleBackChange}
-                  className="w-full text-[11px] text-slate-500 file:mr-2 file:py-1 file:px-2.5 file:rounded file:border-0 file:bg-emerald-500/10 file:text-emerald-600 file:font-semibold"
-                />
-                {backPreview ? (
-                  <div className="relative h-28 rounded-lg overflow-hidden border border-slate-300 dark:border-slate-700 bg-black/20">
-                    <img src={backPreview} alt="Verso do Documento" className="w-full h-full object-cover" />
-                  </div>
-                ) : (
-                  <div className="h-28 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 flex items-center justify-center text-xs text-slate-400">
-                    Sem imagem
-                  </div>
-                )}
-              </div>
-
-              {/* Selfie with Document */}
-              <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#07111F] space-y-2">
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  3. Selfie c/ Documento *
-                </label>
-                <input
-                  type="file"
-                  accept="image/*"
-                  onChange={handleSelfieChange}
-                  className="w-full text-[11px] text-slate-500 file:mr-2 file:py-1 file:px-2.5 file:rounded file:border-0 file:bg-emerald-500/10 file:text-emerald-600 file:font-semibold"
-                />
-                {selfiePreview ? (
-                  <div className="relative h-28 rounded-lg overflow-hidden border border-slate-300 dark:border-slate-700 bg-black/20">
-                    <img src={selfiePreview} alt="Selfie com Documento" className="w-full h-full object-cover" />
-                  </div>
-                ) : (
-                  <div className="h-28 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 flex items-center justify-center text-xs text-slate-400">
-                    Sem imagem
-                  </div>
-                )}
+              <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => onNavigate?.('support')}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-xs transition"
+                >
+                  <LifeBuoy className="w-4 h-4" />
+                  <span>Conversar com o Suporte</span>
+                </button>
               </div>
             </div>
+          ) : isKycApproved ? (
+            /* 2. KYC APROVADO / VERIFICADO (Selo de conta verificada, formulário oculto) */
+            <div className="mt-5 p-6 rounded-2xl bg-emerald-500/5 dark:bg-emerald-950/20 border border-emerald-500/30 text-center space-y-4">
+              <div className="w-14 h-14 mx-auto rounded-full bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-600 dark:text-emerald-400">
+                <CheckCircle2 className="w-7 h-7" />
+              </div>
+              <div className="space-y-2">
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-xs font-semibold">
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  Conta Verificada
+                </span>
+                <h3 className="font-display text-lg font-bold text-[#0A192F] dark:text-white">
+                  Identidade verificada com sucesso
+                </h3>
+                <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 max-w-md mx-auto leading-relaxed">
+                  A tua identidade está aprovada. Todos os serviços, transferências e o Cartão Digital MONEY PAY estão ativos.
+                </p>
+              </div>
 
-            <label className="sm:col-span-2 flex items-start gap-2.5 p-3 rounded-lg bg-slate-50 dark:bg-[#07111F] border border-slate-200 dark:border-slate-800 cursor-pointer text-xs mt-2">
-              <input
-                type="checkbox"
-                checked={selfieConfirmed}
-                onChange={(e) => setSelfieConfirmed(e.target.checked)}
-                className="mt-0.5 accent-emerald-600"
-              />
-              <span className="text-slate-600 dark:text-slate-300">
-                Confirmo que as fotografias submetidas são genuínas, legíveis e pertencem ao titular da conta MONEY PAY.
-              </span>
-            </label>
-
-            <button
-              type="submit"
-              disabled={kycSubmitting}
-              className="sm:col-span-2 py-3 rounded-lg bg-[#0A192F] dark:bg-emerald-600 text-white text-sm font-semibold hover:opacity-90 transition flex items-center justify-center gap-2 disabled:opacity-50"
-            >
-              {kycSubmitting ? (
-                <>
-                  <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                  <span>{kycProgress || 'A enviar fotografias para o Cloudinary...'}</span>
-                </>
-              ) : (
-                <>
-                  <Upload className="w-4 h-4" />
-                  <span>Submeter verificação KYC com 3 fotos</span>
-                </>
+              <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => onNavigate?.('card')}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#0A192F] dark:bg-emerald-600 text-white text-xs font-semibold hover:opacity-90 transition"
+                >
+                  <span>Ver Cartão Digital</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate?.('support')}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                >
+                  <LifeBuoy className="w-4 h-4 text-emerald-600" />
+                  <span>Conversar com o Suporte</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            /* 3. KYC NÃO VERIFICADO, REJEITADO OU DOCUMENTOS ADICIONAIS (Formulário aberto para envio) */
+            <>
+              {(kycState === 'rejected' || kycState === 'additional_docs') && (
+                <div className="mt-4 p-4 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-xs space-y-2">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 font-semibold">
+                      <AlertCircle className="w-4 h-4 shrink-0 text-red-500" />
+                      <span>Documentos {kycState === 'rejected' ? 'recusados' : 'adicionais solicitados'}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate?.('support')}
+                      className="underline font-semibold text-emerald-700 dark:text-emerald-400 hover:opacity-90"
+                    >
+                      Conversar com o Suporte
+                    </button>
+                  </div>
+                  <p>Por favor, carrega novas fotografias mais nítidas e legíveis para nova análise da equipa.</p>
+                </div>
               )}
-            </button>
-          </form>
+
+              <p className="text-xs text-slate-500 mt-2">
+                Carrega as 3 fotografias exigidas (Frente, Verso e Selfie com Documento) para desbloquear o Cartão Digital MONEY PAY.
+              </p>
+
+              <form onSubmit={(e) => void handleKyc(e)} className="mt-4 grid sm:grid-cols-2 gap-3.5">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs text-slate-500 mb-1">Nome completo (conforme documento)</label>
+                  <input
+                    required
+                    type="text"
+                    value={kycFullName}
+                    onChange={(e) => setKycFullName(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#07111F] text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs text-slate-500 mb-1">Data de nascimento</label>
+                  <input
+                    required
+                    type="date"
+                    value={kycDob}
+                    onChange={(e) => setKycDob(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#07111F] text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs text-slate-500 mb-1">País de residência</label>
+                  <input
+                    required
+                    type="text"
+                    value={kycCountry}
+                    onChange={(e) => setKycCountry(e.target.value)}
+                    placeholder="Ex: Angola"
+                    className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#07111F] text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs text-slate-500 mb-1">Tipo de documento</label>
+                  <select
+                    value={docType}
+                    onChange={(e) => setDocType(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#07111F] text-sm"
+                  >
+                    <option>Bilhete de Identidade (BI)</option>
+                    <option>Passaporte</option>
+                    <option>Cartão de Cidadão</option>
+                    <option>Título de Residência</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs text-slate-500 mb-1">Número do documento</label>
+                  <input
+                    required
+                    type="text"
+                    value={docNumber}
+                    onChange={(e) => setDocNumber(e.target.value)}
+                    placeholder="Ex: 001234567LA012"
+                    className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#07111F] text-sm font-mono"
+                  />
+                </div>
+
+                {/* 3 Photos Upload Section */}
+                <div className="sm:col-span-2 grid sm:grid-cols-3 gap-3 pt-2">
+                  {/* Front Photo */}
+                  <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#07111F] space-y-2">
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      1. Frente do Documento *
+                    </label>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={handleFrontChange}
+                      className="w-full text-[11px] text-slate-500 file:mr-2 file:py-1 file:px-2.5 file:rounded file:border-0 file:bg-emerald-500/10 file:text-emerald-600 file:font-semibold"
+                    />
+                    {frontPreview ? (
+                      <div className="relative h-28 rounded-lg overflow-hidden border border-slate-300 dark:border-slate-700 bg-black/20">
+                        <img src={frontPreview} alt="Frente do Documento" className="w-full h-full object-cover" />
+                      </div>
+                    ) : (
+                      <div className="h-28 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 flex items-center justify-center text-xs text-slate-400">
+                        Sem imagem
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Back Photo */}
+                  <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#07111F] space-y-2">
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      2. Verso do Documento *
+                    </label>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={handleBackChange}
+                      className="w-full text-[11px] text-slate-500 file:mr-2 file:py-1 file:px-2.5 file:rounded file:border-0 file:bg-emerald-500/10 file:text-emerald-600 file:font-semibold"
+                    />
+                    {backPreview ? (
+                      <div className="relative h-28 rounded-lg overflow-hidden border border-slate-300 dark:border-slate-700 bg-black/20">
+                        <img src={backPreview} alt="Verso do Documento" className="w-full h-full object-cover" />
+                      </div>
+                    ) : (
+                      <div className="h-28 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 flex items-center justify-center text-xs text-slate-400">
+                        Sem imagem
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Selfie with Document */}
+                  <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#07111F] space-y-2">
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      3. Selfie c/ Documento *
+                    </label>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={handleSelfieChange}
+                      className="w-full text-[11px] text-slate-500 file:mr-2 file:py-1 file:px-2.5 file:rounded file:border-0 file:bg-emerald-500/10 file:text-emerald-600 file:font-semibold"
+                    />
+                    {selfiePreview ? (
+                      <div className="relative h-28 rounded-lg overflow-hidden border border-slate-300 dark:border-slate-700 bg-black/20">
+                        <img src={selfiePreview} alt="Selfie com Documento" className="w-full h-full object-cover" />
+                      </div>
+                    ) : (
+                      <div className="h-28 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 flex items-center justify-center text-xs text-slate-400">
+                        Sem imagem
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <label className="sm:col-span-2 flex items-start gap-2.5 p-3 rounded-lg bg-slate-50 dark:bg-[#07111F] border border-slate-200 dark:border-slate-800 cursor-pointer text-xs mt-2">
+                  <input
+                    type="checkbox"
+                    checked={selfieConfirmed}
+                    onChange={(e) => setSelfieConfirmed(e.target.checked)}
+                    className="mt-0.5 accent-emerald-600"
+                  />
+                  <span className="text-slate-600 dark:text-slate-300">
+                    Confirmo que as fotografias submetidas são genuínas, legíveis e pertencem ao titular da conta MONEY PAY.
+                  </span>
+                </label>
+
+                <button
+                  type="submit"
+                  disabled={kycSubmitting}
+                  className="sm:col-span-2 py-3 rounded-lg bg-[#0A192F] dark:bg-emerald-600 text-white text-sm font-semibold hover:opacity-90 transition flex items-center justify-center gap-2 disabled:opacity-50"
+                >
+                  {kycSubmitting ? (
+                    <>
+                      <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                      <span>{kycProgress || 'A enviar fotografias para o Cloudinary...'}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Upload className="w-4 h-4" />
+                      <span>Submeter verificação KYC com 3 fotos</span>
+                    </>
+                  )}
+                </button>
+              </form>
+            </>
+          )}
         </section>
       </div>
 
-      {/* Active Sessions */}
-      <div className="lg:col-span-5">
+      {/* Security PIN + Active Sessions */}
+      <div className="lg:col-span-5 space-y-6">
+        <section className="rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-6 space-y-4">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-emerald-600 shrink-0" />
+              <h2 className="font-display text-base font-semibold text-[#0A192F] dark:text-white">
+                PIN de Segurança (6 dígitos)
+              </h2>
+            </div>
+            <span
+              className={`text-[11px] font-semibold shrink-0 ${
+                profile?.pinHash
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-amber-600 dark:text-amber-400'
+              }`}
+            >
+              {profile?.pinHash ? 'Ativo' : 'Não definido'}
+            </span>
+          </div>
+
+          <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+            Protege transferências MONEY PAY Pay, levantamentos, compras na Loja Lifestyle e a revelação do CVV do cartão. O PIN é armazenado exclusivamente como hash SHA-256 seguro.
+          </p>
+
+          <form onSubmit={(e) => void handleSavePin(e)} className="space-y-3">
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                  {profile?.pinHash ? 'Novo PIN' : 'Definir PIN'}
+                </label>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  pattern="[0-9]{6}"
+                  required
+                  value={newPin}
+                  onChange={(e) => {
+                    setNewPin(e.target.value.replace(/\D/g, '').slice(0, 6));
+                    setPinError(null);
+                    setPinSaved(false);
+                  }}
+                  placeholder="••••••"
+                  className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] font-mono text-center tracking-[0.35em] text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                  Confirmar PIN
+                </label>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  pattern="[0-9]{6}"
+                  required
+                  value={confirmPin}
+                  onChange={(e) => {
+                    setConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 6));
+                    setPinError(null);
+                    setPinSaved(false);
+                  }}
+                  placeholder="••••••"
+                  className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] font-mono text-center tracking-[0.35em] text-sm"
+                />
+              </div>
+            </div>
+
+            {pinError && (
+              <p className="text-xs text-red-600 dark:text-red-400 flex items-center gap-1.5">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                <span>{pinError}</span>
+              </p>
+            )}
+            {pinSaved && (
+              <p className="text-xs text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                <span>PIN de segurança atualizado com sucesso.</span>
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={pinSaving || newPin.length !== 6 || confirmPin.length !== 6}
+              className="w-full py-2.5 rounded-lg bg-[#0A192F] dark:bg-emerald-600 text-white text-xs font-semibold hover:opacity-90 disabled:opacity-50 transition inline-flex items-center justify-center gap-2"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>{pinSaving ? 'A guardar...' : profile?.pinHash ? 'Atualizar PIN' : 'Ativar PIN de 6 dígitos'}</span>
+            </button>
+          </form>
+        </section>
+
         <section className="rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-6">
           <div className="flex items-center gap-2 mb-4">
             <MonitorSmartphone className="w-4 h-4 text-emerald-600" />
@@ -492,6 +726,36 @@ export const AccountSecurityView: React.FC = () => {
                 </div>
               ))
             )}
+          </div>
+        </section>
+
+        <section className="rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-6 space-y-3">
+          <div className="flex items-center gap-2">
+            <FileText className="w-4 h-4 text-emerald-600" />
+            <h2 className="font-display text-base font-semibold text-[#0A192F] dark:text-white">
+              Termos Legais &amp; Privacidade
+            </h2>
+          </div>
+          <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+            Consulte as condições oficiais de utilização, proteção de dados encriptados, regras de transações cripto, P2P Escrow e verificação KYC/AML.
+          </p>
+          <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+            <button
+              type="button"
+              onClick={() => openLegalDoc('termos')}
+              className="flex-1 inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold text-[#0A192F] dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+            >
+              <FileText className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+              <span>Termos e Condições de Uso</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openLegalDoc('privacidade')}
+              className="flex-1 inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold text-[#0A192F] dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+              <span>Política de Privacidade &amp; KYC/AML</span>
+            </button>
           </div>
         </section>
       </div>
