@@ -8,6 +8,7 @@ import {
   orderBy,
   query,
   serverTimestamp,
+  setDoc,
   updateDoc,
 } from 'firebase/firestore';
 import {
@@ -41,6 +42,7 @@ import {
   UserCheck,
   Users,
   Wallet,
+  X,
 } from 'lucide-react';
 import { getWalletBalance, useApp } from '../../contexts/AppContext';
 import { db } from '../../lib/firebase';
@@ -139,6 +141,7 @@ export const AdminView: React.FC = () => {
     adminUpdateUserCard,
     adminToggleAccountFreeze,
     adminFraudBalanceAction,
+    adminFraudSeizureAction,
     adminRequestTreasuryWithdrawal,
     adminUpdateTreasuryStatus,
     resolveP2PDispute,
@@ -267,6 +270,9 @@ export const AdminView: React.FC = () => {
   const [fraudReasonDraft, setFraudReasonDraft] = useState<Record<string, string>>({});
   const [fraudBusyUid, setFraudBusyUid] = useState<string | null>(null);
   const [fraudFeedback, setFraudFeedback] = useState<Record<string, { ok: boolean; note: string }>>({});
+  const [savingQuarantine, setSavingQuarantine] = useState(false);
+  const [quarantineFeedback, setQuarantineFeedback] = useState<{ ok: boolean; note: string } | null>(null);
+  const [fraudSeizureConfirm, setFraudSeizureConfirm] = useState(false);
 
   // P2P Disputes & Lifestyle Admin state
   const [selectedDisputeOrderId, setSelectedDisputeOrderId] = useState<string | null>(null);
@@ -827,6 +833,35 @@ export const AdminView: React.FC = () => {
       await savePlatformFeesConfig(feesForm);
     } finally {
       setSavingFees(false);
+    }
+  };
+
+  const handleSaveQuarantine = async () => {
+    setSavingQuarantine(true);
+    setQuarantineFeedback(null);
+    try {
+      const payload = {
+        id: 'fees',
+        cardQuarantineEnabled: feesForm.cardQuarantineEnabled !== false,
+        cardQuarantineThresholdUsd: Math.max(0, Number(feesForm.cardQuarantineThresholdUsd ?? 50) || 0),
+        cardQuarantineHours: Math.max(1, Number(feesForm.cardQuarantineHours ?? 24) || 24),
+        updatedBy: (user?.email || user?.uid || 'admin').slice(0, 160),
+        updatedAt: serverTimestamp(),
+      };
+      await setDoc(doc(db, 'platformSettings', 'fees'), payload, { merge: true });
+      setQuarantineFeedback({
+        ok: true,
+        note: `Quarentena guardada em platformSettings/fees (${payload.cardQuarantineEnabled ? `Ativa · mín. $${payload.cardQuarantineThresholdUsd} · ${payload.cardQuarantineHours}h` : 'Desativada'}).`,
+      });
+    } catch (err) {
+      const code = (err as { code?: string })?.code ? ` (${(err as { code?: string }).code})` : '';
+      const msg = err instanceof Error ? err.message : String(err);
+      setQuarantineFeedback({
+        ok: false,
+        note: `Erro Firestore${code}: ${msg}`,
+      });
+    } finally {
+      setSavingQuarantine(false);
     }
   };
 
@@ -1741,216 +1776,49 @@ export const AdminView: React.FC = () => {
                       </div>
                     )}
 
-                    {/* Segurança & Anti-Fraude (per user) */}
-                    {(isSuperAdmin || canManageKyc) && (() => {
+                    {/* Segurança & Anti-Fraude (visível em cada cliente — abre modal) */}
+                    {(() => {
                       const lockedEntries = Object.entries(u.lockedBalances || {}).filter(
                         ([, val]) => Number(val) > 0,
                       );
                       const quarEntries = Object.entries(u.cardQuarantineAmounts || {}).filter(
                         ([, val]) => Number(val) > 0,
                       );
-                      const isExpanded = fraudExpandedUid === u.uid || u.accountFrozen === true;
-                      const selCurr = fraudCurrencyDraft[u.uid] || 'USD';
-                      const selAvail = getWalletBalance(u, selCurr);
-                      const selLocked = Number(u.lockedBalances?.[selCurr] ?? 0);
-                      const fb = fraudFeedback[u.uid];
 
                       return (
-                        <div className="pt-2 space-y-2">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => setFraudExpandedUid(fraudExpandedUid === u.uid ? null : u.uid)}
-                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
-                            >
-                              <ShieldAlert className={`w-3.5 h-3.5 ${u.accountFrozen ? 'text-red-500' : 'text-amber-500'}`} />
-                              <span>Segurança & Anti-Fraude</span>
-                            </button>
+                        <div className="pt-2 flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFraudSeizureConfirm(false);
+                              setFraudExpandedUid(u.uid);
+                            }}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-bold transition ${
+                              u.accountFrozen
+                                ? 'bg-red-600 hover:bg-red-500 text-white border-red-600'
+                                : 'bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 dark:hover:bg-amber-950/70 text-amber-800 dark:text-amber-200 border-amber-300 dark:border-amber-700'
+                            }`}
+                          >
+                            <ShieldAlert className={`w-3.5 h-3.5 ${u.accountFrozen ? 'text-white' : 'text-amber-600 dark:text-amber-400'}`} />
+                            <span>Segurança &amp; Anti-Fraude</span>
+                          </button>
 
-                            {u.accountFrozen && (
-                              <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-red-100 dark:bg-red-950 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900">
-                                CONTA CONGELADA{u.freezeReason ? `: ${u.freezeReason}` : ''}
-                              </span>
-                            )}
+                          {u.accountFrozen && (
+                            <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-red-100 dark:bg-red-950 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900">
+                              CONTA CONGELADA{u.freezeReason ? `: ${u.freezeReason}` : ''}
+                            </span>
+                          )}
 
-                            {lockedEntries.length > 0 && (
-                              <span className="px-2 py-0.5 rounded-full text-[11px] font-mono font-semibold bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300">
-                                Bloqueado: {lockedEntries.map(([c, v]) => `${Number(v).toFixed(c === 'BTC' ? 6 : 2)} ${c}`).join(' · ')}
-                              </span>
-                            )}
+                          {lockedEntries.length > 0 && (
+                            <span className="px-2 py-0.5 rounded-full text-[11px] font-mono font-semibold bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300">
+                              Bloqueado: {lockedEntries.map(([c, v]) => `${Number(v).toFixed(c === 'BTC' ? 6 : 2)} ${c}`).join(' · ')}
+                            </span>
+                          )}
 
-                            {quarEntries.length > 0 && (
-                              <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
-                                Em análise de segurança (Cartão)
-                              </span>
-                            )}
-                          </div>
-
-                          {isExpanded && (
-                            <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] p-4 space-y-4">
-                              {fb && (
-                                <div
-                                  className={`p-2.5 rounded-lg text-[11px] border ${
-                                    fb.ok
-                                      ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-300'
-                                      : 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-900 text-red-700 dark:text-red-300'
-                                  }`}
-                                >
-                                  {fb.note}
-                                </div>
-                              )}
-
-                              {/* a) Congelar / Descongelar Conta */}
-                              <div className="flex flex-wrap items-center gap-2">
-                                <input
-                                  type="text"
-                                  value={freezeReasonDraft[u.uid] ?? u.freezeReason ?? ''}
-                                  onChange={(e) =>
-                                    setFreezeReasonDraft({ ...freezeReasonDraft, [u.uid]: e.target.value })
-                                  }
-                                  placeholder="Motivo do congelamento (obrigatório ao congelar)..."
-                                  className="flex-1 min-w-[220px] px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0A192F] text-xs"
-                                />
-                                <button
-                                  type="button"
-                                  disabled={fraudBusyUid === u.uid}
-                                  onClick={async () => {
-                                    setFraudBusyUid(u.uid);
-                                    try {
-                                      const res = await adminToggleAccountFreeze(
-                                        u.uid,
-                                        !u.accountFrozen,
-                                        freezeReasonDraft[u.uid] ?? u.freezeReason ?? '',
-                                      );
-                                      setFraudFeedback({ ...fraudFeedback, [u.uid]: res });
-                                    } finally {
-                                      setFraudBusyUid(null);
-                                    }
-                                  }}
-                                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold text-white transition disabled:opacity-50 ${
-                                    u.accountFrozen
-                                      ? 'bg-emerald-600 hover:bg-emerald-500'
-                                      : 'bg-red-600 hover:bg-red-500'
-                                  }`}
-                                >
-                                  {u.accountFrozen ? (
-                                    <>
-                                      <Unlock className="w-3.5 h-3.5" /> Descongelar Conta
-                                    </>
-                                  ) : (
-                                    <>
-                                      <Lock className="w-3.5 h-3.5" /> Congelar Conta
-                                    </>
-                                  )}
-                                </button>
-                              </div>
-
-                              {/* b) Bloquear / Libertar Saldo por Fraude */}
-                              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <p className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
-                                    Bloquear / Libertar Saldo por Fraude (runTransaction + ledgerEntries)
-                                  </p>
-                                  <span className="font-mono text-[11px] text-slate-500">
-                                    Disp: <strong>{selAvail.toFixed(selCurr === 'BTC' ? 8 : 2)} {selCurr}</strong> · Bloq: <strong>{selLocked.toFixed(selCurr === 'BTC' ? 8 : 2)} {selCurr}</strong>
-                                  </span>
-                                </div>
-
-                                <div className="grid sm:grid-cols-12 gap-2">
-                                  <select
-                                    value={selCurr}
-                                    onChange={(e) =>
-                                      setFraudCurrencyDraft({
-                                        ...fraudCurrencyDraft,
-                                        [u.uid]: e.target.value as 'USD' | 'AOA' | 'USDT' | 'USDC' | 'EUR' | 'BTC',
-                                      })
-                                    }
-                                    className="sm:col-span-2 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0A192F] font-mono text-xs"
-                                  >
-                                    {(['USD', 'AOA', 'USDT', 'USDC', 'EUR', 'BTC'] as const).map((c) => (
-                                      <option key={c} value={c}>
-                                        {c}
-                                      </option>
-                                    ))}
-                                  </select>
-                                  <input
-                                    type="number"
-                                    step={selCurr === 'BTC' ? '0.00000001' : '0.01'}
-                                    min="0"
-                                    value={fraudAmountDraft[u.uid] ?? ''}
-                                    onChange={(e) =>
-                                      setFraudAmountDraft({ ...fraudAmountDraft, [u.uid]: e.target.value })
-                                    }
-                                    placeholder={`Valor (${selCurr})`}
-                                    className="sm:col-span-3 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0A192F] font-mono text-xs"
-                                  />
-                                  <input
-                                    type="text"
-                                    value={fraudReasonDraft[u.uid] ?? ''}
-                                    onChange={(e) =>
-                                      setFraudReasonDraft({ ...fraudReasonDraft, [u.uid]: e.target.value })
-                                    }
-                                    placeholder="Motivo obrigatório (ex.: Suspeita chargeback Visa)..."
-                                    className="sm:col-span-7 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0A192F] text-xs"
-                                  />
-                                </div>
-
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <button
-                                    type="button"
-                                    disabled={fraudBusyUid === u.uid}
-                                    onClick={async () => {
-                                      setFraudBusyUid(u.uid);
-                                      try {
-                                        const res = await adminFraudBalanceAction({
-                                          targetUid: u.uid,
-                                          currency: selCurr,
-                                          amount: Number(fraudAmountDraft[u.uid] || 0),
-                                          mode: 'hold',
-                                          reason: fraudReasonDraft[u.uid] || '',
-                                        });
-                                        setFraudFeedback({ ...fraudFeedback, [u.uid]: res });
-                                        if (res.ok) {
-                                          setFraudAmountDraft({ ...fraudAmountDraft, [u.uid]: '' });
-                                          setFraudReasonDraft({ ...fraudReasonDraft, [u.uid]: '' });
-                                        }
-                                      } finally {
-                                        setFraudBusyUid(null);
-                                      }
-                                    }}
-                                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold disabled:opacity-50"
-                                  >
-                                    <Lock className="w-3.5 h-3.5" /> Bloquear Saldo (FRAUD_HOLD)
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={fraudBusyUid === u.uid}
-                                    onClick={async () => {
-                                      setFraudBusyUid(u.uid);
-                                      try {
-                                        const res = await adminFraudBalanceAction({
-                                          targetUid: u.uid,
-                                          currency: selCurr,
-                                          amount: Number(fraudAmountDraft[u.uid] || 0),
-                                          mode: 'release',
-                                          reason: fraudReasonDraft[u.uid] || '',
-                                        });
-                                        setFraudFeedback({ ...fraudFeedback, [u.uid]: res });
-                                        if (res.ok) {
-                                          setFraudAmountDraft({ ...fraudAmountDraft, [u.uid]: '' });
-                                          setFraudReasonDraft({ ...fraudReasonDraft, [u.uid]: '' });
-                                        }
-                                      } finally {
-                                        setFraudBusyUid(null);
-                                      }
-                                    }}
-                                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-50"
-                                  >
-                                    <Unlock className="w-3.5 h-3.5" /> Libertar Saldo (FRAUD_RELEASE)
-                                  </button>
-                                </div>
-                              </div>
-                            </div>
+                          {quarEntries.length > 0 && (
+                            <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                              Em análise de segurança (Cartão)
+                            </span>
                           )}
                         </div>
                       );
@@ -3290,7 +3158,140 @@ export const AdminView: React.FC = () => {
 
       {/* PLATFORM SETTINGS: WALLETS, BANKS, FEES & EARN */}
       {activeTab === 'platform_settings' && (
-        <div className="grid lg:grid-cols-12 gap-6 items-start">
+        <div className="space-y-6">
+          {/* TOP CARD: Quarentena Automática de Cartão (Anti-Fraude Visa/Mastercard) */}
+          <div className="rounded-2xl border-2 border-amber-400/70 dark:border-amber-600/60 bg-amber-50/60 dark:bg-amber-950/25 p-6 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-amber-500/20 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+                  <ShieldAlert className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 className="font-display text-lg font-bold text-[#0A192F] dark:text-white">
+                    Quarentena Automática de Cartão (Anti-Fraude Visa/Mastercard)
+                  </h2>
+                  <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                    Depósitos aprovados via Visa/Mastercard iguais ou superiores ao limite mínimo ficam temporariamente em{' '}
+                    <code className="font-mono">lockedBalances</code> (&ldquo;Em análise de segurança (Cartão)&rdquo;). Gravado em{' '}
+                    <code className="font-mono">platformSettings/fees</code> com <code className="font-mono">setDoc(..., merge: true)</code>.
+                  </p>
+                </div>
+              </div>
+              <span
+                className={`px-3 py-1 rounded-full text-[11px] font-bold uppercase tracking-wider border ${
+                  feesForm.cardQuarantineEnabled !== false
+                    ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800'
+                    : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700'
+                }`}
+              >
+                {feesForm.cardQuarantineEnabled !== false ? 'Quarentena Ativa' : 'Quarentena Desativada'}
+              </span>
+            </div>
+
+            <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4 items-end pt-2 border-t border-amber-200/80 dark:border-amber-800/50">
+              {/* Toggle Ativar / Desativar */}
+              <div className="space-y-1.5">
+                <span className="block text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                  Estado da Regra
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={feesForm.cardQuarantineEnabled !== false}
+                  onClick={() =>
+                    setFeesForm({
+                      ...feesForm,
+                      cardQuarantineEnabled: feesForm.cardQuarantineEnabled === false,
+                    })
+                  }
+                  className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl border text-xs font-bold transition ${
+                    feesForm.cardQuarantineEnabled !== false
+                      ? 'bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-500'
+                      : 'bg-white dark:bg-[#0A192F] text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <span>
+                    {feesForm.cardQuarantineEnabled !== false ? 'Ativada' : 'Desativada'}
+                  </span>
+                  <span
+                    className={`relative inline-flex h-5 w-9 items-center rounded-full transition ${
+                      feesForm.cardQuarantineEnabled !== false ? 'bg-white/30' : 'bg-slate-300 dark:bg-slate-600'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform ${
+                        feesForm.cardQuarantineEnabled !== false ? 'translate-x-4.5' : 'translate-x-1'
+                      }`}
+                    />
+                  </span>
+                </button>
+              </div>
+
+              {/* Valor Mínimo em USD */}
+              <div className="space-y-1.5">
+                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                  Valor Mínimo em USD
+                </label>
+                <input
+                  type="number"
+                  step="1"
+                  min="0"
+                  value={feesForm.cardQuarantineThresholdUsd ?? 50}
+                  onChange={(e) =>
+                    setFeesForm({
+                      ...feesForm,
+                      cardQuarantineThresholdUsd: Number(e.target.value),
+                    })
+                  }
+                  className="w-full px-3 py-2.5 rounded-xl border border-amber-300 dark:border-amber-700 bg-white dark:bg-[#07111F] font-mono text-sm font-semibold"
+                />
+              </div>
+
+              {/* Horas de Bloqueio */}
+              <div className="space-y-1.5">
+                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                  Horas de Bloqueio
+                </label>
+                <input
+                  type="number"
+                  step="1"
+                  min="1"
+                  value={feesForm.cardQuarantineHours ?? 24}
+                  onChange={(e) =>
+                    setFeesForm({
+                      ...feesForm,
+                      cardQuarantineHours: Number(e.target.value),
+                    })
+                  }
+                  className="w-full px-3 py-2.5 rounded-xl border border-amber-300 dark:border-amber-700 bg-white dark:bg-[#07111F] font-mono text-sm font-semibold"
+                />
+              </div>
+
+              {/* Save button */}
+              <button
+                type="button"
+                disabled={savingQuarantine}
+                onClick={() => void handleSaveQuarantine()}
+                className="w-full py-2.5 px-4 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold disabled:opacity-50 transition"
+              >
+                {savingQuarantine ? 'A guardar...' : 'Guardar Quarentena'}
+              </button>
+            </div>
+
+            {quarantineFeedback && (
+              <div
+                className={`p-3 rounded-xl text-xs border font-medium ${
+                  quarantineFeedback.ok
+                    ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-300'
+                    : 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-900 text-red-700 dark:text-red-300'
+                }`}
+              >
+                {quarantineFeedback.note}
+              </div>
+            )}
+          </div>
+
+          <div className="grid lg:grid-cols-12 gap-6 items-start">
           {/* Wallets / Checkout / Banks Config (platformSettings/wallets) */}
           <form
             onSubmit={(e) => void handleSavePlatformWallets(e)}
@@ -3587,75 +3588,12 @@ export const AdminView: React.FC = () => {
                 />
               </div>
 
-              {/* Quarentena Automática para Compras com Cartão (Visa / Mastercard) */}
-              <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3">
-                <h3 className="text-xs font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
-                  <ShieldAlert className="w-3.5 h-3.5" />
-                  <span>Quarentena Automática (Cartão Visa / Mastercard)</span>
-                </h3>
-
-                <label className="flex items-center gap-2.5 text-xs text-slate-700 dark:text-slate-200 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={feesForm.cardQuarantineEnabled !== false}
-                    onChange={(e) =>
-                      setFeesForm({ ...feesForm, cardQuarantineEnabled: e.target.checked })
-                    }
-                    className="accent-emerald-600 w-4 h-4"
-                  />
-                  <span>Ativar quarentena automática (`cardQuarantineEnabled`)</span>
-                </label>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-[11px] text-slate-500 mb-1">
-                      Limite USD (cardQuarantineThresholdUsd)
-                    </label>
-                    <input
-                      type="number"
-                      step="1"
-                      min="0"
-                      value={feesForm.cardQuarantineThresholdUsd ?? 50}
-                      onChange={(e) =>
-                        setFeesForm({
-                          ...feesForm,
-                          cardQuarantineThresholdUsd: Number(e.target.value),
-                        })
-                      }
-                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] font-mono text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-slate-500 mb-1">
-                      Prazo Horas (cardQuarantineHours)
-                    </label>
-                    <input
-                      type="number"
-                      step="1"
-                      min="1"
-                      value={feesForm.cardQuarantineHours ?? 24}
-                      onChange={(e) =>
-                        setFeesForm({
-                          ...feesForm,
-                          cardQuarantineHours: Number(e.target.value),
-                        })
-                      }
-                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] font-mono text-xs"
-                    />
-                  </div>
-                </div>
-                <p className="text-[11px] text-slate-500 leading-relaxed">
-                  Depósitos aprovados via Visa/Mastercard iguais ou superiores ao limite entram em{' '}
-                  <code className="font-mono">lockedBalances</code> com o aviso &ldquo;Em análise de segurança (Cartão)&rdquo;.
-                </p>
-              </div>
-
               <button
                 type="submit"
                 disabled={savingFees}
                 className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-50 transition"
               >
-                {savingFees ? 'A guardar...' : 'Guardar Taxas & Quarentena'}
+                {savingFees ? 'A guardar...' : 'Guardar Taxas de Saque'}
               </button>
             </form>
 
@@ -3789,8 +3727,325 @@ export const AdminView: React.FC = () => {
             </button>
           </form>
           </div>
+          </div>
         </div>
       )}
+
+      {/* Modal: Segurança & Anti-Fraude (Congelar Conta & Bloquear/Libertar Saldo) */}
+      {(() => {
+        const modalUser = fraudExpandedUid
+          ? allUsers.find((item) => item.uid === fraudExpandedUid) ?? null
+          : null;
+        if (!modalUser) return null;
+
+        const lockedEntries = Object.entries(modalUser.lockedBalances || {}).filter(
+          ([, val]) => Number(val) > 0,
+        );
+        const quarEntries = Object.entries(modalUser.cardQuarantineAmounts || {}).filter(
+          ([, val]) => Number(val) > 0,
+        );
+        const selCurr = fraudCurrencyDraft[modalUser.uid] || 'USD';
+        const selAvail = getWalletBalance(modalUser, selCurr);
+        const selLocked = Number(modalUser.lockedBalances?.[selCurr] ?? 0);
+        const fb = fraudFeedback[modalUser.uid];
+
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4"
+            onClick={() => {
+              setFraudSeizureConfirm(false);
+              setFraudExpandedUid(null);
+            }}
+          >
+            <div
+              className="w-full max-w-2xl rounded-2xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Modal Header */}
+              <div className="flex items-start justify-between gap-3 px-6 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#07111F]">
+                <div className="flex items-start gap-3">
+                  <div
+                    className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                      modalUser.accountFrozen
+                        ? 'bg-red-100 dark:bg-red-950 text-red-600 dark:text-red-400'
+                        : 'bg-amber-100 dark:bg-amber-950 text-amber-600 dark:text-amber-400'
+                    }`}
+                  >
+                    <ShieldAlert className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="font-display text-base font-bold text-[#0A192F] dark:text-white">
+                      Segurança &amp; Anti-Fraude
+                    </h3>
+                    <p className="text-xs text-slate-600 dark:text-slate-300">
+                      {modalUser.fullName}{' '}
+                      <span className="text-slate-400">({modalUser.email})</span>
+                    </p>
+                    <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                      {modalUser.accountFrozen ? (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-100 dark:bg-red-950 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900">
+                          CONTA CONGELADA{modalUser.freezeReason ? `: ${modalUser.freezeReason}` : ''}
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900">
+                          Conta Ativa
+                        </span>
+                      )}
+                      {lockedEntries.length > 0 && (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300">
+                          Bloqueado: {lockedEntries.map(([c, v]) => `${Number(v).toFixed(c === 'BTC' ? 6 : 2)} ${c}`).join(' · ')}
+                        </span>
+                      )}
+                      {quarEntries.length > 0 && (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                          Em análise de segurança (Cartão)
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFraudSeizureConfirm(false);
+                    setFraudExpandedUid(null);
+                  }}
+                  className="p-1.5 rounded-lg text-slate-500 hover:text-slate-800 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-800 transition"
+                  aria-label="Fechar"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* Modal Body */}
+              <div className="p-6 space-y-5 max-h-[75vh] overflow-y-auto">
+                {fb && (
+                  <div
+                    className={`p-3 rounded-xl text-xs border font-medium ${
+                      fb.ok
+                        ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-300'
+                        : 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-900 text-red-700 dark:text-red-300'
+                    }`}
+                  >
+                    {fb.note}
+                  </div>
+                )}
+
+                {/* a) Congelar / Descongelar Conta */}
+                <div className="space-y-2.5">
+                  <p className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                    1. Congelar / Descongelar Conta
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    Quando congelada, o cliente fica impedido de efetuar levantamentos, envios MONEY PAY Pay, ordens P2P ou gastos no cartão.
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="text"
+                      value={freezeReasonDraft[modalUser.uid] ?? modalUser.freezeReason ?? ''}
+                      onChange={(e) =>
+                        setFreezeReasonDraft({ ...freezeReasonDraft, [modalUser.uid]: e.target.value })
+                      }
+                      placeholder="Motivo do congelamento (obrigatório ao congelar)..."
+                      className="flex-1 min-w-[220px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] text-xs"
+                    />
+                    <button
+                      type="button"
+                      disabled={fraudBusyUid === modalUser.uid}
+                      onClick={async () => {
+                        setFraudBusyUid(modalUser.uid);
+                        try {
+                          const res = await adminToggleAccountFreeze(
+                            modalUser.uid,
+                            !modalUser.accountFrozen,
+                            freezeReasonDraft[modalUser.uid] ?? modalUser.freezeReason ?? '',
+                          );
+                          setFraudFeedback({ ...fraudFeedback, [modalUser.uid]: res });
+                        } finally {
+                          setFraudBusyUid(null);
+                        }
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-bold text-white transition disabled:opacity-50 ${
+                        modalUser.accountFrozen
+                          ? 'bg-emerald-600 hover:bg-emerald-500'
+                          : 'bg-red-600 hover:bg-red-500'
+                      }`}
+                    >
+                      {modalUser.accountFrozen ? (
+                        <>
+                          <Unlock className="w-3.5 h-3.5" /> Descongelar Conta
+                        </>
+                      ) : (
+                        <>
+                          <Lock className="w-3.5 h-3.5" /> Congelar Conta
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {/* b) Bloquear / Libertar Saldo por Fraude */}
+                <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                      2. Bloquear / Libertar Saldo (runTransaction + ledgerEntries)
+                    </p>
+                    <span className="font-mono text-[11px] text-slate-500">
+                      Disp: <strong>{selAvail.toFixed(selCurr === 'BTC' ? 8 : 2)} {selCurr}</strong> · Bloq: <strong>{selLocked.toFixed(selCurr === 'BTC' ? 8 : 2)} {selCurr}</strong>
+                    </span>
+                  </div>
+
+                  <div className="grid sm:grid-cols-12 gap-2.5">
+                    <select
+                      value={selCurr}
+                      onChange={(e) =>
+                        setFraudCurrencyDraft({
+                          ...fraudCurrencyDraft,
+                          [modalUser.uid]: e.target.value as 'USD' | 'AOA' | 'USDT' | 'USDC' | 'EUR' | 'BTC',
+                        })
+                      }
+                      className="sm:col-span-3 px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] font-mono text-xs"
+                    >
+                      {(['USD', 'AOA', 'USDT', 'USDC', 'EUR', 'BTC'] as const).map((c) => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="number"
+                      step={selCurr === 'BTC' ? '0.00000001' : '0.01'}
+                      min="0"
+                      value={fraudAmountDraft[modalUser.uid] ?? ''}
+                      onChange={(e) =>
+                        setFraudAmountDraft({ ...fraudAmountDraft, [modalUser.uid]: e.target.value })
+                      }
+                      placeholder={`Valor (${selCurr})`}
+                      className="sm:col-span-4 px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] font-mono text-xs"
+                    />
+                    <input
+                      type="text"
+                      value={fraudReasonDraft[modalUser.uid] ?? ''}
+                      onChange={(e) =>
+                        setFraudReasonDraft({ ...fraudReasonDraft, [modalUser.uid]: e.target.value })
+                      }
+                      placeholder="Motivo obrigatório (ex.: Suspeita chargeback Visa)..."
+                      className="sm:col-span-5 px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#07111F] text-xs"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={fraudBusyUid === modalUser.uid}
+                      onClick={async () => {
+                        setFraudBusyUid(modalUser.uid);
+                        try {
+                          const res = await adminFraudBalanceAction({
+                            targetUid: modalUser.uid,
+                            currency: selCurr,
+                            amount: Number(fraudAmountDraft[modalUser.uid] || 0),
+                            mode: 'hold',
+                            reason: fraudReasonDraft[modalUser.uid] || '',
+                          });
+                          setFraudFeedback({ ...fraudFeedback, [modalUser.uid]: res });
+                          if (res.ok) {
+                            setFraudAmountDraft({ ...fraudAmountDraft, [modalUser.uid]: '' });
+                            setFraudReasonDraft({ ...fraudReasonDraft, [modalUser.uid]: '' });
+                          }
+                        } finally {
+                          setFraudBusyUid(null);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold disabled:opacity-50"
+                    >
+                      <Lock className="w-3.5 h-3.5" /> Bloquear Saldo (FRAUD_HOLD)
+                    </button>
+                    <button
+                      type="button"
+                      disabled={fraudBusyUid === modalUser.uid}
+                      onClick={async () => {
+                        setFraudBusyUid(modalUser.uid);
+                        try {
+                          const res = await adminFraudBalanceAction({
+                            targetUid: modalUser.uid,
+                            currency: selCurr,
+                            amount: Number(fraudAmountDraft[modalUser.uid] || 0),
+                            mode: 'release',
+                            reason: fraudReasonDraft[modalUser.uid] || '',
+                          });
+                          setFraudFeedback({ ...fraudFeedback, [modalUser.uid]: res });
+                          if (res.ok) {
+                            setFraudAmountDraft({ ...fraudAmountDraft, [modalUser.uid]: '' });
+                            setFraudReasonDraft({ ...fraudReasonDraft, [modalUser.uid]: '' });
+                          }
+                        } finally {
+                          setFraudBusyUid(null);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-50"
+                    >
+                      <Unlock className="w-3.5 h-3.5" /> Libertar Saldo (FRAUD_RELEASE)
+                    </button>
+                  </div>
+
+                  {/* c) 3ª Ação Crítica: Transferir Saldo Bloqueado para Conta Mestra (FRAUD_SEIZURE) */}
+                  <div className="mt-4 pt-4 border-t border-red-200 dark:border-red-900/60">
+                    <div className="rounded-xl border border-red-300 dark:border-red-800/70 bg-red-50/70 dark:bg-red-950/30 p-3.5 space-y-3">
+                      <div className="flex items-start gap-2">
+                        <ShieldAlert className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
+                        <p className="text-[11px] text-red-800 dark:text-red-200 leading-relaxed">
+                          <strong>Ação Crítica de Resolução de Fraude:</strong> Deduz o valor acima do saldo bloqueado deste utilizador e credita no saldo disponível da conta mestra (<code className="font-mono">brunofamosobnb@gmail.com</code>) para tesouraria/cobertura de estorno, registando <code className="font-mono">FRAUD_SEIZURE</code> no ledger imutável.
+                        </p>
+                      </div>
+
+                      <label className="flex items-start gap-2 text-[11px] font-semibold text-red-900 dark:text-red-100 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={fraudSeizureConfirm}
+                          onChange={(e) => setFraudSeizureConfirm(e.target.checked)}
+                          className="mt-0.5 accent-red-600 w-4 h-4 shrink-0"
+                        />
+                        <span>
+                          Confirmo que esta transferência é irreversível e autorizo mover o saldo bloqueado ({selCurr}) com o motivo indicado para a conta mestra (<code className="font-mono">brunofamosobnb@gmail.com</code>).
+                        </span>
+                      </label>
+
+                      <button
+                        type="button"
+                        disabled={fraudBusyUid === modalUser.uid || !fraudSeizureConfirm}
+                        onClick={async () => {
+                          if (!fraudSeizureConfirm) return;
+                          setFraudBusyUid(modalUser.uid);
+                          try {
+                            const res = await adminFraudSeizureAction({
+                              targetUid: modalUser.uid,
+                              currency: selCurr,
+                              amount: Number(fraudAmountDraft[modalUser.uid] || 0),
+                              reason: fraudReasonDraft[modalUser.uid] || '',
+                            });
+                            setFraudFeedback({ ...fraudFeedback, [modalUser.uid]: res });
+                            if (res.ok) {
+                              setFraudAmountDraft({ ...fraudAmountDraft, [modalUser.uid]: '' });
+                              setFraudReasonDraft({ ...fraudReasonDraft, [modalUser.uid]: '' });
+                              setFraudSeizureConfirm(false);
+                            }
+                          } finally {
+                            setFraudBusyUid(null);
+                          }
+                        }}
+                        className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-red-700 hover:bg-red-600 text-white text-xs font-bold disabled:opacity-45 disabled:cursor-not-allowed transition"
+                      >
+                        <ShieldAlert className="w-4 h-4" /> Transferir Saldo Bloqueado para Conta Mestra (FRAUD_SEIZURE)
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

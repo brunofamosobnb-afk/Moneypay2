@@ -425,6 +425,12 @@ interface AppContextValue {
     mode: 'hold' | 'release';
     reason: string;
   }) => Promise<{ ok: boolean; note: string }>;
+  adminFraudSeizureAction: (params: {
+    targetUid: string;
+    currency: 'USD' | 'AOA' | 'USDT' | 'USDC' | 'EUR' | 'BTC';
+    amount: number;
+    reason: string;
+  }) => Promise<{ ok: boolean; note: string }>;
   adminRequestTreasuryWithdrawal: (params: {
     amountAoa: number;
     bankName: string;
@@ -4777,6 +4783,164 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [isAdmin, user, environment, writeAuditLog, createNotification, refreshAdminData, pushToast],
   );
 
+  const adminFraudSeizureAction = useCallback(
+    async ({
+      targetUid,
+      currency,
+      amount,
+      reason,
+    }: {
+      targetUid: string;
+      currency: 'USD' | 'AOA' | 'USDT' | 'USDC' | 'EUR' | 'BTC';
+      amount: number;
+      reason: string;
+    }): Promise<{ ok: boolean; note: string }> => {
+      const MASTER_ADMIN_EMAIL = 'brunofamosobnb@gmail.com';
+      if (!isSuperAdmin || !user) {
+        return {
+          ok: false,
+          note: `Apenas o Super Administrador (${MASTER_ADMIN_EMAIL}) pode executar apreensão de saldo (FRAUD_SEIZURE).`,
+        };
+      }
+      const cleanReason = reason.trim().slice(0, 180);
+      if (!cleanReason) {
+        return {
+          ok: false,
+          note: 'O motivo obrigatório deve ser indicado para registar no ledger imutável.',
+        };
+      }
+      const digits = currency === 'BTC' ? 8 : 2;
+      const safeAmount = Number(Number(amount).toFixed(digits));
+      if (!Number.isFinite(safeAmount) || safeAmount <= 0) {
+        return { ok: false, note: 'Insira um montante válido superior a zero.' };
+      }
+
+      const staffEmail = (user.email || user.uid).slice(0, 160);
+      const ledgerId = makeSafeId('fseiz');
+      const refCode = `FSEIZ-${Date.now().toString(36).toUpperCase()}`.slice(0, 80);
+
+      try {
+        let masterAdminUid =
+          allUsers.find((u) => (u.email || '').trim().toLowerCase() === MASTER_ADMIN_EMAIL)?.uid ||
+          (user.email?.trim().toLowerCase() === MASTER_ADMIN_EMAIL ? user.uid : '');
+
+        if (!masterAdminUid) {
+          const snap = await getDocs(
+            query(collection(db, 'users'), where('email', '==', MASTER_ADMIN_EMAIL), limit(1)),
+          );
+          if (!snap.empty) {
+            masterAdminUid = snap.docs[0].id;
+          }
+        }
+        if (!masterAdminUid) {
+          return {
+            ok: false,
+            note: `Conta mestra (${MASTER_ADMIN_EMAIL}) não encontrada na coleção users.`,
+          };
+        }
+        if (targetUid === masterAdminUid) {
+          return {
+            ok: false,
+            note: 'Não é permitido transferir saldo bloqueado da conta mestra para ela própria.',
+          };
+        }
+
+        await runTransaction(db, async (trx) => {
+          const suspectRef = doc(db, 'users', targetUid);
+          const masterRef = doc(db, 'users', masterAdminUid);
+          const suspectSnap = await trx.get(suspectRef);
+          const masterSnap = await trx.get(masterRef);
+
+          if (!suspectSnap.exists()) throw new Error('Utilizador suspeito não encontrado.');
+          if (!masterSnap.exists()) {
+            throw new Error(`Conta mestra (${MASTER_ADMIN_EMAIL}) não encontrada no Firestore.`);
+          }
+
+          const suspect = suspectSnap.data() as UserProfile;
+          const master = masterSnap.data() as UserProfile;
+          const fields = walletFieldNames(currency);
+          if (!fields) throw new Error(`Moeda ${currency} não suportada.`);
+
+          const curLockedMap = { ...(suspect.lockedBalances || {}) };
+          const curLocked = Number(curLockedMap[currency] ?? 0);
+          if (curLocked < safeAmount) {
+            throw new Error(
+              `Saldo bloqueado insuficiente em ${currency} (bloqueado: ${curLocked.toFixed(digits)}).`,
+            );
+          }
+
+          const masterAvail = getWalletBalance(master, currency);
+          const suspectPatch: Record<string, unknown> = {
+            updatedAt: serverTimestamp(),
+          };
+          curLockedMap[currency] = Number(Math.max(0, curLocked - safeAmount).toFixed(digits));
+          suspectPatch.lockedBalances = curLockedMap;
+
+          if (suspect.cardQuarantineAmounts && Number(suspect.cardQuarantineAmounts[currency] ?? 0) > 0) {
+            const nextQuar = { ...suspect.cardQuarantineAmounts };
+            const nextVal = Number(Math.max(0, Number(nextQuar[currency] ?? 0) - safeAmount).toFixed(digits));
+            nextQuar[currency] = nextVal;
+            suspectPatch.cardQuarantineAmounts = nextQuar;
+            if (nextVal <= 0 && suspect.cardQuarantineUntil) {
+              const nextUntil = { ...suspect.cardQuarantineUntil };
+              delete nextUntil[currency];
+              suspectPatch.cardQuarantineUntil = nextUntil;
+            }
+          }
+
+          const masterPatch: Record<string, unknown> = {
+            [fields.avail as string]: Number((masterAvail + safeAmount).toFixed(digits)),
+            updatedAt: serverTimestamp(),
+          };
+
+          trx.update(suspectRef, suspectPatch);
+          trx.update(masterRef, masterPatch);
+          trx.set(doc(db, 'ledgerEntries', ledgerId), {
+            id: ledgerId,
+            operationId: `seizure_${ledgerId}`.slice(0, 128),
+            entryType: 'authorized_adjustment',
+            direction: 'DEBIT',
+            channel: 'FRAUD_SEIZURE',
+            debitAccount: `user:${targetUid}:${currency}:locked`.slice(0, 120),
+            creditAccount: `admin:${MASTER_ADMIN_EMAIL}:${currency}:avail`.slice(0, 120),
+            asset: currency,
+            amount: safeAmount,
+            environment,
+            reference: refCode,
+            ownerId: targetUid,
+            description: `[FRAUD_SEIZURE] fromUid=${targetUid} toAdminEmail=${MASTER_ADMIN_EMAIL} | ${cleanReason}`.slice(0, 300),
+            actorUid: user.uid,
+            actorEmail: staffEmail,
+            createdAt: serverTimestamp(),
+          });
+        });
+
+        await writeAuditLog(
+          'FRAUD_SEIZURE',
+          `users/${targetUid}`,
+          `${currency} ${safeAmount.toFixed(digits)} -> ${MASTER_ADMIN_EMAIL} · ${cleanReason} (${staffEmail})`,
+        );
+        await createNotification(
+          targetUid,
+          'Análise de segurança encerrada',
+          `A análise de segurança da sua conta foi encerrada. O montante bloqueado de ${safeAmount.toFixed(digits)} ${currency} foi transferido para tesouraria/cobertura de estorno. Motivo: ${cleanReason}.`,
+          'security',
+        );
+        await refreshAdminData();
+        const note = `${safeAmount.toFixed(digits)} ${currency} transferidos do saldo bloqueado para ${MASTER_ADMIN_EMAIL} (FRAUD_SEIZURE registado no ledger).`;
+        pushToast({ type: 'warning', title: note });
+        return { ok: true, note };
+      } catch (err) {
+        const code = (err as { code?: string })?.code ? ` (${(err as { code?: string }).code})` : '';
+        const msg = err instanceof Error ? err.message : String(err);
+        const note = `Erro Firestore${code}: ${msg}`;
+        pushToast({ type: 'error', title: 'Falha na transferência FRAUD_SEIZURE', description: note });
+        return { ok: false, note };
+      }
+    },
+    [isSuperAdmin, user, allUsers, environment, writeAuditLog, createNotification, refreshAdminData, pushToast],
+  );
+
   const adminRequestTreasuryWithdrawal = useCallback(
     async ({
       amountAoa,
@@ -7493,7 +7657,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       markNotificationRead, markAllNotificationsRead, createSupportTicket, replyToSupportTicket, requestRefundForTx,
       refreshAdminData, updateExchangeConfig, updatePlatformRates, updateNetworkConfig, updateBankDetails,
       adminUpdateTransactionStatus, adminUpdateRefundStatus, adminUpdateTicket,
-      adminUpdateUserKyc, adminUpdateUserCard, adminToggleAccountFreeze, adminFraudBalanceAction, adminRequestTreasuryWithdrawal,
+      adminUpdateUserKyc, adminUpdateUserCard, adminToggleAccountFreeze, adminFraudBalanceAction, adminFraudSeizureAction, adminRequestTreasuryWithdrawal,
       adminUpdateTreasuryStatus, createStaffMember, updateStaffMember, linkStaffUid,
       deleteStaffMember, sendStaffPasswordReset,
       saveIntegrationConfig, testIntegrationConnection, toggleIntegrationEnabled,
@@ -7528,7 +7692,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       markNotificationRead, markAllNotificationsRead, createSupportTicket, replyToSupportTicket, requestRefundForTx,
       refreshAdminData, updateExchangeConfig, updatePlatformRates, updateNetworkConfig, updateBankDetails,
       adminUpdateTransactionStatus, adminUpdateRefundStatus, adminUpdateTicket,
-      adminUpdateUserKyc, adminUpdateUserCard, adminToggleAccountFreeze, adminFraudBalanceAction, adminRequestTreasuryWithdrawal,
+      adminUpdateUserKyc, adminUpdateUserCard, adminToggleAccountFreeze, adminFraudBalanceAction, adminFraudSeizureAction, adminRequestTreasuryWithdrawal,
       adminUpdateTreasuryStatus, createStaffMember, updateStaffMember, linkStaffUid,
       deleteStaffMember, sendStaffPasswordReset,
       saveIntegrationConfig, testIntegrationConnection, toggleIntegrationEnabled,
