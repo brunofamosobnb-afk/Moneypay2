@@ -1811,7 +1811,11 @@ app.post('/api/transak/create-session', async (req: Request, res: Response) => {
     const cleanEmail = typeof email === 'string' && email.trim() ? email.trim() : undefined;
     const widgetBaseUrl = isProd ? 'https://global.transak.com' : 'https://global-stg.transak.com';
 
-    const tokenRes = await fetch(`${apiBaseUrl}/partners/api/v2/refresh-token`, {
+    const proxyBaseUrl = (process.env.TRANSAK_PROXY_URL || '').trim().replace(/\/+$/, '');
+    const buildTransakRequestUrl = (targetUrl: string): string =>
+      proxyBaseUrl ? `${proxyBaseUrl}?target=${encodeURIComponent(targetUrl)}` : targetUrl;
+
+    const tokenRes = await fetch(buildTransakRequestUrl(`${apiBaseUrl}/partners/api/v2/refresh-token`), {
       method: 'POST',
       headers: {
         ...TRANSAK_COMMON_HEADERS,
@@ -1873,7 +1877,7 @@ app.post('/api/transak/create-session', async (req: Request, res: Response) => {
         widgetParams.partnerCustomerId = customerFields.partnerCustomerId;
       }
 
-      const resp = await fetch(`${gatewayBaseUrl}/api/v2/auth/session`, {
+      const resp = await fetch(buildTransakRequestUrl(`${gatewayBaseUrl}/api/v2/auth/session`), {
         method: 'POST',
         headers: widgetHeaders,
         body: JSON.stringify({ widgetParams }),
