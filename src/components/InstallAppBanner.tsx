@@ -88,7 +88,7 @@ export const InstallAppBanner: React.FC<InstallAppBannerProps> = ({
             <img
               src="/icon-192.png"
               alt="MONEY PAY"
-              className="w-10 h-10 rounded-xl border border-[#262626] bg-black shrink-0"
+              className="w-10 h-10 rounded-xl bg-black shrink-0"
             />
             <div>
               <h3
@@ -188,7 +188,7 @@ export const InstallAppBanner: React.FC<InstallAppBannerProps> = ({
           <img
             src="/icon-192.png"
             alt="MONEY PAY"
-            className="w-10 h-10 rounded-xl border border-[#262626] bg-black shrink-0"
+            className="w-10 h-10 rounded-xl bg-black shrink-0"
           />
           <div className="flex-1 min-w-0">
             <p className="font-display text-xs font-bold text-white truncate">

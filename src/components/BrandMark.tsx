@@ -17,15 +17,15 @@ export const BrandLogo: React.FC<{ inverted?: boolean; showText?: boolean }> = (
       aria-hidden="true"
       className="shrink-0"
     >
-      <rect width="64" height="64" rx="14" fill="#000000" stroke="#262626" strokeWidth="2" />
+      <rect width="64" height="64" rx="14" fill="#000000" />
       <path
-        d="M15 44V20L24.5 34L32 22L39.5 34L49 20V44"
+        d="M16 40V20L32 33L48 20V40"
         stroke="#FFFFFF"
-        strokeWidth="4.6"
+        strokeWidth="4.4"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
-      <path d="M24 46.5H40" stroke="#10B981" strokeWidth="4" strokeLinecap="round" />
+      <path d="M24 46.5H40" stroke="#10B981" strokeWidth="2.8" strokeLinecap="round" />
     </svg>
     {showText && (
       <span
@@ -77,9 +77,16 @@ export const PWAInstallButton: React.FC<{ label?: string; compact?: boolean }> =
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs p-4">
             <div className="w-full max-w-sm rounded-2xl bg-[#141414] border border-[#262626] p-6 text-white">
               <div className="flex items-start justify-between gap-4">
-                <h3 className="text-base font-display font-semibold text-white">
-                  Instalar no iPhone / iPad
-                </h3>
+                <div className="flex items-center gap-3">
+                  <img
+                    src="/icon-192.png"
+                    alt="MONEY PAY"
+                    className="w-10 h-10 rounded-xl bg-black shrink-0"
+                  />
+                  <h3 className="text-base font-display font-semibold text-white">
+                    Instalar no iPhone / iPad
+                  </h3>
+                </div>
                 <button
                   onClick={() => setShowIOSGuide(false)}
                   aria-label="Fechar"

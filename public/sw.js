@@ -1,9 +1,10 @@
-const CACHE_NAME = 'moneypay-static-v2';
+const CACHE_NAME = 'moneypay-static-v3';
 
 const PRECACHE_ASSETS = [
   '/',
   '/index.html',
   '/manifest.json',
+  '/favicon.ico',
   '/icon.svg',
   '/icon-192.png',
   '/icon-512.png',
