@@ -9,7 +9,46 @@ interface RegisterWebhookResult {
   webhookURL: string;
   status: number;
   summary: string;
-  responseJson: unknown;
+  detailsText: string;
+}
+
+function toSafeString(value: unknown, fallback = ''): string {
+  if (typeof value === 'string') return value.trim() || fallback;
+  if (value == null) return fallback;
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  if (typeof value === 'object') {
+    const obj = value as Record<string, unknown>;
+    if (typeof obj.message === 'string' && obj.message.trim()) return obj.message.trim();
+    if (typeof obj.error === 'string' && obj.error.trim()) return obj.error.trim();
+    if (obj.error && typeof obj.error === 'object') {
+      const nestedMsg = (obj.error as Record<string, unknown>).message;
+      if (typeof nestedMsg === 'string' && nestedMsg.trim()) return nestedMsg.trim();
+    }
+    try {
+      return JSON.stringify(value);
+    } catch {
+      return fallback || String(value);
+    }
+  }
+  return String(value);
+}
+
+function formatDetailsString(details: unknown, fallbackPayload: unknown): string {
+  const source = details !== undefined && details !== null ? details : fallbackPayload;
+  if (typeof source === 'string') {
+    const trimmed = source.trim();
+    if (!trimmed) return '{}';
+    try {
+      return JSON.stringify(JSON.parse(trimmed), null, 2);
+    } catch {
+      return trimmed;
+    }
+  }
+  try {
+    return JSON.stringify(source ?? {}, null, 2);
+  } catch {
+    return String(source ?? '');
+  }
 }
 
 export const TransakWebhookPanel: React.FC = () => {
@@ -40,7 +79,7 @@ export const TransakWebhookPanel: React.FC = () => {
           webhookURL,
           status: 401,
           summary: msg,
-          responseJson: { error: msg },
+          detailsText: JSON.stringify({ error: msg }, null, 2),
         });
         pushToast({ type: 'error', title: 'Erro de autenticação', description: msg });
         return;
@@ -68,58 +107,62 @@ export const TransakWebhookPanel: React.FC = () => {
       }
 
       const payloadObj =
-        payload && typeof payload === 'object' ? (payload as Record<string, any>) : undefined;
-      const jsonText = JSON.stringify(payload, null, 2);
+        payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : undefined;
+      const detailsText = formatDetailsString(payloadObj?.details, payload);
+      const serverMessage = toSafeString(
+        payloadObj?.message !== undefined ? payloadObj.message : payloadObj?.error,
+        '',
+      );
 
-      const isFailure = !res.ok || payloadObj?.ok === false || payloadObj?.success === false;
+      const isFailure =
+        !res.ok || payloadObj?.success === false || payloadObj?.ok === false;
       if (isFailure) {
-        const errMsg =
-          (typeof payloadObj?.error === 'string'
-            ? payloadObj.error
-            : payloadObj?.error?.message) ||
-          (typeof payloadObj?.message === 'string' ? payloadObj.message : '') ||
-          `Falha ao registar webhook (HTTP ${res.status}).`;
+        const errMsg = toSafeString(
+          serverMessage || payloadObj?.error || payload,
+          `Falha ao registar webhook (HTTP ${res.status}).`,
+        );
         setResult({
           ok: false,
           environment: currentEnv,
           webhookURL,
           status: res.status,
           summary: errMsg,
-          responseJson: payload,
+          detailsText,
         });
         pushToast({
           type: 'error',
           title: `Falha ao registar Webhook Transak (HTTP ${res.status})`,
-          description: jsonText.length > 260 ? `${jsonText.slice(0, 260)}...` : jsonText,
+          description: errMsg.length > 260 ? `${errMsg.slice(0, 260)}...` : errMsg,
         });
         return;
       }
 
-      const okMsg =
-        (typeof payloadObj?.message === 'string' && payloadObj.message) ||
-        `Webhook registado com sucesso na Transak (${currentEnv} · HTTP ${res.status}).`;
+      const okMsg = toSafeString(
+        serverMessage,
+        `Webhook registado com sucesso na Transak (${currentEnv} · HTTP ${res.status}).`,
+      );
       setResult({
         ok: true,
         environment: currentEnv,
         webhookURL,
         status: res.status,
         summary: okMsg,
-        responseJson: payload,
+        detailsText,
       });
       pushToast({
         type: 'success',
         title: `Webhook registado na Transak (HTTP ${res.status})`,
-        description: jsonText.length > 260 ? `${jsonText.slice(0, 260)}...` : jsonText,
+        description: okMsg.length > 260 ? `${okMsg.slice(0, 260)}...` : okMsg,
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Erro de rede ao registar webhook.';
+      const msg = toSafeString(err, 'Erro de rede ao registar webhook.');
       setResult({
         ok: false,
         environment: currentEnv,
         webhookURL,
         status: 0,
         summary: msg,
-        responseJson: { error: msg },
+        detailsText: formatDetailsString({ error: msg }, null),
       });
       pushToast({ type: 'error', title: 'Erro ao registar Webhook', description: msg });
     } finally {
@@ -180,13 +223,13 @@ export const TransakWebhookPanel: React.FC = () => {
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600 dark:text-red-400" />
           )}
           <div className="space-y-1.5 min-w-0 flex-1">
-            <p className="font-bold break-words">{result.summary}</p>
+            <p className="font-bold break-words">{toSafeString(result.summary)}</p>
             <p className="font-mono text-[11px] opacity-90 break-all">
               URL: {result.webhookURL} · Ambiente: {result.environment}
               {result.status ? ` · HTTP ${result.status}` : ''}
             </p>
             <pre className="mt-1 p-2.5 rounded-lg bg-black/10 dark:bg-black/30 font-mono text-[10px] whitespace-pre-wrap break-all max-h-60 overflow-y-auto">
-              {JSON.stringify(result.responseJson, null, 2)}
+              {toSafeString(result.detailsText)}
             </pre>
           </div>
         </div>

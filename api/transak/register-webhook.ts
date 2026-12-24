@@ -205,30 +205,106 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       });
     }
 
+    const apiKey = process.env.VITE_TRANSAK_API_KEY?.trim();
     const apiSecret = process.env.TRANSAK_API_SECRET?.trim();
     const requestedEnv = String(req.body?.environment || process.env.VITE_TRANSAK_ENV || 'STAGING').toUpperCase();
     const isProd = requestedEnv === 'PRODUCTION';
     const environment = isProd ? 'PRODUCTION' : 'STAGING';
     const baseUrl = isProd ? 'https://api.transak.com' : 'https://api-stg.transak.com';
     const proxyBaseUrl = (process.env.TRANSAK_PROXY_URL || '').trim().replace(/\/+$/, '');
-    const targetUrl = `${baseUrl}/api/v2/partner/update-webhook`;
-    const requestUrl = proxyBaseUrl
-      ? `${proxyBaseUrl}?target=${encodeURIComponent(targetUrl)}`
-      : targetUrl;
+    const buildTransakUrl = (targetUrl: string): string =>
+      proxyBaseUrl ? `${proxyBaseUrl}?target=${encodeURIComponent(targetUrl)}` : targetUrl;
 
-    if (!apiSecret) {
+    const extractSafeMessage = (data: unknown, fallback: string): string => {
+      if (typeof data === 'string' && data.trim()) return data.trim();
+      if (data && typeof data === 'object') {
+        const obj = data as Record<string, any>;
+        if (typeof obj.error === 'string' && obj.error.trim()) return obj.error.trim();
+        if (typeof obj.error?.message === 'string' && obj.error.message.trim()) return obj.error.message.trim();
+        if (typeof obj.message === 'string' && obj.message.trim()) return obj.message.trim();
+        if (typeof obj.data?.message === 'string' && obj.data.message.trim()) return obj.data.message.trim();
+      }
+      return fallback;
+    };
+
+    const safeStringify = (value: unknown): string => {
+      if (typeof value === 'string') return value;
+      try {
+        return JSON.stringify(value ?? {});
+      } catch {
+        return String(value ?? '');
+      }
+    };
+
+    if (!apiKey || !apiSecret) {
+      const missingMsg = 'Credenciais Transak (VITE_TRANSAK_API_KEY / TRANSAK_API_SECRET) não configuradas no servidor.';
       return res.status(500).json({
-        ok: false,
-        environment,
-        error: 'TRANSAK_API_SECRET não configurado no servidor.',
+        success: false,
+        message: missingMsg,
+        details: safeStringify({
+          environment,
+          hasApiKey: Boolean(apiKey),
+          hasApiSecret: Boolean(apiSecret),
+        }),
       });
     }
 
-    const transakRes = await fetch(requestUrl, {
+    // 1. Obter accessToken ativo via /partners/api/v2/refresh-token
+    const tokenRes = await fetch(buildTransakUrl(`${baseUrl}/partners/api/v2/refresh-token`), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
+        'api-secret': apiSecret,
+        'x-api-key': apiKey,
+      },
+      body: JSON.stringify({ apiKey }),
+    });
+
+    const tokenRawText = await tokenRes.text();
+    let tokenData: unknown = null;
+    try {
+      tokenData = tokenRawText ? JSON.parse(tokenRawText) : {};
+    } catch {
+      tokenData = { rawResponse: tokenRawText.slice(0, 500) };
+    }
+
+    const tokenObj = tokenData && typeof tokenData === 'object' ? (tokenData as Record<string, any>) : {};
+    const accessToken =
+      typeof tokenObj?.data?.accessToken === 'string' ? tokenObj.data.accessToken.trim() : '';
+
+    if (!tokenRes.ok || !accessToken) {
+      const cfBlocked = /<!doctype html|<html|cloudflare/i.test(tokenRawText.slice(0, 2000));
+      const tokenMsg = cfBlocked
+        ? `Falha ao autenticar na Transak: bloqueio Cloudflare (HTTP ${tokenRes.status}).`
+        : `Falha ao obter accessToken da Transak (HTTP ${tokenRes.status}): ${extractSafeMessage(
+            tokenData,
+            tokenRes.statusText || 'Resposta inválida.',
+          )}`;
+      console.error('[TRANSAK_REGISTER_WEBHOOK] Falha no refresh-token:', {
+        status: tokenRes.status,
+        viaProxy: Boolean(proxyBaseUrl),
+        environment,
+        cfBlocked,
+      });
+      return res.status(502).json({
+        success: false,
+        message: tokenMsg,
+        details: safeStringify(
+          cfBlocked ? { status: tokenRes.status, cfBlocked: true, environment } : tokenData,
+        ),
+      });
+    }
+
+    // 2. Atualizar webhook via /api/v2/partner/update-webhook
+    const transakRes = await fetch(buildTransakUrl(`${baseUrl}/api/v2/partner/update-webhook`), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'access-token': accessToken,
+        'api-secret': apiSecret,
+        'x-api-key': apiKey,
       },
       body: JSON.stringify({
         partnerAPISecret: apiSecret,
@@ -237,45 +313,74 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     });
 
     const rawText = await transakRes.text();
-    let transakJson: unknown = null;
+    let transakData: unknown = null;
     try {
-      transakJson = rawText ? JSON.parse(rawText) : {};
+      transakData = rawText ? JSON.parse(rawText) : {};
     } catch {
-      transakJson = null;
+      transakData = null;
     }
 
-    if (transakJson === null) {
+    if (transakData === null) {
       const cfBlocked = /<!doctype html|<html|cloudflare/i.test(rawText.slice(0, 2000));
+      const nonJsonMsg = cfBlocked
+        ? `Resposta bloqueada pelo firewall Cloudflare da Transak (HTTP ${transakRes.status}).`
+        : `Resposta inesperada da Transak (HTTP ${transakRes.status}).`;
       console.error('[TRANSAK_REGISTER_WEBHOOK] Resposta não-JSON da Transak:', {
         status: transakRes.status,
         viaProxy: Boolean(proxyBaseUrl),
         environment,
         cfBlocked,
       });
-      return res.status(transakRes.ok ? 502 : transakRes.status >= 400 && transakRes.status < 600 ? transakRes.status : 502).json({
-        error: cfBlocked
-          ? `Resposta bloqueada pelo firewall Cloudflare da Transak (HTTP ${transakRes.status}).`
-          : `Resposta inesperada da Transak (HTTP ${transakRes.status}).`,
-        transakStatus: transakRes.status,
-        rawResponse: rawText.slice(0, 500),
-      });
+      return res
+        .status(transakRes.ok ? 502 : transakRes.status >= 400 && transakRes.status < 600 ? transakRes.status : 502)
+        .json({
+          success: false,
+          message: nonJsonMsg,
+          details: safeStringify({
+            status: transakRes.status,
+            cfBlocked,
+            environment,
+            rawResponse: rawText.slice(0, 500),
+          }),
+        });
     }
 
     if (!transakRes.ok) {
+      const errMsg = `Transak HTTP ${transakRes.status}: ${extractSafeMessage(
+        transakData,
+        transakRes.statusText || 'Falha ao registar webhook.',
+      )}`;
       console.error('[TRANSAK_REGISTER_WEBHOOK] Transak rejeitou registo do webhook:', {
         status: transakRes.status,
         viaProxy: Boolean(proxyBaseUrl),
         environment,
         webhookURL: TRANSAK_WEBHOOK_URL,
       });
+      const responseStatus =
+        transakRes.status >= 400 && transakRes.status < 600 ? transakRes.status : 502;
+      return res.status(responseStatus).json({
+        success: false,
+        message: errMsg,
+        details: safeStringify(transakData),
+      });
     }
 
-    const responseStatus =
-      transakRes.status >= 200 && transakRes.status < 600 ? transakRes.status : 502;
-    return res.status(responseStatus).json(transakJson);
+    const okMsg = extractSafeMessage(
+      transakData,
+      `Webhook registado com sucesso na Transak (${environment} · HTTP ${transakRes.status}).`,
+    );
+    return res.status(200).json({
+      success: true,
+      message: okMsg,
+      details: safeStringify(transakData),
+    });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Erro interno ao registar webhook da Transak.';
     console.error('[TRANSAK_REGISTER_WEBHOOK] Erro inesperado:', message);
-    return res.status(500).json({ ok: false, error: message });
+    return res.status(500).json({
+      success: false,
+      message,
+      details: JSON.stringify({ error: message }),
+    });
   }
 }
