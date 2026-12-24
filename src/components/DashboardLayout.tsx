@@ -241,6 +241,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                 </button>
               )}
             </nav>
+            <InstallAppBanner variant="sidebar" />
             <div className="p-4 border-t border-[#1E1E1E]">
               <button
                 onClick={() => void logout()}
@@ -379,7 +380,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                 }}
                 className="hover:text-white transition"
               >
-                Termos e Condições de Uso
+                Termos de Uso
               </a>
               <a
                 href={LEGAL_DOC_ROUTES.privacidade}
@@ -389,7 +390,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                 }}
                 className="hover:text-white transition"
               >
-                Política de Privacidade &amp; KYC/AML
+                Política de Privacidade
               </a>
               <a
                 href={LEGAL_DOC_ROUTES.aml}
@@ -399,13 +400,21 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                 }}
                 className="hover:text-white transition"
               >
-                Anexo AML / CFT
+                Política Anti-Fraude, AML &amp; KYC
               </a>
             </nav>
-            <span>© {new Date().getFullYear()} MONEY PAY</span>
+            <div className="flex flex-wrap items-center gap-3">
+              <InstallAppBanner variant="footer" />
+              <a href="mailto:suporte@usemoneypay.site" className="hover:text-white transition">
+                suporte@usemoneypay.site
+              </a>
+              <span>© {new Date().getFullYear()} MONEY PAY · usemoneypay.site</span>
+            </div>
           </div>
         </footer>
       </div>
+
+      <InstallAppBanner variant="mobile-banner" />
 
       {/* 3. BARRA DE NAVEGAÇÃO INFERIOR FIXA (MOBILE-FIRST - 5 ABAS COM BLUR) */}
       <nav

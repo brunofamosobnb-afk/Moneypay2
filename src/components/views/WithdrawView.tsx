@@ -34,6 +34,7 @@ export const WithdrawView: React.FC = () => {
     environment,
     sendCryptoWithdrawal,
     requestEurSepaWithdrawal,
+    pushToast,
   } = useApp();
 
   const [tab, setTab] = useState<WithdrawTab>('USDT');
@@ -217,6 +218,9 @@ export const WithdrawView: React.FC = () => {
           setAmountInput('');
           setSecurityConfirmed(false);
         }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Falha ao registar levantamento cripto.';
+        pushToast({ type: 'error', title: 'Erro no levantamento', description: msg });
       } finally {
         setSubmitting(false);
       }
@@ -235,6 +239,9 @@ export const WithdrawView: React.FC = () => {
           setLastResult({ ref: tx.reference, demo: environment === 'demo' });
           setEurAmountInput('');
         }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Falha ao registar levantamento SEPA.';
+        pushToast({ type: 'error', title: 'Erro no levantamento SEPA', description: msg });
       } finally {
         setSubmitting(false);
       }

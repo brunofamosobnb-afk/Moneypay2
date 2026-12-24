@@ -1,9 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   AlertCircle,
   ArrowDownLeft,
   ArrowUpRight,
+  Camera,
   Check,
   CheckCircle2,
   Copy,
@@ -11,7 +12,9 @@ import {
   Search,
   Send,
   ShieldCheck,
+  Upload,
   UserCheck,
+  X,
 } from 'lucide-react';
 import { getWalletBalance, useApp } from '../../contexts/AppContext';
 import { PayDirectoryEntry } from '../../types';
@@ -68,6 +71,12 @@ export const PayView: React.FC = () => {
     recipientPayId: string;
   } | null>(null);
 
+  const [qrScanOpen, setQrScanOpen] = useState(false);
+  const [qrScanError, setQrScanError] = useState<string | null>(null);
+  const [qrScanningCam, setQrScanningCam] = useState(false);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+
   const myPayId = profile?.payId || '--------';
   const myEmail = profile?.email || user?.email || '';
   const availBalance = getWalletBalance(profile, currency);
@@ -95,15 +104,16 @@ export const PayView: React.FC = () => {
     }
   };
 
-  const handleLookup = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const runRecipientLookup = async (rawQuery: string) => {
+    const query = rawQuery.trim();
+    if (!query) return;
     setLookupError(null);
     setSendError(null);
     setLastReceipt(null);
     setRecipient(null);
     setSearching(true);
     try {
-      const res = await lookupPayRecipient(lookupInput);
+      const res = await lookupPayRecipient(query);
       if (!res.ok || !res.recipient) {
         setLookupError(res.error || 'Destinatário não encontrado.');
       } else {
@@ -111,6 +121,141 @@ export const PayView: React.FC = () => {
       }
     } finally {
       setSearching(false);
+    }
+  };
+
+  const handleLookup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await runRecipientLookup(lookupInput);
+  };
+
+  const extractPayIdentifierFromQr = (rawValue: string): string => {
+    const trimmed = rawValue.trim();
+    const matchDigits = trimmed.match(/\b(\d{8})\b/);
+    if (matchDigits) return matchDigits[1];
+    return trimmed;
+  };
+
+  const stopCameraStream = () => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    setQrScanningCam(false);
+  };
+
+  const handleQrDecoded = (rawValue: string) => {
+    const extracted = extractPayIdentifierFromQr(rawValue);
+    if (!extracted) return;
+    stopCameraStream();
+    setQrScanOpen(false);
+    setQrScanError(null);
+    setLookupInput(extracted);
+    pushToast({ type: 'success', title: 'QR Code lido com sucesso', description: `Identificador: ${extracted}` });
+    void runRecipientLookup(extracted);
+  };
+
+  useEffect(() => {
+    if (!qrScanOpen) {
+      stopCameraStream();
+      return;
+    }
+    let cancelled = false;
+    let rafId = 0;
+
+    const startScanner = async () => {
+      setQrScanError(null);
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        setQrScanError('A câmara não está disponível neste navegador. Carregue a imagem do QR Code ou introduza o Pay ID manualmente.');
+        return;
+      }
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'environment' },
+        });
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        streamRef.current = stream;
+        setQrScanningCam(true);
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          await videoRef.current.play();
+        }
+
+        const BarcodeDet = (window as unknown as {
+          BarcodeDetector?: new (opts: { formats: string[] }) => {
+            detect: (source: ImageBitmapSource) => Promise<Array<{ rawValue?: string }>>;
+          };
+        }).BarcodeDetector;
+
+        if (!BarcodeDet) {
+          setQrScanError('Leitura automática de vídeo indisponível neste navegador. Pode carregar a imagem do QR Code ou colar o Pay ID.');
+          return;
+        }
+
+        const detector = new BarcodeDet({ formats: ['qr_code'] });
+        const tick = async () => {
+          if (cancelled || !videoRef.current) return;
+          if (videoRef.current.readyState >= 2) {
+            try {
+              const codes = await detector.detect(videoRef.current);
+              const first = codes.find((c) => c.rawValue && c.rawValue.trim());
+              if (first?.rawValue) {
+                handleQrDecoded(first.rawValue);
+                return;
+              }
+            } catch {
+              // ignore transient frame error
+            }
+          }
+          rafId = requestAnimationFrame(() => {
+            void tick();
+          });
+        };
+        rafId = requestAnimationFrame(() => {
+          void tick();
+        });
+      } catch {
+        setQrScanError('Permissão da câmara recusada ou indisponível. Carregue uma imagem do QR Code ou digite o Pay ID.');
+      }
+    };
+
+    void startScanner();
+
+    return () => {
+      cancelled = true;
+      if (rafId) cancelAnimationFrame(rafId);
+      stopCameraStream();
+    };
+  }, [qrScanOpen]);
+
+  const handleQrFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setQrScanError(null);
+    const BarcodeDet = (window as unknown as {
+      BarcodeDetector?: new (opts: { formats: string[] }) => {
+        detect: (source: ImageBitmapSource) => Promise<Array<{ rawValue?: string }>>;
+      };
+    }).BarcodeDetector;
+    if (!BarcodeDet) {
+      setQrScanError('O seu navegador não suporta descodificação nativa de imagens QR. Digite o Pay ID de 8 dígitos.');
+      return;
+    }
+    try {
+      const bitmap = await createImageBitmap(file);
+      const detector = new BarcodeDet({ formats: ['qr_code'] });
+      const codes = await detector.detect(bitmap);
+      const first = codes.find((c) => c.rawValue && c.rawValue.trim());
+      if (first?.rawValue) {
+        handleQrDecoded(first.rawValue);
+      } else {
+        setQrScanError('Não foi encontrado nenhum QR Code válido na imagem selecionada.');
+      }
+    } catch {
+      setQrScanError('Não foi possível ler a imagem do QR Code.');
     }
   };
 
@@ -361,6 +506,15 @@ export const PayView: React.FC = () => {
                     />
                   </div>
                   <button
+                    type="button"
+                    onClick={() => setQrScanOpen(true)}
+                    className="px-3.5 py-2.5 rounded-xl bg-[#1A1A1A] hover:bg-[#242424] border border-[#2C2C2C] text-white text-xs font-semibold transition inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                    title="Ler QR Code"
+                  >
+                    <Camera className="w-4 h-4" />
+                    <span>Ler QR</span>
+                  </button>
+                  <button
                     type="submit"
                     disabled={searching || !lookupInput.trim()}
                     className="px-4 py-2.5 rounded-xl bg-white hover:bg-zinc-200 text-black text-xs font-bold transition disabled:opacity-50 whitespace-nowrap shadow-sm"
@@ -606,6 +760,73 @@ export const PayView: React.FC = () => {
         onCancel={() => setPinOpen(false)}
         onConfirmed={executePayTransfer}
       />
+
+      {qrScanOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
+          onClick={() => setQrScanOpen(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-[#141414] border border-[#262626] p-5 space-y-4 text-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-[#222222]">
+              <div className="flex items-center gap-2">
+                <QrCode className="w-5 h-5 text-white" />
+                <h3 className="font-display text-sm font-bold">Ler QR Code MONEY PAY</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQrScanOpen(false)}
+                className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-[#1E1E1E]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-xl overflow-hidden bg-black border border-[#262626] aspect-square max-h-72 mx-auto flex items-center justify-center relative">
+              <video
+                ref={videoRef}
+                muted
+                playsInline
+                className={`w-full h-full object-cover ${qrScanningCam ? 'block' : 'hidden'}`}
+              />
+              {!qrScanningCam && (
+                <div className="p-6 text-center text-xs text-zinc-400 space-y-2">
+                  <Camera className="w-8 h-8 mx-auto text-zinc-500" />
+                  <p>A iniciar câmara para leitura do QR Code...</p>
+                </div>
+              )}
+            </div>
+
+            {qrScanError && (
+              <p className="text-xs text-amber-300 bg-amber-950/30 border border-amber-500/30 rounded-xl p-3">
+                {qrScanError}
+              </p>
+            )}
+
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <label className="flex-1 cursor-pointer px-3.5 py-2.5 rounded-xl bg-[#1C1C1C] hover:bg-[#262626] border border-[#2E2E2E] text-xs font-semibold text-white text-center inline-flex items-center justify-center gap-2">
+                <Upload className="w-3.5 h-3.5" />
+                <span>Carregar imagem QR</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={(e) => void handleQrFileUpload(e)}
+                  className="hidden"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={() => setQrScanOpen(false)}
+                className="px-4 py-2.5 rounded-xl border border-[#2E2E2E] text-xs font-semibold text-zinc-300 hover:text-white"
+              >
+                Fechar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

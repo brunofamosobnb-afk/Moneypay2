@@ -127,12 +127,12 @@ function AppShell() {
           {activeView === 'lifestyle' && <LifestyleView />}
           {activeView === 'earn' && <EarnCreditView />}
           {activeView === 'referrals' && <ReferralsView />}
-          {activeView === 'buy' && <DepositView />}
+          {activeView === 'buy' && <DepositView onNavigate={setActiveView} />}
           {activeView === 'sell' && <SellCryptoView />}
           {activeView === 'converter' && <ConverterView onNavigate={setActiveView} />}
           {activeView === 'wallets' && <WalletsView onNavigate={setActiveView} />}
           {activeView === 'card' && <CardView onNavigate={setActiveView} />}
-          {activeView === 'deposit' && <DepositView />}
+          {activeView === 'deposit' && <DepositView onNavigate={setActiveView} />}
           {activeView === 'withdraw' && <WithdrawView />}
           {activeView === 'security' && <AccountSecurityView onNavigate={setActiveView} />}
           {activeView === 'support' && <SupportView />}

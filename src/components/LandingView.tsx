@@ -521,33 +521,34 @@ export const LandingView: React.FC<LandingViewProps> = ({ onOpenAuth }) => {
         </section>
       </main>
 
-      <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#050C17]">
+      <footer className="border-t border-[#1E1E1E] bg-black text-zinc-400">
         <div className="max-w-7xl mx-auto px-6 py-10 space-y-6">
           <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
             <div>
-              <BrandLogo />
-              <p className="mt-2 text-xs text-slate-500 dark:text-slate-400 max-w-md">
+              <BrandLogo inverted />
+              <p className="mt-2 text-xs text-zinc-400 max-w-md">
                 {t('tagline')} Operações financeiras reais dependem de contratos, licenciamento aplicável e integrações autorizadas.
               </p>
             </div>
-            <div className="flex flex-wrap items-center gap-4 text-xs">
+            <div className="flex flex-wrap items-center gap-3 text-xs">
+              <InstallAppBanner variant="footer" />
               <button
                 onClick={toggleTheme}
-                className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                className="px-3 py-1.5 rounded-lg border border-[#262626] bg-[#141414] text-zinc-300 hover:text-white hover:bg-[#1C1C1C] transition"
               >
                 {theme === 'dark' ? 'Tema claro' : 'Tema escuro'}
               </button>
               <button
                 onClick={() => setLang(lang === 'pt' ? 'en' : 'pt')}
-                className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                className="px-3 py-1.5 rounded-lg border border-[#262626] bg-[#141414] text-zinc-300 hover:text-white hover:bg-[#1C1C1C] transition"
               >
                 {lang === 'pt' ? 'EN' : 'PT'}
               </button>
-              <span className="text-slate-500 dark:text-slate-400">© {new Date().getFullYear()} MONEY PAY</span>
+              <span className="text-zinc-500">© {new Date().getFullYear()} MONEY PAY · usemoneypay.site</span>
             </div>
           </div>
 
-          <div className="pt-5 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400">
+          <div className="pt-5 border-t border-[#1C1C1C] flex flex-wrap items-center justify-between gap-3 text-xs text-zinc-400">
             <nav aria-label="Documentos legais" className="flex flex-wrap items-center gap-x-5 gap-y-2">
               <a
                 href={LEGAL_DOC_ROUTES.termos}
@@ -555,9 +556,9 @@ export const LandingView: React.FC<LandingViewProps> = ({ onOpenAuth }) => {
                   e.preventDefault();
                   openLegalDoc('termos');
                 }}
-                className="hover:text-[#0A192F] dark:hover:text-white transition"
+                className="hover:text-white transition"
               >
-                Termos e Condições de Uso
+                Termos de Uso
               </a>
               <a
                 href={LEGAL_DOC_ROUTES.privacidade}
@@ -565,9 +566,9 @@ export const LandingView: React.FC<LandingViewProps> = ({ onOpenAuth }) => {
                   e.preventDefault();
                   openLegalDoc('privacidade');
                 }}
-                className="hover:text-[#0A192F] dark:hover:text-white transition"
+                className="hover:text-white transition"
               >
-                Política de Privacidade &amp; KYC/AML
+                Política de Privacidade
               </a>
               <a
                 href={LEGAL_DOC_ROUTES.aml}
@@ -575,13 +576,13 @@ export const LandingView: React.FC<LandingViewProps> = ({ onOpenAuth }) => {
                   e.preventDefault();
                   openLegalDoc('aml');
                 }}
-                className="hover:text-[#0A192F] dark:hover:text-white transition"
+                className="hover:text-white transition"
               >
-                Anexo AML / CFT
+                Política Anti-Fraude, AML &amp; KYC
               </a>
             </nav>
-            <a href="mailto:support@moneypay.eu" className="hover:text-emerald-600 dark:hover:text-emerald-400 transition">
-              support@moneypay.eu
+            <a href="mailto:suporte@usemoneypay.site" className="hover:text-emerald-400 transition">
+              suporte@usemoneypay.site
             </a>
           </div>
         </div>

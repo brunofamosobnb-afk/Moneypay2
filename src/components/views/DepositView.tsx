@@ -24,7 +24,11 @@ import {
   TransactionRecord,
 } from '../../types';
 import { CryptoLogo } from '../AssetLogos';
-import { downloadTransactionReceipt, formatFiat, statusLabelPt } from '../../lib/format';
+import {
+  downloadTransactionReceipt,
+  getPurchaseLimits,
+  statusLabelPt,
+} from '../../lib/format';
 
 interface DepositViewProps {
   onNavigate?: (view: AppView) => void;
@@ -51,6 +55,9 @@ function getSafeExternalUrl(raw?: string): string | null {
 export const DepositView: React.FC<DepositViewProps> = ({ onNavigate }) => {
   const {
     platformWallets,
+    bankDetails,
+    blockchainWallets,
+    networks,
     exchangeConfig,
     createDeposit,
     registerCryptoDepositIntent,
@@ -77,26 +84,79 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate }) => {
   const [cardHolder, setCardHolder] = useState<string>('');
 
   // Bank Transfer state inside modal
-  const [bankSubRegion, setBankSubRegion] = useState<'angola' | 'europe'>('angola');
+  const [bankSubRegion, setBankSubRegion] = useState<'angola' | 'europe'>('europe');
   const [bankProofNote, setBankProofNote] = useState<string>('');
 
   // Crypto network state inside modal
   const [selectedCryptoNet, setSelectedCryptoNet] = useState<CryptoDepositNetwork>('TRC20');
   const [cryptoTxid, setCryptoTxid] = useState<string>('');
+  const [copiedCryptoAddr, setCopiedCryptoAddr] = useState<boolean>(false);
 
   const numericPay = Math.max(0, Number(amountInput.replace(/,/g, '.')) || 0);
   const feePct = exchangeConfig.feePurchasePct ?? 3;
   const netPay = Math.max(0, numericPay * (1 - feePct / 100));
 
-  // Conversion rate approximation
-  const assetPriceUsd = receiveAsset === 'BTC' ? (exchangeConfig.btcPriceUsd || 92000) : 1;
-  const payToUsdRate = payCurrency === 'AOA' ? 0.001 : payCurrency === 'EUR' ? 1.08 : 1;
+  // Real conversion calculation based on Admin exchangeConfig
+  const assetPriceUsd = receiveAsset === 'BTC' ? (exchangeConfig.btcPriceUsd || 95000) : 1;
+  const aoaPerUsd = exchangeConfig.sellRateAoa || 950;
+  const eurPerUsd = exchangeConfig.eurPerUsd || 0.92;
+  const payToUsdRate = payCurrency === 'AOA' ? 1 / aoaPerUsd : payCurrency === 'EUR' ? 1 / eurPerUsd : 1;
   const estimatedReceive = assetPriceUsd > 0 ? (netPay * payToUsdRate) / assetPriceUsd : 0;
+  const cryptoReceiveAmount = Number(estimatedReceive.toFixed(receiveAsset === 'BTC' ? 6 : 2));
+
+  const bankTargetCurrency: 'AOA' | 'EUR' = bankSubRegion === 'europe' ? 'EUR' : 'AOA';
+  const bankDepositAmount = useMemo(() => {
+    if (bankTargetCurrency === payCurrency) {
+      return bankTargetCurrency === 'AOA' ? Math.round(numericPay) : Number(numericPay.toFixed(2));
+    }
+    const usdEquiv = numericPay * payToUsdRate;
+    return bankTargetCurrency === 'AOA'
+      ? Math.round(usdEquiv * aoaPerUsd)
+      : Number((usdEquiv * eurPerUsd).toFixed(2));
+  }, [bankTargetCurrency, payCurrency, numericPay, payToUsdRate, aoaPerUsd, eurPerUsd]);
+
+  const bankLimits = useMemo(
+    () => getPurchaseLimits(bankTargetCurrency, exchangeConfig),
+    [bankTargetCurrency, exchangeConfig],
+  );
+
+  const resolvedCryptoAddress = useMemo(() => {
+    const norm = selectedCryptoNet === 'Solana' ? 'SPL' : selectedCryptoNet.toUpperCase();
+    const fromPlatform =
+      norm === 'TRC20'
+        ? platformWallets.trc20Address || platformWallets.cryptoAddresses?.TRC20
+        : norm === 'BEP20'
+        ? platformWallets.bep20Address || platformWallets.cryptoAddresses?.BEP20
+        : norm === 'ERC20'
+        ? platformWallets.erc20Address || platformWallets.cryptoAddresses?.ERC20
+        : platformWallets.solanaAddress || platformWallets.cryptoAddresses?.Solana;
+    if (fromPlatform && fromPlatform.trim()) return fromPlatform.trim();
+
+    const fromBw = blockchainWallets.find(
+      (w) =>
+        w.asset === receiveAsset &&
+        (w.networkCode.toUpperCase() === norm || w.networkCode.toUpperCase() === selectedCryptoNet.toUpperCase()) &&
+        w.enabled &&
+        w.depositAddress,
+    )?.depositAddress;
+    if (fromBw && fromBw.trim()) return fromBw.trim();
+
+    const fromNet = networks.find(
+      (n) =>
+        (n.code.toUpperCase() === norm || n.code.toUpperCase() === selectedCryptoNet.toUpperCase()) &&
+        n.enabled &&
+        n.depositAddress,
+    )?.depositAddress;
+    return (fromNet || '').trim();
+  }, [selectedCryptoNet, receiveAsset, platformWallets, blockchainWallets, networks]);
 
   const handleContinue = () => {
     if (numericPay <= 0) {
       pushToast({ type: 'warning', title: 'Insira um valor válido para continuar.' });
       return;
+    }
+    if (selectedMethod === 'bank') {
+      setBankSubRegion(payCurrency === 'AOA' ? 'angola' : 'europe');
     }
     setActiveModal(selectedMethod);
   };
@@ -159,7 +219,9 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate }) => {
         method: 'visa',
         currency: payCurrency,
         amount: numericPay,
-        proofNote: `Cartão ${brand} (*${last4}) · Titular: ${holderName} · Recebe ≈ ${estimatedReceive.toFixed(2)} ${receiveAsset}`.slice(0, 300),
+        cardBrandLabel: brand,
+        cardLast4: last4,
+        proofNote: `Cartão ${brand} (*${last4}) · Titular: ${holderName} · Recebe ≈ ${cryptoReceiveAmount} ${receiveAsset}`.slice(0, 300),
       });
 
       if (tx) {
@@ -186,8 +248,16 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate }) => {
       pushToast({ type: 'warning', title: 'Anexe o comprovativo de transferência bancária.' });
       return;
     }
+    if (bankDepositAmount < bankLimits.min || bankDepositAmount > bankLimits.max) {
+      pushToast({
+        type: 'warning',
+        title: `Limites para ${bankTargetCurrency}`,
+        description: `O montante convertido (${bankDepositAmount} ${bankTargetCurrency}) deve estar entre ${bankLimits.label}.`,
+      });
+      return;
+    }
 
-    const cur = bankSubRegion === 'europe' ? 'EUR' : 'AOA';
+    const cur = bankTargetCurrency;
     setUploading(true);
     try {
       const proofUrl = await uploadReceiptToCloudinary(receiptFile, `Transferência Bancária ${cur}`);
@@ -197,8 +267,8 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate }) => {
         method: bankSubRegion === 'europe' ? 'sepa' : 'bank_transfer',
         bankSubMethod: bankSubRegion === 'europe' ? 'sepa' : 'national',
         currency: cur,
-        amount: numericPay,
-        proofNote: bankProofNote.trim() || `Depósito bancário ${cur}`.slice(0, 300),
+        amount: bankDepositAmount,
+        proofNote: (bankProofNote.trim() || `Depósito bancário ${bankDepositAmount} ${cur}`).slice(0, 300),
         proofUrl,
       });
 
@@ -221,13 +291,17 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate }) => {
   // Crypto Deposit Intent Submit
   const handleCryptoSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!cryptoReceiveAmount || cryptoReceiveAmount <= 0) {
+      pushToast({ type: 'warning', title: 'Insira um valor válido para depósito cripto.' });
+      return;
+    }
     setUploading(true);
     try {
       const tx = await registerCryptoDepositIntent({
         asset: receiveAsset,
         networkCode: selectedCryptoNet,
-        expectedAmount: numericPay,
-        proofNote: cryptoTxid.trim() || `Depósito ${receiveAsset} (${selectedCryptoNet})`,
+        expectedAmount: cryptoReceiveAmount,
+        proofNote: cryptoTxid.trim() || `Depósito ${cryptoReceiveAmount} ${receiveAsset} (${selectedCryptoNet})`,
       });
 
       if (tx) {
@@ -236,6 +310,9 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate }) => {
         setCryptoTxid('');
         pushToast({ type: 'success', title: 'Intento de depósito registado no Ledger.' });
       }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Falha ao registar depósito cripto.';
+      pushToast({ type: 'error', title: 'Erro no depósito cripto', description: msg });
     } finally {
       setUploading(false);
     }
@@ -355,7 +432,7 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate }) => {
 
             <div className="text-right">
               <span className="font-mono text-3xl font-bold text-white tabular-nums">
-                ≈ {receiveAsset === 'BTC' ? estimatedReceive.toFixed(6) : netPay.toFixed(2)}
+                ≈ {cryptoReceiveAmount.toFixed(receiveAsset === 'BTC' ? 6 : 2)}
               </span>
               <p className="text-[10px] text-zinc-500 font-mono mt-0.5">{receiveAsset}</p>
             </div>
@@ -512,7 +589,7 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate }) => {
                   <div className="flex justify-between items-center text-xs">
                     <span className="text-zinc-400">Líquido a receber:</span>
                     <strong className="font-mono text-emerald-400 text-sm">
-                      ≈ {receiveAsset === 'BTC' ? estimatedReceive.toFixed(6) : netPay.toFixed(2)} {receiveAsset}
+                      ≈ {cryptoReceiveAmount.toFixed(receiveAsset === 'BTC' ? 6 : 2)} {receiveAsset}
                     </strong>
                   </div>
                 </div>
@@ -616,22 +693,30 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate }) => {
                 </div>
 
                 <div className="p-4 rounded-2xl bg-[#1A1A1A] border border-[#282828] space-y-2 text-zinc-300">
-                  <p className="font-bold text-white">Coordenadas Bancárias Oficiais</p>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="font-bold text-white">Coordenadas Bancárias Oficiais</p>
+                    <span className="font-mono text-xs font-bold text-emerald-400">
+                      {bankDepositAmount.toLocaleString('pt-PT')} {bankTargetCurrency}
+                    </span>
+                  </div>
                   {bankSubRegion === 'angola' ? (
                     <div className="space-y-1 font-mono text-[11px]">
-                      <p>Banco: <strong className="text-white">{platformWallets.bankNameAoa || 'BAI / BFA'}</strong></p>
-                      <p>Titular: <strong className="text-white">{platformWallets.aoAccountHolder || platformWallets.accountHolderAoa || 'MONEY PAY GLOBAL'}</strong></p>
-                      <p>IBAN: <strong className="text-white">{platformWallets.aoIban || platformWallets.ibanAoa || 'AO06...'}</strong></p>
-                      <p>Multicaixa Express: <strong className="text-white">{platformWallets.aoMulticaixaExpress || '+244 ...'}</strong></p>
+                      <p>Banco: <strong className="text-white">{platformWallets.bankNameAoa || bankDetails.bankName || 'Não configurado'}</strong></p>
+                      <p>Titular: <strong className="text-white">{platformWallets.aoAccountHolder || platformWallets.accountHolderAoa || bankDetails.accountHolder || 'Não configurado'}</strong></p>
+                      <p>IBAN: <strong className="text-white">{platformWallets.aoIban || platformWallets.ibanAoa || bankDetails.iban || 'Não configurado'}</strong></p>
+                      {(platformWallets.aoMulticaixaExpress || platformWallets.multicaixaExpress) && (
+                        <p>Multicaixa Express: <strong className="text-white">{platformWallets.aoMulticaixaExpress || platformWallets.multicaixaExpress}</strong></p>
+                      )}
                     </div>
                   ) : (
                     <div className="space-y-1 font-mono text-[11px]">
-                      <p>Banco: <strong className="text-white">{platformWallets.euBankName || 'Malta / SEPA'}</strong></p>
-                      <p>Titular: <strong className="text-white">{platformWallets.euAccountHolder || platformWallets.accountHolderEur || 'MONEY PAY LTD'}</strong></p>
-                      <p>IBAN: <strong className="text-white">{platformWallets.euIban || platformWallets.ibanEur || 'MT...'}</strong></p>
-                      <p>BIC/SWIFT: <strong className="text-white">{platformWallets.euBicSwift || platformWallets.bicEur || '...'}</strong></p>
+                      <p>Banco: <strong className="text-white">{platformWallets.euBankName || platformWallets.bankNameEur || bankDetails.sepaBankName || 'Não configurado'}</strong></p>
+                      <p>Titular: <strong className="text-white">{platformWallets.euAccountHolder || platformWallets.accountHolderEur || bankDetails.sepaAccountHolder || 'Não configurado'}</strong></p>
+                      <p>IBAN: <strong className="text-white">{platformWallets.euIban || platformWallets.ibanEur || bankDetails.sepaIban || 'Não configurado'}</strong></p>
+                      <p>BIC/SWIFT: <strong className="text-white">{platformWallets.euBicSwift || platformWallets.bicEur || bankDetails.sepaBic || 'Não configurado'}</strong></p>
                     </div>
                   )}
+                  <p className="text-[10px] text-zinc-500">Limites permitidos: {bankLimits.label}</p>
                 </div>
 
                 <form onSubmit={handleBankSubmit} className="space-y-4">
@@ -690,33 +775,50 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate }) => {
                 </div>
 
                 <div className="p-4 rounded-2xl bg-[#1A1A1A] border border-[#282828] text-center space-y-3">
-                  <div className="w-36 h-36 mx-auto bg-white p-2 rounded-2xl flex items-center justify-center">
-                    <QRCodeSVG
-                      value={
-                        selectedCryptoNet === 'TRC20'
-                          ? platformWallets.trc20Address || 'TRC20_DEMO_ADDRESS'
-                          : selectedCryptoNet === 'BEP20'
-                          ? platformWallets.bep20Address || 'BEP20_DEMO_ADDRESS'
-                          : selectedCryptoNet === 'ERC20'
-                          ? platformWallets.erc20Address || 'ERC20_DEMO_ADDRESS'
-                          : platformWallets.solanaAddress || 'SOLANA_DEMO_ADDRESS'
-                      }
-                      size={128}
-                    />
+                  <div className="flex items-center justify-between text-[11px] bg-[#141414] px-3 py-2 rounded-xl border border-[#222222]">
+                    <span className="text-zinc-400">Montante a depositar:</span>
+                    <strong className="font-mono text-white">
+                      {cryptoReceiveAmount.toFixed(receiveAsset === 'BTC' ? 6 : 2)} {receiveAsset}
+                    </strong>
                   </div>
 
-                  <div>
-                    <p className="text-[10px] uppercase text-zinc-500 font-bold">Endereço de Depósito ({selectedCryptoNet})</p>
-                    <p className="font-mono text-xs text-white break-all bg-[#141414] p-2 rounded-xl mt-1 border border-[#222222]">
-                      {selectedCryptoNet === 'TRC20'
-                        ? platformWallets.trc20Address || 'TRC20_DEMO_ADDRESS'
-                        : selectedCryptoNet === 'BEP20'
-                        ? platformWallets.bep20Address || 'BEP20_DEMO_ADDRESS'
-                        : selectedCryptoNet === 'ERC20'
-                        ? platformWallets.erc20Address || 'ERC20_DEMO_ADDRESS'
-                        : platformWallets.solanaAddress || 'SOLANA_DEMO_ADDRESS'}
-                    </p>
-                  </div>
+                  {resolvedCryptoAddress ? (
+                    <>
+                      <div className="w-36 h-36 mx-auto bg-white p-2 rounded-2xl flex items-center justify-center">
+                        <QRCodeSVG value={resolvedCryptoAddress} size={128} />
+                      </div>
+
+                      <div>
+                        <p className="text-[10px] uppercase text-zinc-500 font-bold">Endereço de Depósito ({selectedCryptoNet})</p>
+                        <div className="flex items-center gap-2 bg-[#141414] p-2 rounded-xl mt-1 border border-[#222222]">
+                          <p className="font-mono text-xs text-white break-all flex-1 text-left">
+                            {resolvedCryptoAddress}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await navigator.clipboard.writeText(resolvedCryptoAddress);
+                                setCopiedCryptoAddr(true);
+                                setTimeout(() => setCopiedCryptoAddr(false), 2000);
+                                pushToast({ type: 'success', title: 'Endereço copiado.' });
+                              } catch {
+                                pushToast({ type: 'error', title: 'Não foi possível copiar o endereço.' });
+                              }
+                            }}
+                            className="p-2 rounded-lg bg-[#222222] hover:bg-[#2C2C2C] text-zinc-200 shrink-0"
+                            aria-label="Copiar endereço"
+                          >
+                            {copiedCryptoAddr ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                          </button>
+                        </div>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="p-4 rounded-xl bg-[#141414] border border-amber-500/30 text-amber-300 text-xs">
+                      Endereço de custódia para {receiveAsset} ({selectedCryptoNet}) ainda não configurado no Painel Admin. Pode registar o pedido após validação com a equipa.
+                    </div>
+                  )}
                 </div>
 
                 <form onSubmit={handleCryptoSubmit} className="space-y-4">

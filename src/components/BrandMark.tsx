@@ -17,7 +17,7 @@ export const BrandLogo: React.FC<{ inverted?: boolean; showText?: boolean }> = (
       aria-hidden="true"
       className="shrink-0"
     >
-      <rect width="64" height="64" rx="14" fill={inverted ? '#112645' : '#0A192F'} />
+      <rect width="64" height="64" rx="14" fill="#000000" stroke="#262626" strokeWidth="2" />
       <path
         d="M15 44V20L24.5 34L32 22L39.5 34L49 20V44"
         stroke="#FFFFFF"
@@ -74,28 +74,28 @@ export const PWAInstallButton: React.FC<{ label?: string; compact?: boolean }> =
         </button>
 
         {showIOSGuide && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-            <div className="w-full max-w-sm rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-6">
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs p-4">
+            <div className="w-full max-w-sm rounded-2xl bg-[#141414] border border-[#262626] p-6 text-white">
               <div className="flex items-start justify-between gap-4">
-                <h3 className="text-base font-display font-semibold text-slate-900 dark:text-white">
+                <h3 className="text-base font-display font-semibold text-white">
                   Instalar no iPhone / iPad
                 </h3>
                 <button
                   onClick={() => setShowIOSGuide(false)}
                   aria-label="Fechar"
-                  className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                  className="text-zinc-400 hover:text-white"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
-              <p className="mt-3 text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                1. Toca no botão <strong>Partilhar</strong> na barra do Safari.
+              <p className="mt-3 text-sm text-zinc-300 leading-relaxed">
+                1. Toca no botão <strong className="text-white">Partilhar</strong> na barra do Safari.
                 <br />
-                2. Desliza e seleciona <strong>Adicionar ao Ecrã Principal</strong>.
+                2. Desliza e seleciona <strong className="text-white">Adicionar ao Ecrã Principal</strong>.
               </p>
               <button
                 onClick={() => setShowIOSGuide(false)}
-                className="mt-5 w-full rounded-lg bg-[#0A192F] dark:bg-emerald-600 py-2.5 text-sm font-medium text-white hover:opacity-90 transition"
+                className="mt-5 w-full rounded-xl bg-white py-2.5 text-sm font-bold text-black hover:bg-zinc-200 transition"
               >
                 Compreendi
               </button>
@@ -147,13 +147,13 @@ export const ToastContainer: React.FC<{
           <div
             key={toast.id}
             role="status"
-            className="flex items-start gap-3 rounded-xl bg-white dark:bg-[#0D1E36] border border-slate-200 dark:border-slate-700 p-4 text-sm text-slate-900 dark:text-slate-100 shadow-lg"
+            className="flex items-start gap-3 rounded-xl bg-[#141414] border border-[#262626] p-4 text-sm text-white shadow-xl"
           >
             {icon}
             <div className="flex-1 min-w-0">
               <p className="font-semibold text-sm leading-snug">{toast.title}</p>
               {toast.description && (
-                <p className="mt-1 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                <p className="mt-1 text-xs text-zinc-400 leading-relaxed">
                   {toast.description}
                 </p>
               )}

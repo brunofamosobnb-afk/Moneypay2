@@ -3,14 +3,11 @@ import {
   ArrowLeft,
   FileText,
   Mail,
-  Moon,
   Scale,
   ShieldCheck,
-  Sun,
   X,
 } from 'lucide-react';
 import { BrandLogo } from './BrandMark';
-import { useApp } from '../contexts/AppContext';
 
 export type LegalDocId = 'termos' | 'privacidade' | 'aml';
 
@@ -75,115 +72,109 @@ export const LEGAL_DOCUMENTS: Record<LegalDocId, LegalDocDefinition> = {
   termos: {
     id: 'termos',
     route: '/termos',
-    shortLabel: 'Termos e Condições de Uso',
-    title: 'Termos e Condições de Uso',
+    shortLabel: 'Termos de Uso',
+    title: 'Termos de Uso da MONEY PAY',
     subtitle:
-      'Condições gerais europeias e internacionais de utilização da plataforma MONEY PAY, câmbio multimoeda, cartões, criptoativos e Mercado P2P.',
+      'Condições oficiais de utilização de usemoneypay.site: conta digital multi-moeda, Mercado P2P com Escrow, taxas da plataforma e responsabilidade do utilizador.',
     updatedAt: 'Dezembro de 2026',
     icon: FileText,
     intro:
-      'Estes Termos e Condições de Uso regem o acesso e a utilização internacional da plataforma digital MONEY PAY ("Plataforma"). Ao criar conta, iniciar sessão ou utilizar qualquer funcionalidade, o Utilizador declara ter lido, compreendido e aceite integralmente as presentes cláusulas, bem como a Política de Privacidade & KYC/AML.',
+      'Estes Termos de Uso regulam o acesso e a utilização dos serviços digitais disponibilizados através do domínio oficial usemoneypay.site e da aplicação progressiva MONEY PAY ("Plataforma"). Ao registar uma conta, iniciar sessão ou realizar operações na Plataforma, o Utilizador concorda integralmente com estes Termos, bem como com a Política de Privacidade e a Política de Prevenção à Fraude, AML & KYC.',
     sections: [
       {
-        title: 'Natureza do Serviço',
-        body: 'A MONEY PAY é uma plataforma tecnológica digital de gestão multimoeda (EUR, USD, AOA, USDT, USDC e BTC), câmbio, liquidação de pagamentos, emissão e gestão de cartões virtuais e físicos, transferências internas (MONEY PAY Pay) e intermediação P2P com mecanismo de escrow automatizado. A disponibilidade de determinados produtos, redes ou limites pode variar consoante a jurisdição, o nível de verificação KYC e os parceiros financeiros licenciados na União Europeia e internacionalmente.',
+        title: 'Conta Digital Multi-Moeda e Elegibilidade',
+        body: 'A MONEY PAY oferece uma conta digital integrada para gestão de saldos fiduciários e digitais em múltiplas moedas (AOA, EUR, USD, USDT, USDC e BTC), câmbio interno, transferências instantâneas via MONEY PAY Pay (Pay ID de 8 dígitos) e gestão de cartões virtuais. O acesso é reservado a maiores de 18 anos com plena capacidade jurídica. É proibida a abertura de contas duplicadas ou em nome de terceiros.',
       },
       {
-        title: 'Elegibilidade, Conta e Segurança',
-        body: 'O Utilizador deve ter pelo menos 18 anos de idade e plena capacidade jurídica. É estritamente proibida a criação de contas anónimas, múltiplas contas para contornar limites ou contas em nome de terceiros. O Utilizador é responsável pela confidencialidade das suas credenciais, dispositivo, autenticação de dois fatores (2FA) e PIN transacional de 6 dígitos.',
+        title: 'Mercado P2P com Escrow Automatizado',
+        body: 'No Mercado P2P de usemoneypay.site, o montante de criptomoeda negociado pelo vendedor é bloqueado de imediato em conta de garantia (Escrow) através de registo atómico no Ledger no momento da abertura da ordem. O comprador dispõe de prazo determinado para efetuar o pagamento externo e submeter o comprovativo; o vendedor deve verificar o crédito efetivo e irreversível na sua conta antes de autorizar a libertação dos fundos. Em caso de divergência ou incumprimento, qualquer das partes pode acionar disputa para mediação administrativa.',
       },
       {
-        title: 'Verificação de Identidade (KYC) e Análise AML',
-        body: 'O acesso completo a depósitos, carregamento por cartão Visa/Mastercard/PayPal, transferências, levantamentos, emissão de cartão e publicação no Mercado P2P está sujeito à aprovação prévia do processo KYC/AML, alinhado com as Diretivas Europeias de Prevenção ao Branqueamento de Capitais (AMLD). Os documentos submetidos (frente, verso e selfie com documento) são analisados pela equipa de conformidade num prazo estimado de até 24 horas.',
+        title: 'Taxas da Plataforma, Câmbio e Limites',
+        body: 'Todas as taxas aplicáveis — incluindo comissões percentuais de depósito por cartão ou transferência bancária, taxas fixas de levantamento em rede blockchain (TRC20, BEP20, ERC20, Solana SPL), taxas de saque fiduciário e cotações de câmbio — são apresentadas de forma explícita e transparente ao Utilizador antes da confirmação de cada operação. As transferências internas entre utilizadores MONEY PAY via MONEY PAY Pay têm taxa zero.',
       },
       {
-        title: 'Regras de Transações Cripto e Irreversibilidade',
-        body: 'As transferências em blockchain são definitivas e tecnicamente irreversíveis após transmissão para a rede. O Utilizador é o único e exclusivo responsável por conferir o endereço de destino, eventuais tags/memos e selecionar corretamente a rede compatível antes de confirmar qualquer depósito ou levantamento (nomeadamente TRC20 — Tron, BEP20 — BNB Smart Chain, ERC20 — Ethereum ou Solana SPL). Envios efetuados para redes incompatíveis ou endereços incorretos podem resultar na perda permanente dos ativos.',
+        title: 'Depósitos, Levantamentos e Irreversibilidade Blockchain',
+        body: 'Os pedidos de depósito por transferência bancária (AOA/EUR SEPA), cartão ou cripto multi-rede são registados no Ledger e creditados após confirmação efetiva dos fundos ou validação pela equipa financeira. As transações enviadas para redes blockchain externas são definitivas e irreversíveis: cabe exclusivamente ao Utilizador confirmar o endereço de carteira e selecionar a rede correta antes de concluir qualquer levantamento.',
       },
       {
-        title: 'Mercado P2P com Escrow e Resolução de Disputas',
-        body: 'No Mercado P2P da MONEY PAY, o valor em criptoativos do vendedor é automaticamente bloqueado em escrow (saldo bloqueado) no momento da abertura da ordem. O comprador deve efetuar o pagamento fiduciário fora da plataforma (ex.: SEPA EUR, Wise ou métodos bancários disponíveis) dentro do prazo indicado no cronómetro e marcar a ordem como paga. O vendedor só deve libertar o cripto após confirmar o crédito efetivo e irreversível na sua conta. Em caso de divergência ou comprovativo inválido, qualquer das partes pode abrir disputa através do Suporte; a equipa de moderação analisará os registos do chat da ordem e comprovativos oficiais antes de determinar a libertação ou devolução do valor retido em escrow.',
+        title: 'Responsabilidade do Utilizador e Segurança da Conta',
+        body: 'O Utilizador é integralmente responsável pela veracidade dos dados fornecidos, pela guarda sigilosa da sua palavra-passe, dispositivos de acesso e PIN transacional de 6 dígitos, bem como pela legitimidade e origem lícita dos fundos movimentados em usemoneypay.site. Qualquer utilização fraudulenta, partilha de credenciais ou tentativa de manipulação de comprovativos é da exclusiva responsabilidade do titular.',
       },
       {
-        title: 'Taxas, Câmbio e Limites Operacionais',
-        body: 'As cotações de câmbio, spreads, taxas de rede blockchain (TRC20, BEP20, ERC20, Solana) e comissões percentuais fiduciárias (como SEPA) são apresentadas de forma transparente antes da confirmação de cada operação. Os limites diários e por transação do cartão virtual ou físico são definidos pelo Utilizador e sujeitos aos tetos globais de conformidade da Plataforma.',
-      },
-      {
-        title: 'Atividades Proibidas e Suspensão Preventiva',
-        body: 'É expressamente proibido utilizar a MONEY PAY para branqueamento de capitais, financiamento ao terrorismo, fraude financeira, burla, evasão de sanções internacionais, comércio de bens ilícitos ou ataques informáticos. A deteção de indícios fundados pode resultar no bloqueio preventivo imediato da conta, retenção cautelar de operações suspeitas e comunicação às autoridades competentes da União Europeia.',
-      },
-      {
-        title: 'Limitação de Responsabilidade e Lei Aplicável',
-        body: 'A MONEY PAY não responde por falhas externas de redes blockchain congestionadas, indisponibilidade de bancos terceiros, variações de mercado ou perdas decorrentes de erro do Utilizador. Estes Termos são regidos pelo quadro jurídico Europeu e Internacional aplicável, elegendo-se o foro competente de Lisboa / União Europeia para dirimir eventuais litígios, sem prejuízo dos direitos imperativos do consumidor na sua jurisdição de residência.',
+        title: 'Suporte Oficial e Atualizações',
+        body: 'O atendimento ao cliente e esclarecimentos contratuais são prestados exclusivamente através dos canais oficiais em usemoneypay.site e pelo correio eletrónico institucional:',
+        contactEmail: 'suporte@usemoneypay.site',
       },
     ],
   },
   privacidade: {
     id: 'privacidade',
     route: '/privacidade',
-    shortLabel: 'Política de Privacidade & KYC/AML',
-    title: 'Política de Privacidade & KYC/AML',
+    shortLabel: 'Política de Privacidade',
+    title: 'Política de Privacidade',
     subtitle:
-      'Proteção de dados pessoais ao abrigo do RGPD (Regulamento (UE) 2016/679), documentos KYC encriptados e conformidade europeia AMLD.',
+      'Tratamento de dados pessoais, proteção de documentos de verificação KYC e arquitetura de segurança no Firebase em usemoneypay.site.',
     updatedAt: 'Dezembro de 2026',
     icon: ShieldCheck,
     intro:
-      'A MONEY PAY trata os dados pessoais dos seus utilizadores em estrita conformidade com o Regulamento Geral sobre a Proteção de Dados — RGPD (Regulamento (UE) 2016/679), com as Diretivas Europeias de Prevenção ao Branqueamento de Capitais (AMLD) e com os padrões internacionais de segurança da informação e recomendações do GAFI/FATF.',
+      'A MONEY PAY (usemoneypay.site) compromete-se a proteger a privacidade e a confidencialidade dos dados pessoais de todos os seus utilizadores, aplicando medidas técnicas e organizacionais rigorosas alinhadas com as melhores práticas internacionais de proteção de dados e segurança financeira.',
     sections: [
       {
-        title: 'Dados Pessoais e Documentos Recolhidos',
-        body: 'Recolhemos apenas os dados necessários para prestar e proteger o serviço: identificação civil (nome completo, data de nascimento, nacionalidade, país de residência, tipo e número de documento de identificação ou Passaporte), contactos (email e telefone), registos biométricos/documentais para KYC (frente, verso e selfie com documento), histórico de transações no ledger imutável, endereços blockchain e metadados não sensíveis de cartão (bandeira e últimos 4 dígitos — nunca armazenamos PAN completo ou CVV em texto simples).',
+        title: 'Dados Pessoais Recolhidos',
+        body: 'Para operar a conta digital multi-moeda e cumprir obrigações legais de identificação, recolhemos apenas os dados estritamente necessários: nome completo, endereço de email, contacto telefónico, data de nascimento, país de residência, número de identificação civil ou passaporte, fotografias documentais para KYC (frente, verso e selfie de prova de vida) e registos imutáveis de transações financeiras. Nunca armazenamos o número completo de cartão (PAN) nem o código de segurança CVV.',
       },
       {
-        title: 'Encriptação e Segurança de Documentos KYC',
-        body: 'Todas as comunicações entre o dispositivo do Utilizador, os servidores e o armazenamento documental são protegidas por encriptação em trânsito (HTTPS/TLS). Os documentos KYC enviados para validação são armazenados em infraestrutura dedicada com controlo de acesso restrito exclusivamente à equipa autorizada de conformidade. O PIN de segurança de 6 dígitos é armazenado unicamente sob a forma de hash criptográfico irreversível (SHA-256).',
+        title: 'Tratamento de Documentos de Verificação KYC',
+        body: 'As imagens submetidas durante o processo Conheça o Seu Cliente (KYC) são utilizadas exclusivamente para confirmar a identidade real do titular, prevenir a usurpação de identidade e habilitar o acesso completo a cartões virtuais, limites alargados e Mercado P2P. O acesso aos documentos KYC é estritamente restrito ao pessoal autorizado de conformidade e auditoria.',
       },
       {
-        title: 'Processo KYC e Prazo de Análise (até 24 horas)',
-        body: 'A validação documental e de prova de vida é efetuada para confirmar a identidade do titular, prevenir fraude documental e cumprir exigências das diretivas europeias AMLD antes da ativação integral da carteira, cartão e Mercado P2P. A análise é normalmente concluída num prazo de até 24 horas após a submissão de imagens legíveis e completas.',
+        title: 'Segurança na Infraestrutura Firebase',
+        body: 'A camada de dados e autenticação de usemoneypay.site assenta na infraestrutura Google Firebase (Firebase Authentication e Cloud Firestore) com encriptação em trânsito (HTTPS/TLS) e encriptação em repouso. O acesso a coleções críticas (saldos, transações, ordens P2P e Ledger) é protegido por regras de segurança rigorosas baseadas no UID autenticado e em controlo de acesso por funções (RBAC), além de operações financeiras executadas por transações atómicas e hash SHA-256 irreversível para o PIN de segurança.',
       },
       {
-        title: 'Prevenção ao Branqueamento de Capitais (AMLD & KYT)',
-        body: 'A MONEY PAY aplica uma política de Tolerância Zero contra o branqueamento de capitais e o financiamento ao terrorismo, alinhada com as diretivas europeias AMLD. Efetuamos rastreio contínuo contra listas internacionais de sanções (UE, OFAC, ONU), verificação de Pessoas Politicamente Expostas (PEP) e monitorização transacional automatizada (KYT) em transferências fiduciárias, cripto e ordens P2P.',
+        title: 'Finalidade e Partilha Controlada',
+        body: 'Os dados pessoais nunca são comercializados nem cedidos para marketing de terceiros. A partilha ocorre apenas quando necessária para execução de pagamentos (ex.: liquidação bancária/cartão, custódia segura de comprovativos) ou para cumprimento de mandado legal junto de autoridades financeiras competentes.',
       },
       {
-        title: 'Finalidade, Base Legal e Partilha Controlada',
-        body: 'Os dados pessoais nunca são vendidos a terceiros. O tratamento baseia-se na execução do contrato, cumprimento de obrigações legais europeias e interesse legítimo de prevenção à fraude (Art.º 6.º do RGPD). A partilha ocorre exclusivamente com parceiros licenciados de KYC, processadores de pagamento (PSPs), infraestrutura cloud/armazenamento seguro ou autoridades regulatórias competentes mediante obrigação legal.',
-      },
-      {
-        title: 'Retenção Legal e Direitos RGPD do Titular',
-        body: 'Nos termos das diretivas europeias AMLD, os registos de identificação, documentos KYC e histórico transacional são conservados pelo período legal mínimo de 5 anos após o encerramento da conta. O Utilizador pode exercer os seus direitos de acesso, retificação, portabilidade, limitação ou oposição (nos limites da lei) contactando a nossa equipa de suporte e proteção de dados:',
-        contactEmail: 'support@moneypay.eu',
+        title: 'Conservação de Registos e Direitos do Titular',
+        body: 'Os registos contabilísticos do Ledger e os processos KYC são conservados durante o prazo legal mínimo de 5 anos para cumprimento de normas de auditoria e prevenção ao branqueamento de capitais. Para solicitar acesso, atualização ou esclarecimentos sobre os seus dados pessoais, contacte o nosso Encarregado de Proteção de Dados:',
+        contactEmail: 'suporte@usemoneypay.site',
       },
     ],
   },
   aml: {
     id: 'aml',
     route: '/aml',
-    shortLabel: 'Anexo AML / CFT',
-    title: 'Anexo de Prevenção ao Branqueamento de Capitais (AMLD / CFT)',
-    subtitle: 'Política de Tolerância Zero alinhada com as diretivas europeias AMLD e recomendações GAFI/FATF.',
+    shortLabel: 'Política AML & KYC',
+    title: 'Política de Prevenção à Fraude, AML & KYC',
+    subtitle:
+      'Controlos obrigatórios de verificação de identidade, monitorização transacional contínua, quarentena preventiva de cartão e medidas sancionatórias.',
     updatedAt: 'Dezembro de 2026',
     icon: Scale,
     intro:
-      'Este anexo complementa a Política de Privacidade & KYC/AML da MONEY PAY, detalhando os controlos de conformidade europeia e internacional aplicados a todas as operações multimoeda, cartões, transferências blockchain e ordens P2P.',
+      'A MONEY PAY (usemoneypay.site) mantém uma política de Tolerância Zero contra o branqueamento de capitais (AML), o financiamento ao terrorismo e a fraude eletrónica ou documental. Todas as operações realizadas na Plataforma estão sujeitas aos mecanismos preventivos descritos nesta Política.',
     sections: [
       {
-        title: 'Conheça o Seu Cliente (KYC)',
-        body: 'Verificação documental e selfie de prova de vida obrigatórias antes de movimentar fundos ou publicar ofertas P2P, com prazo médio de análise até 24 horas e limites escalonados por perfil de risco.',
+        title: 'Verificação de Identidade Obrigatória (KYC)',
+        body: 'Todos os utilizadores que pretendam operar limites completos, emitir cartão virtual ou publicar anúncios no Mercado P2P devem concluir a verificação KYC através do envio da fotografia da frente e do verso do documento oficial válido, acompanhada de selfie com o documento visível. Contas com documentação ilegível, adulterada ou inconsistente são recusadas ou limitadas até regularização.',
       },
       {
-        title: 'Rastreio de Sanções e PEP',
-        body: 'Verificação contínua contra listas internacionais de sanções (UE, OFAC, ONU) e bases de Pessoas Politicamente Expostas (PEP).',
+        title: 'Monitorização Contínua de Transações (KYT)',
+        body: 'Todas as transferências internas, depósitos bancários ou cripto, levantamentos e ordens no Mercado P2P são registadas no Ledger imutável com chave de idempotência e sujeitas a análise automatizada de risco, deteção de padrões anómalos, duplicação de hashes (TXID) e verificação de autenticidade de comprovativos.',
       },
       {
-        title: 'Monitorização Transacional (KYT) e P2P',
-        body: 'Monitorização automatizada de operações suspeitas, incluindo tentativas de fraude com comprovativos falsos no Mercado P2P ou interações com endereços blockchain sancionados, com bloqueio preventivo e comunicação obrigatória às Unidades de Informação Financeira (FIU) competentes na União Europeia.',
+        title: 'Quarentena Preventiva de Depósitos por Cartão',
+        body: 'Para proteger a Plataforma e o ecossistema contra estornos indevidos (chargebacks) e cartões utilizados sem autorização do titular, os depósitos realizados via Cartão de Crédito/Débito que atinjam o limiar de risco definido pela Administração ficam automaticamente sujeitos a um período de Quarentena Anti-Fraude configurável. Durante a quarentena, o montante correspondente permanece retido em saldo bloqueado e indisponível para saque ou transferência P2P até ao termo da janela de segurança ou libertação expressa após validação.',
       },
       {
-        title: 'Contacto de Suporte e Compliance',
-        body: 'Para comunicações oficiais, pedidos de exercício de direitos RGPD ou esclarecimentos de conformidade regulatória, contacte a equipa dedicada:',
-        contactEmail: 'support@moneypay.eu',
+        title: 'Bloqueio Preventivo e Confisco em Caso de Fraude Comprovada',
+        body: 'Perante indícios fundados de fraude, submissão de comprovativos falsos no Mercado P2P ou em depósitos, tentativa de chargeback ilícito ou utilização de fundos de origem criminosa, a MONEY PAY reserva-se o direito de congelar preventivamente a conta (impedindo saques e negociações) e reter os valores envolvidos. Em caso de fraude comprovada após análise administrativa e documental, o saldo bloqueado ou proveniente da infração será objeto de confisco e transferência para a conta de tesouraria/cobertura de estornos da Plataforma (com registo permanente de auditoria), sem prejuízo da comunicação às autoridades competentes.',
+      },
+      {
+        title: 'Canal de Denúncias e Conformidade',
+        body: 'Para reportar atividades suspeitas, contestar uma retenção preventiva ou enviar documentação adicional à equipa de Segurança & Compliance, utilize exclusivamente o endereço oficial:',
+        contactEmail: 'suporte@usemoneypay.site',
       },
     ],
   },
@@ -218,30 +209,30 @@ export const LegalDocModal: React.FC<LegalDocModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/75 backdrop-blur-xs p-3 sm:p-6"
+      className="fixed inset-0 z-[80] flex items-center justify-center bg-black/85 backdrop-blur-xs p-3 sm:p-6"
       role="dialog"
       aria-modal="true"
       aria-labelledby="legal-modal-title"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-3xl max-h-[88vh] flex flex-col rounded-2xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden text-slate-900 dark:text-slate-100"
+        className="w-full max-w-3xl max-h-[88vh] flex flex-col rounded-2xl bg-[#141414] border border-[#262626] shadow-2xl overflow-hidden text-white"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-[#07111F] flex items-center justify-between gap-3 shrink-0">
+        <div className="px-5 py-4 border-b border-[#242424] bg-[#0B0B0B] flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+            <div className="w-8 h-8 rounded-lg bg-[#1C1C1C] border border-[#2A2A2A] text-emerald-400 flex items-center justify-center shrink-0">
               <ActiveIcon className="w-4 h-4" />
             </div>
             <div className="min-w-0">
               <h2
                 id="legal-modal-title"
-                className="font-display text-sm sm:text-base font-bold text-[#0A192F] dark:text-white truncate"
+                className="font-display text-sm sm:text-base font-bold text-white truncate"
               >
                 {doc.title}
               </h2>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Atualizado em {doc.updatedAt} · União Europeia / Internacional
+              <p className="text-[11px] text-zinc-400">
+                Atualizado em {doc.updatedAt} · usemoneypay.site
               </p>
             </div>
           </div>
@@ -249,13 +240,13 @@ export const LegalDocModal: React.FC<LegalDocModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Fechar documento legal"
-            className="p-2 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-800 transition shrink-0"
+            className="p-2 rounded-lg text-zinc-400 hover:text-white hover:bg-[#1E1E1E] transition shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="px-5 py-2.5 border-b border-slate-100 dark:border-slate-800 flex flex-wrap gap-1.5 bg-white dark:bg-[#0A192F] shrink-0">
+        <div className="px-5 py-2.5 border-b border-[#222222] flex flex-wrap gap-1.5 bg-[#111111] shrink-0">
           {DOC_ORDER.map((id) => {
             const item = LEGAL_DOCUMENTS[id];
             const isActive = id === docId;
@@ -266,8 +257,8 @@ export const LegalDocModal: React.FC<LegalDocModalProps> = ({
                 onClick={() => onSelectDoc(id)}
                 className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold transition whitespace-nowrap ${
                   isActive
-                    ? 'bg-[#0A192F] text-white dark:bg-emerald-600'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    ? 'bg-white text-black'
+                    : 'text-zinc-400 hover:text-white hover:bg-[#1D1D1D]'
                 }`}
               >
                 {item.shortLabel}
@@ -277,27 +268,27 @@ export const LegalDocModal: React.FC<LegalDocModalProps> = ({
         </div>
 
         <div className="flex-1 overflow-y-auto px-5 sm:px-7 py-5 space-y-5">
-          <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
+          <p className="text-xs sm:text-sm text-zinc-300 leading-relaxed">
             {doc.intro}
           </p>
 
-          <div className="divide-y divide-slate-200 dark:divide-slate-800 border-t border-slate-200 dark:border-slate-800">
+          <div className="divide-y divide-[#222222] border-t border-[#222222]">
             {doc.sections.map((section, idx) => (
               <section key={section.title} className="py-4 last:pb-0 space-y-1.5">
-                <h3 className="font-display text-sm font-semibold text-[#0A192F] dark:text-white flex items-baseline gap-2">
-                  <span className="font-mono text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
+                <h3 className="font-display text-sm font-semibold text-white flex items-baseline gap-2">
+                  <span className="font-mono text-[11px] font-bold text-emerald-400">
                     {String(idx + 1).padStart(2, '0')}
                   </span>
                   <span>{section.title}</span>
                 </h3>
-                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed pl-6">
+                <p className="text-xs text-zinc-400 leading-relaxed pl-6">
                   {section.body}
                   {section.contactEmail && (
                     <>
                       {' '}
                       <a
                         href={`mailto:${section.contactEmail}`}
-                        className="font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
+                        className="font-semibold text-emerald-400 hover:underline"
                       >
                         {section.contactEmail}
                       </a>
@@ -310,14 +301,14 @@ export const LegalDocModal: React.FC<LegalDocModalProps> = ({
           </div>
         </div>
 
-        <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#07111F] flex items-center justify-between gap-3 shrink-0">
-          <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-            © {new Date().getFullYear()} MONEY PAY · support@moneypay.eu
+        <div className="px-5 py-3.5 border-t border-[#242424] bg-[#0B0B0B] flex items-center justify-between gap-3 shrink-0">
+          <span className="text-[11px] text-zinc-400 truncate">
+            © {new Date().getFullYear()} MONEY PAY · suporte@usemoneypay.site
           </span>
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 rounded-lg bg-[#0A192F] dark:bg-emerald-600 text-white text-xs font-semibold hover:opacity-90 transition whitespace-nowrap"
+            className="px-4 py-2 rounded-lg bg-white text-black text-xs font-bold hover:bg-zinc-200 transition whitespace-nowrap"
           >
             Fechar
           </button>
@@ -338,14 +329,13 @@ export const LegalDocumentsView: React.FC<LegalDocumentsViewProps> = ({
   onSelectDoc,
   onBack,
 }) => {
-  const { theme, toggleTheme } = useApp();
   const doc = LEGAL_DOCUMENTS[activeDoc];
   const ActiveIcon = doc.icon;
 
   return (
-    <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-[#07111F] text-slate-900 dark:text-slate-100">
+    <div className="min-h-screen flex flex-col bg-black text-white">
       {/* Public Institutional Header */}
-      <header className="sticky top-0 z-30 h-16 bg-white/95 dark:bg-[#07111F]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800">
+      <header className="sticky top-0 z-30 h-16 bg-black/95 backdrop-blur-md border-b border-[#1E1E1E]">
         <div className="max-w-5xl mx-auto h-full px-6 flex items-center justify-between gap-4">
           <div className="flex items-center gap-4 min-w-0">
             <a
@@ -356,27 +346,19 @@ export const LegalDocumentsView: React.FC<LegalDocumentsViewProps> = ({
               }}
               className="shrink-0"
             >
-              <BrandLogo />
+              <BrandLogo inverted />
             </a>
-            <span className="hidden sm:inline-block h-5 w-px bg-slate-200 dark:bg-slate-800" />
-            <span className="hidden sm:inline-block text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
-              Portal Legal Europeu &amp; Conformidade
+            <span className="hidden sm:inline-block h-5 w-px bg-[#262626]" />
+            <span className="hidden sm:inline-block text-xs font-medium text-zinc-400 truncate">
+              Portal Legal &amp; Conformidade · usemoneypay.site
             </span>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={toggleTheme}
-              aria-label="Alternar tema"
-              className="p-2 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
-            >
-              {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            </button>
-            <button
-              type="button"
               onClick={onBack}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0A192F] dark:bg-emerald-600 text-white text-xs font-semibold hover:opacity-90 transition whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white text-black text-xs font-bold hover:bg-zinc-200 transition whitespace-nowrap"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               Voltar à plataforma
@@ -388,7 +370,7 @@ export const LegalDocumentsView: React.FC<LegalDocumentsViewProps> = ({
       <main className="flex-1 max-w-5xl w-full mx-auto px-6 py-10 sm:py-12 space-y-8">
         {/* Document Tabs */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="inline-flex flex-wrap gap-1.5 p-1 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0A192F]">
+          <div className="inline-flex flex-wrap gap-1.5 p-1 rounded-xl border border-[#262626] bg-[#141414]">
             {DOC_ORDER.map((id) => {
               const item = LEGAL_DOCUMENTS[id];
               const Icon = item.icon;
@@ -403,8 +385,8 @@ export const LegalDocumentsView: React.FC<LegalDocumentsViewProps> = ({
                   }}
                   className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition whitespace-nowrap ${
                     isActive
-                      ? 'bg-[#0A192F] text-white dark:bg-emerald-600'
-                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      ? 'bg-white text-black'
+                      : 'text-zinc-400 hover:text-white hover:bg-[#1E1E1E]'
                   }`}
                 >
                   <Icon className="w-3.5 h-3.5" />
@@ -413,26 +395,26 @@ export const LegalDocumentsView: React.FC<LegalDocumentsViewProps> = ({
               );
             })}
           </div>
-          <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            RGPD (UE) 2016/679 · Acesso público
+          <span className="text-xs font-medium text-zinc-400">
+            usemoneypay.site · Documentação Oficial
           </span>
         </div>
 
         {/* Active Legal Document Article */}
-        <article className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0A192F] overflow-hidden shadow-xs">
-          <div className="px-6 sm:px-10 py-8 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#07111F]/60">
+        <article className="rounded-2xl border border-[#262626] bg-[#141414] overflow-hidden shadow-xl">
+          <div className="px-6 sm:px-10 py-8 border-b border-[#242424] bg-[#0D0D0D]">
             <div className="flex items-start gap-4">
-              <div className="w-11 h-11 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-900 flex items-center justify-center text-emerald-700 dark:text-emerald-400 shrink-0">
+              <div className="w-11 h-11 rounded-xl bg-[#1C1C1C] border border-[#2A2A2A] flex items-center justify-center text-emerald-400 shrink-0">
                 <ActiveIcon className="w-5 h-5" />
               </div>
               <div className="space-y-1.5 min-w-0">
-                <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
-                  Última atualização: {doc.updatedAt} · Lisboa / União Europeia
+                <p className="text-xs font-semibold text-emerald-400">
+                  Última atualização: {doc.updatedAt} · usemoneypay.site
                 </p>
-                <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#0A192F] dark:text-white leading-tight">
+                <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white leading-tight">
                   {doc.title}
                 </h1>
-                <p className="text-sm text-slate-600 dark:text-slate-400">
+                <p className="text-sm text-zinc-400">
                   {doc.subtitle}
                 </p>
               </div>
@@ -440,27 +422,27 @@ export const LegalDocumentsView: React.FC<LegalDocumentsViewProps> = ({
           </div>
 
           <div className="px-6 sm:px-10 py-8 space-y-8">
-            <p className="text-sm sm:text-base text-slate-700 dark:text-slate-200 leading-relaxed">
+            <p className="text-sm sm:text-base text-zinc-200 leading-relaxed">
               {doc.intro}
             </p>
 
-            <div className="divide-y divide-slate-200 dark:divide-slate-800 border-t border-slate-200 dark:border-slate-800">
+            <div className="divide-y divide-[#222222] border-t border-[#222222]">
               {doc.sections.map((section, idx) => (
                 <section key={section.title} className="py-6 first:pt-6 last:pb-0 space-y-2">
-                  <h2 className="font-display text-base sm:text-lg font-semibold text-[#0A192F] dark:text-white flex items-baseline gap-2.5">
-                    <span className="font-mono text-xs font-bold text-emerald-600 dark:text-emerald-400">
+                  <h2 className="font-display text-base sm:text-lg font-semibold text-white flex items-baseline gap-2.5">
+                    <span className="font-mono text-xs font-bold text-emerald-400">
                       {String(idx + 1).padStart(2, '0')}
                     </span>
                     <span>{section.title}</span>
                   </h2>
-                  <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed pl-7">
+                  <p className="text-sm text-zinc-400 leading-relaxed pl-7">
                     {section.body}
                     {section.contactEmail && (
                       <>
                         {' '}
                         <a
                           href={`mailto:${section.contactEmail}`}
-                          className="inline-flex items-center gap-1 font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
+                          className="inline-flex items-center gap-1 font-semibold text-emerald-400 hover:underline"
                         >
                           <Mail className="w-3.5 h-3.5" />
                           {section.contactEmail}
@@ -473,24 +455,24 @@ export const LegalDocumentsView: React.FC<LegalDocumentsViewProps> = ({
               ))}
             </div>
 
-            <div className="pt-6 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
+            <div className="pt-6 border-t border-[#242424] flex flex-wrap items-center justify-between gap-4 text-xs text-zinc-400">
               <span>
-                Suporte, proteção de dados RGPD ou conformidade:{' '}
+                Suporte, proteção de dados e conformidade:{' '}
                 <a
-                  href="mailto:support@moneypay.eu"
-                  className="font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
+                  href="mailto:suporte@usemoneypay.site"
+                  className="font-semibold text-emerald-400 hover:underline"
                 >
-                  support@moneypay.eu
+                  suporte@usemoneypay.site
                 </a>
               </span>
-              <span className="font-mono">{doc.route}</span>
+              <span className="font-mono text-zinc-500">{doc.route}</span>
             </div>
           </div>
         </article>
       </main>
 
-      <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#050C17]">
-        <div className="max-w-5xl mx-auto px-6 py-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
+      <footer className="border-t border-[#1E1E1E] bg-black">
+        <div className="max-w-5xl mx-auto px-6 py-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs text-zinc-400">
           <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
             {DOC_ORDER.map((id) => (
               <a
@@ -500,15 +482,15 @@ export const LegalDocumentsView: React.FC<LegalDocumentsViewProps> = ({
                   e.preventDefault();
                   onSelectDoc(id);
                 }}
-                className={`hover:text-[#0A192F] dark:hover:text-white transition ${
-                  id === activeDoc ? 'font-semibold text-emerald-700 dark:text-emerald-400' : ''
+                className={`hover:text-white transition ${
+                  id === activeDoc ? 'font-semibold text-emerald-400' : ''
                 }`}
               >
                 {LEGAL_DOCUMENTS[id].shortLabel}
               </a>
             ))}
           </div>
-          <span>© {new Date().getFullYear()} MONEY PAY · União Europeia</span>
+          <span>© {new Date().getFullYear()} MONEY PAY · usemoneypay.site</span>
         </div>
       </footer>
     </div>

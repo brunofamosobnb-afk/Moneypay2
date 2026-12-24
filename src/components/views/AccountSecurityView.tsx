@@ -729,32 +729,40 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({ onNavi
           </div>
         </section>
 
-        <section className="rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-6 space-y-3">
+        <section className="rounded-2xl bg-[#141414] border border-[#262626] p-6 space-y-3">
           <div className="flex items-center gap-2">
-            <FileText className="w-4 h-4 text-emerald-600" />
-            <h2 className="font-display text-base font-semibold text-[#0A192F] dark:text-white">
-              Termos Legais &amp; Privacidade
+            <FileText className="w-4 h-4 text-emerald-400" />
+            <h2 className="font-display text-base font-semibold text-white">
+              Termos Legais, Privacidade &amp; AML
             </h2>
           </div>
-          <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-            Consulte as condições oficiais de utilização, proteção de dados encriptados, regras de transações cripto, P2P Escrow e verificação KYC/AML.
+          <p className="text-xs text-zinc-400 leading-relaxed">
+            Consulte as políticas oficiais de <strong className="text-white">usemoneypay.site</strong> sobre conta multimoeda, P2P Escrow, proteção de dados no Firebase, quarentena de cartão e conformidade AML/KYC.
           </p>
-          <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+          <div className="grid sm:grid-cols-3 gap-2.5 pt-1">
             <button
               type="button"
               onClick={() => openLegalDoc('termos')}
-              className="flex-1 inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold text-[#0A192F] dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+              className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl border border-[#262626] bg-[#1C1C1C] text-xs font-semibold text-white hover:bg-[#242424] transition"
             >
-              <FileText className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-              <span>Termos e Condições de Uso</span>
+              <FileText className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span>Termos de Uso</span>
             </button>
             <button
               type="button"
               onClick={() => openLegalDoc('privacidade')}
-              className="flex-1 inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold text-[#0A192F] dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+              className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl border border-[#262626] bg-[#1C1C1C] text-xs font-semibold text-white hover:bg-[#242424] transition"
             >
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-              <span>Política de Privacidade &amp; KYC/AML</span>
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span>Política de Privacidade</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openLegalDoc('aml')}
+              className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl border border-[#262626] bg-[#1C1C1C] text-xs font-semibold text-white hover:bg-[#242424] transition"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span>Política AML &amp; KYC</span>
             </button>
           </div>
         </section>

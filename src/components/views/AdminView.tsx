@@ -67,6 +67,7 @@ import {
   TicketStatus,
   TransactionRecord,
   TransactionStatus,
+  WalletCurrency,
 } from '../../types';
 import { STAFF_PERMISSIONS, STAFF_ROLES } from '../../lib/constants';
 import { AdminIntegrationsTab } from './AdminIntegrationsTab';
@@ -142,6 +143,7 @@ export const AdminView: React.FC = () => {
     adminToggleAccountFreeze,
     adminFraudBalanceAction,
     adminFraudSeizureAction,
+    adminAdjustUserBalance,
     adminRequestTreasuryWithdrawal,
     adminUpdateTreasuryStatus,
     resolveP2PDispute,
@@ -273,6 +275,15 @@ export const AdminView: React.FC = () => {
   const [savingQuarantine, setSavingQuarantine] = useState(false);
   const [quarantineFeedback, setQuarantineFeedback] = useState<{ ok: boolean; note: string } | null>(null);
   const [fraudSeizureConfirm, setFraudSeizureConfirm] = useState(false);
+
+  // Admin Balance Adjustment ("Creditar / Ajustar Saldo") modal state
+  const [adjustBalanceUid, setAdjustBalanceUid] = useState<string | null>(null);
+  const [adjustCurrencyDraft, setAdjustCurrencyDraft] = useState<WalletCurrency>('USDT');
+  const [adjustModeDraft, setAdjustModeDraft] = useState<'credit' | 'debit'>('credit');
+  const [adjustAmountDraft, setAdjustAmountDraft] = useState<string>('');
+  const [adjustReasonDraft, setAdjustReasonDraft] = useState<string>('');
+  const [adjustBusy, setAdjustBusy] = useState<boolean>(false);
+  const [adjustFeedback, setAdjustFeedback] = useState<{ ok: boolean; note: string } | null>(null);
 
   // P2P Disputes & Lifestyle Admin state
   const [selectedDisputeOrderId, setSelectedDisputeOrderId] = useState<string | null>(null);
@@ -1357,6 +1368,11 @@ export const AdminView: React.FC = () => {
                               placeholder={tx.proofNote || tx.iban || 'TXID'}
                               className="w-36 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#07111F] font-mono text-[11px]"
                             />
+                            {(tx.proofNote || tx.destinationAddress || tx.iban || tx.beneficiaryName) && (
+                              <p className="text-[10px] text-slate-500 max-w-[220px] break-words">
+                                {[tx.proofNote, tx.beneficiaryName, tx.iban, tx.destinationAddress].filter(Boolean).join(' · ')}
+                              </p>
+                            )}
                             {tx.proofUrl && (
                               <a
                                 href={tx.proofUrl}
@@ -1381,7 +1397,11 @@ export const AdminView: React.FC = () => {
                           </button>
                           {canManageTx && tx.status !== 'completed' && tx.status !== 'cancelled' && (
                             <button onClick={() => handleTxAction(tx, 'completed')} className="text-emerald-700 dark:text-emerald-400 font-semibold hover:underline">
-                              Concluir
+                              {tx.type === 'deposit' || tx.type === 'buy_crypto'
+                                ? 'Aprovar Depósito'
+                                : tx.type.startsWith('withdrawal_')
+                                ? 'Confirmar Saque'
+                                : 'Concluir'}
                             </button>
                           )}
                           {canManageTx && (tx.status === 'pending' || tx.status === 'under_review' || tx.status === 'processing') && (
@@ -1802,6 +1822,24 @@ export const AdminView: React.FC = () => {
                             <ShieldAlert className={`w-3.5 h-3.5 ${u.accountFrozen ? 'text-white' : 'text-amber-600 dark:text-amber-400'}`} />
                             <span>Segurança &amp; Anti-Fraude</span>
                           </button>
+
+                          {(isSuperAdmin || canManageTx) && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAdjustBalanceUid(u.uid);
+                                setAdjustCurrencyDraft('USDT');
+                                setAdjustModeDraft('credit');
+                                setAdjustAmountDraft('');
+                                setAdjustReasonDraft('');
+                                setAdjustFeedback(null);
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:hover:bg-emerald-950/70 text-emerald-800 dark:text-emerald-200 text-xs font-bold transition"
+                            >
+                              <Wallet className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                              <span>Creditar / Ajustar Saldo</span>
+                            </button>
+                          )}
 
                           {u.accountFrozen && (
                             <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-red-100 dark:bg-red-950 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900">
@@ -4042,6 +4080,196 @@ export const AdminView: React.FC = () => {
                   </div>
                 </div>
               </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* MODAL: Creditar / Ajustar Saldo do Cliente */}
+      {(() => {
+        if (!adjustBalanceUid) return null;
+        const targetUser = allUsers.find((usr) => usr.uid === adjustBalanceUid);
+        if (!targetUser) return null;
+        const currentAvail = getWalletBalance(targetUser, adjustCurrencyDraft);
+
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs"
+            onClick={() => setAdjustBalanceUid(null)}
+          >
+            <div
+              className="w-full max-w-lg rounded-2xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#07111F]">
+                <div className="flex items-center gap-2.5">
+                  <Wallet className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
+                  <div>
+                    <h3 className="font-display text-sm font-bold text-[#0A192F] dark:text-white">
+                      Creditar / Ajustar Saldo — {targetUser.fullName}
+                    </h3>
+                    <p className="text-[11px] text-slate-500 font-mono">
+                      {targetUser.email} · ID: {targetUser.uid}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAdjustBalanceUid(null)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-slate-800"
+                  aria-label="Fechar modal"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const numericAmt = Number(adjustAmountDraft.replace(/,/g, '.'));
+                  if (!Number.isFinite(numericAmt) || numericAmt <= 0) {
+                    setAdjustFeedback({ ok: false, note: 'Insira um montante positivo válido.' });
+                    return;
+                  }
+                  const signedAmount = adjustModeDraft === 'credit' ? numericAmt : -numericAmt;
+                  setAdjustBusy(true);
+                  setAdjustFeedback(null);
+                  try {
+                    const res = await adminAdjustUserBalance({
+                      targetUid: targetUser.uid,
+                      currency: adjustCurrencyDraft,
+                      amount: signedAmount,
+                      reason: adjustReasonDraft,
+                    });
+                    setAdjustFeedback(res);
+                    if (res.ok) {
+                      setAdjustAmountDraft('');
+                      setAdjustReasonDraft('');
+                    }
+                  } finally {
+                    setAdjustBusy(false);
+                  }
+                }}
+                className="p-5 space-y-4 text-xs"
+              >
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#07111F] border border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                  <span className="text-slate-500">Saldo disponível em {adjustCurrencyDraft}:</span>
+                  <span className="font-mono font-bold text-sm text-[#0A192F] dark:text-white">
+                    {currentAvail.toFixed(adjustCurrencyDraft === 'BTC' ? 6 : adjustCurrencyDraft === 'AOA' ? 0 : 2)} {adjustCurrencyDraft}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAdjustModeDraft('credit');
+                      setAdjustFeedback(null);
+                    }}
+                    className={`py-2.5 rounded-xl border font-bold transition ${
+                      adjustModeDraft === 'credit'
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    Creditar Saldo (+)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAdjustModeDraft('debit');
+                      setAdjustFeedback(null);
+                    }}
+                    className={`py-2.5 rounded-xl border font-bold transition ${
+                      adjustModeDraft === 'debit'
+                        ? 'bg-red-600 text-white border-red-600'
+                        : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    Debitar Saldo (-)
+                  </button>
+                </div>
+
+                <div className="grid sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">Moeda</label>
+                    <select
+                      value={adjustCurrencyDraft}
+                      onChange={(e) => setAdjustCurrencyDraft(e.target.value as WalletCurrency)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#07111F] font-mono text-xs"
+                    >
+                      {(['AOA', 'EUR', 'USD', 'USDT', 'USDC', 'BTC', 'ETH', 'GBP'] as WalletCurrency[]).map((c) => (
+                        <option key={c} value={c}>{c}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">Montante</label>
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      required
+                      value={adjustAmountDraft}
+                      onChange={(e) => setAdjustAmountDraft(e.target.value)}
+                      placeholder="0.00"
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#07111F] font-mono text-xs"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    Motivo obrigatório (registado no Ledger e Auditoria)
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={220}
+                    value={adjustReasonDraft}
+                    onChange={(e) => setAdjustReasonDraft(e.target.value)}
+                    placeholder="Ex.: Crédito de liquidação manual / Correção contabilística..."
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#07111F] text-xs"
+                  />
+                </div>
+
+                {adjustFeedback && (
+                  <div
+                    className={`p-3 rounded-xl border text-xs font-medium ${
+                      adjustFeedback.ok
+                        ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
+                        : 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800 text-red-800 dark:text-red-200'
+                    }`}
+                  >
+                    {adjustFeedback.note}
+                  </div>
+                )}
+
+                <div className="flex items-center justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setAdjustBalanceUid(null)}
+                    className="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold"
+                  >
+                    Fechar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={adjustBusy}
+                    className={`px-4 py-2 rounded-lg text-white text-xs font-bold disabled:opacity-50 ${
+                      adjustModeDraft === 'credit'
+                        ? 'bg-emerald-600 hover:bg-emerald-500'
+                        : 'bg-red-600 hover:bg-red-500'
+                    }`}
+                  >
+                    {adjustBusy
+                      ? 'A aplicar...'
+                      : adjustModeDraft === 'credit'
+                      ? 'Confirmar Crédito'
+                      : 'Confirmar Débito'}
+                  </button>
+                </div>
+              </form>
             </div>
           </div>
         );

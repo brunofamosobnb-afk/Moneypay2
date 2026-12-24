@@ -84,7 +84,7 @@ Base de conhecimento oficial:
 5. MONEY PAY Pay: transferências internas instantâneas sem taxas com PIN de 6 dígitos.
 6. Mercado P2P com Escrow automático (cronómetro de 15 min) e resolução de disputas.
 7. Simple Earn & Crédito Cripto.
-8. Jurisdição Europeia / Internacional (RGPD Regulamento (UE) 2016/679, AMLD, contacto support@moneypay.eu).
+8. Plataforma oficial usemoneypay.site, conformidade AML/KYC, quarentena preventiva de cartão e contacto oficial suporte@usemoneypay.site.
 Nunca peças palavras-passe, códigos 2FA, PIN ou PAN/CVV completos. Para análise manual, indica a aba "Atendimento Humano (Tickets)".`;
 
 const ADMIN_SYSTEM_INSTRUCTION = `És o Copiloto IA Admin exclusivo do Super Administrador da MONEY PAY.

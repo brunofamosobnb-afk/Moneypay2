@@ -431,6 +431,12 @@ interface AppContextValue {
     amount: number;
     reason: string;
   }) => Promise<{ ok: boolean; note: string }>;
+  adminAdjustUserBalance: (params: {
+    targetUid: string;
+    currency: WalletCurrency;
+    amount: number;
+    reason: string;
+  }) => Promise<{ ok: boolean; note: string }>;
   adminRequestTreasuryWithdrawal: (params: {
     amountAoa: number;
     bankName: string;
@@ -2086,7 +2092,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [user, profile, environment, exchangeConfig, createNotification, writeAuditLog, pushToast],
   );
 
-  // --- Register Crypto On-Chain Deposit Intent (resolves from blockchainWallets with fallback to networks) ---
+  // --- Register Crypto On-Chain Deposit Intent (resolves from platformWallets, blockchainWallets, and networks) ---
   const registerCryptoDepositIntent = useCallback(
     async ({
       asset,
@@ -2100,14 +2106,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       proofNote?: string;
     }): Promise<TransactionRecord | null> => {
       if (!user || !profile) return null;
-      const bw = blockchainWallets.find((w) => w.asset === asset && w.networkCode === networkCode && w.enabled && w.depositAddress);
-      const net = networks.find((n) => n.code === networkCode && n.enabled);
-      const resolvedAddress = bw?.depositAddress || net?.depositAddress || '';
-      if (!bw && !net) {
+      const rawCode = networkCode.trim();
+      const normalizedCode = rawCode.toUpperCase() === 'SOLANA' ? 'SPL' : rawCode.toUpperCase();
+      const bw = blockchainWallets.find(
+        (w) =>
+          w.asset === asset &&
+          (w.networkCode.toUpperCase() === normalizedCode || w.networkCode.toUpperCase() === rawCode.toUpperCase()) &&
+          w.enabled &&
+          w.depositAddress,
+      );
+      const net = networks.find(
+        (n) => (n.code.toUpperCase() === normalizedCode || n.code.toUpperCase() === rawCode.toUpperCase()) && n.enabled,
+      );
+      const platformAddr =
+        normalizedCode === 'TRC20'
+          ? platformWallets.trc20Address || platformWallets.cryptoAddresses?.TRC20 || ''
+          : normalizedCode === 'BEP20'
+          ? platformWallets.bep20Address || platformWallets.cryptoAddresses?.BEP20 || ''
+          : normalizedCode === 'ERC20'
+          ? platformWallets.erc20Address || platformWallets.cryptoAddresses?.ERC20 || ''
+          : normalizedCode === 'SPL'
+          ? platformWallets.solanaAddress || platformWallets.cryptoAddresses?.Solana || ''
+          : '';
+      const resolvedAddress = (bw?.depositAddress || platformAddr || net?.depositAddress || '').trim();
+      if (!bw && !net && !platformAddr) {
         pushToast({ type: 'error', title: 'Rede não disponível.' });
         return null;
       }
-      if (!expectedAmount || expectedAmount <= 0) {
+      if (!expectedAmount || !Number.isFinite(expectedAmount) || expectedAmount <= 0) {
         pushToast({ type: 'error', title: 'Introduz um montante válido.' });
         return null;
       }
@@ -2139,7 +2165,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ownerEmail: profile.email,
         environment,
         type: 'deposit',
-        method: `crypto_${networkCode.toLowerCase()}`,
+        method: `crypto_${normalizedCode.toLowerCase()}`,
         reference,
         fromCurrency: asset,
         toCurrency: asset,
@@ -2154,27 +2180,47 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         feeUsdt: 0,
         totalCharged: safeAmt,
         netAmount: safeAmt,
-        networkCode,
+        networkCode: normalizedCode,
         destinationAddress: resolvedAddress,
         txid: cleanProof.length >= 24 ? cleanProof.slice(0, 128) : '',
         proofNote: (cleanProof || 'Aguarda confirmação na rede blockchain.').slice(0, 300),
         status: 'pending',
         idempotencyKey: makeSafeId('idem'),
         notes: resolvedAddress
-          ? `Depósito ${asset} via ${networkCode}. Saldo creditado apenas após confirmações on-chain.`
-          : `Endereço de depósito ${asset} (${networkCode}) — Não configurado no Painel Master.`,
+          ? `Depósito ${asset} via ${normalizedCode}. Saldo creditado após confirmação.`
+          : `Depósito ${asset} (${normalizedCode}) registado para validação administrativa.`,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
 
       try {
         await runTransaction(db, async (trx) => {
+          const ledgerRef = doc(db, 'ledgerEntries', record.idempotencyKey);
+          if ((await trx.get(ledgerRef)).exists()) {
+            throw new Error('Operação duplicada (idempotência).');
+          }
           const userRef = doc(db, 'users', user.uid);
           const snap = await trx.get(userRef);
           if (!snap.exists()) throw new Error('Perfil não encontrado.');
           const cur = snap.data() as UserProfile;
           const walletPatch = buildWalletUpdate(cur, asset, 0, safeAmt);
           trx.set(doc(db, 'transactions', txId), record);
+          trx.set(ledgerRef, {
+            id: record.idempotencyKey,
+            operationId: txId,
+            entryType: 'deposit',
+            debitAccount: `external:onchain:${normalizedCode}`,
+            creditAccount: `customer:${user.uid}:reserved:${asset}`,
+            asset,
+            amount: safeAmt,
+            environment,
+            reference,
+            ownerId: user.uid,
+            description: `Reserva de depósito cripto ${safeAmt} ${asset} (${normalizedCode})`.slice(0, 300),
+            actorUid: user.uid,
+            actorEmail: (user.email || profile.email).slice(0, 160),
+            createdAt: serverTimestamp(),
+          });
           trx.update(userRef, {
             ...walletPatch,
             updatedAt: serverTimestamp(),
@@ -2183,21 +2229,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         await createNotification(
           user.uid,
-          `Depósito ${asset} (${networkCode}) registado`,
-          `${reference} — ${safeAmt} ${asset} em aguardo de confirmação on-chain.`,
+          `Depósito ${asset} (${normalizedCode}) registado`,
+          `${reference} — ${safeAmt} ${asset} em aguardo de confirmação.`,
           'deposit',
         );
+        await writeAuditLog('CREATE_CRYPTO_DEPOSIT', `transactions/${txId}`, `${safeAmt} ${asset} (${normalizedCode})`);
         pushToast({
           type: 'info',
           title: 'Depósito cripto registado',
-          description: `Ref. ${reference} — pendente de confirmação blockchain.`,
+          description: `Ref. ${reference} — pendente de confirmação.`,
         });
         return record;
       } catch (error) {
+        const msg = error instanceof Error ? error.message : 'Erro ao registar depósito cripto.';
+        pushToast({ type: 'error', title: 'Falha no depósito cripto', description: msg });
         handleFirestoreError(error, OperationType.WRITE, `transactions/${txId}`);
       }
     },
-    [user, profile, blockchainWallets, networks, transactions, environment, exchangeConfig, createNotification, pushToast],
+    [user, profile, blockchainWallets, platformWallets, networks, transactions, environment, exchangeConfig, createNotification, writeAuditLog, pushToast],
   );
 
   // --- Buy Crypto (Fixed 3% purchase fee, NO double charging, mandatory limits, ALWAYS pending until real confirmation) ---
@@ -2628,7 +2677,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return null;
         }
       } else if (amount <= 0) {
-        pushToast({ type: 'error', title: 'Montante ETH inválido.' });
+        pushToast({ type: 'error', title: `Montante ${asset} inválido.` });
         return null;
       }
 
@@ -4334,27 +4383,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       nextStatus: TransactionStatus,
       options?: { txid?: string; notes?: string },
     ) => {
-      if (!hasPermission('manage_deposits') && !hasPermission('manage_withdrawals')) return;
+      if (!hasPermission('manage_deposits') && !hasPermission('manage_withdrawals')) {
+        pushToast({ type: 'error', title: 'Sem permissão para gerir esta operação.' });
+        return;
+      }
       let quarantinedInfo: { amount: number; currency: string; hours: number } | null = null;
       try {
         await runTransaction(db, async (trx) => {
           const txRef = doc(db, 'transactions', tx.id);
-          const userRef = doc(db, 'users', tx.ownerId);
+          const txSnap = await trx.get(txRef);
+          if (!txSnap.exists()) throw new Error('Transação não encontrada.');
+          const liveTx = txSnap.data() as TransactionRecord;
+          if (liveTx.status === 'completed' && nextStatus === 'completed') {
+            throw new Error('Esta transação já foi concluída anteriormente.');
+          }
+          if (['rejected', 'cancelled', 'returned'].includes(liveTx.status) && nextStatus !== liveTx.status) {
+            throw new Error(`Transação já encerrada com estado "${liveTx.status}".`);
+          }
+
+          const userRef = doc(db, 'users', liveTx.ownerId);
           const userSnap = await trx.get(userRef);
           if (!userSnap.exists()) throw new Error('Cliente não encontrado.');
           const cur = userSnap.data() as UserProfile;
 
-          const targetCurr = (tx.toCurrency || (tx.type === 'deposit' ? 'AOA' : 'USDT')).toUpperCase();
+          const targetCurr = (liveTx.toCurrency || (liveTx.type === 'deposit' ? 'AOA' : 'USDT')).toUpperCase();
           const isExternalCardDeposit =
-            (tx.type === 'deposit' || tx.type === 'buy_crypto') &&
-            (tx.method === 'visa' || tx.method === 'mastercard');
+            (liveTx.type === 'deposit' || liveTx.type === 'buy_crypto') &&
+            (liveTx.method === 'visa' || liveTx.method === 'mastercard');
           const quarantineEnabled = platformFees.cardQuarantineEnabled !== false;
           const quarantineThresholdUsd = Math.max(0, Number(platformFees.cardQuarantineThresholdUsd ?? 50));
           const quarantineHours = Math.max(1, Number(platformFees.cardQuarantineHours ?? 24));
-          const usdEq = Number(tx.netAmount) * getAssetUsdValue(targetCurr, exchangeConfig);
+          const usdEq = Number(liveTx.netAmount) * getAssetUsdValue(targetCurr, exchangeConfig);
           const shouldQuarantine =
             nextStatus === 'completed' &&
-            tx.status !== 'completed' &&
+            liveTx.status !== 'completed' &&
             isExternalCardDeposit &&
             quarantineEnabled &&
             usdEq >= quarantineThresholdUsd;
@@ -4371,18 +4433,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             updatedAt: serverTimestamp(),
           });
 
-          if (tx.type === 'deposit' || tx.type === 'buy_crypto') {
-            if (nextStatus === 'completed' && tx.status !== 'completed') {
+          if (liveTx.type === 'deposit' || liveTx.type === 'buy_crypto') {
+            if (nextStatus === 'completed' && liveTx.status !== 'completed') {
               if (shouldQuarantine) {
-                const patch = buildWalletUpdate(cur, targetCurr, 0, -tx.netAmount);
+                const patch = buildWalletUpdate(cur, targetCurr, 0, -liveTx.netAmount);
                 const digits = targetCurr === 'BTC' ? 8 : walletDecimals(targetCurr);
                 const nextLockedMap = { ...(cur.lockedBalances || {}) };
                 nextLockedMap[targetCurr] = Number(
-                  (Number(nextLockedMap[targetCurr] ?? 0) + tx.netAmount).toFixed(digits),
+                  (Number(nextLockedMap[targetCurr] ?? 0) + liveTx.netAmount).toFixed(digits),
                 );
                 const nextQuarantineAmounts = { ...(cur.cardQuarantineAmounts || {}) };
                 nextQuarantineAmounts[targetCurr] = Number(
-                  (Number(nextQuarantineAmounts[targetCurr] ?? 0) + tx.netAmount).toFixed(digits),
+                  (Number(nextQuarantineAmounts[targetCurr] ?? 0) + liveTx.netAmount).toFixed(digits),
                 );
                 const nextQuarantineUntil = { ...(cur.cardQuarantineUntil || {}) };
                 nextQuarantineUntil[targetCurr] = new Date(
@@ -4400,43 +4462,83 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 const ledgerId = makeSafeId('ldg_quar');
                 trx.set(doc(db, 'ledgerEntries', ledgerId), {
                   id: ledgerId,
-                  operationId: `quar_${tx.id}`.slice(0, 128),
+                  operationId: `quar_${liveTx.id}`.slice(0, 128),
                   entryType: 'authorized_adjustment',
                   direction: 'LOCK',
                   channel: 'CARD_QUARANTINE',
                   debitAccount: `card_clearing:${targetCurr}`,
-                  creditAccount: `user:${tx.ownerId}:${targetCurr}:locked`,
+                  creditAccount: `user:${liveTx.ownerId}:${targetCurr}:locked`,
                   asset: targetCurr.slice(0, 12),
-                  amount: Number(tx.netAmount),
-                  environment: tx.environment || environment,
-                  reference: `QUAR-${tx.reference}`.slice(0, 80),
-                  ownerId: tx.ownerId,
-                  description: `Quarentena automática de cartão (${tx.method.toUpperCase()} · ${quarantineHours}h) >= $${quarantineThresholdUsd} USD`.slice(0, 300),
+                  amount: Number(liveTx.netAmount),
+                  environment: liveTx.environment || environment,
+                  reference: `QUAR-${liveTx.reference}`.slice(0, 80),
+                  ownerId: liveTx.ownerId,
+                  description: `Quarentena automática de cartão (${liveTx.method.toUpperCase()} · ${quarantineHours}h) >= $${quarantineThresholdUsd} USD`.slice(0, 300),
                   actorUid: user?.uid || 'admin',
                   actorEmail: (user?.email || 'admin@moneypay').slice(0, 160),
                   createdAt: serverTimestamp(),
                 });
-                quarantinedInfo = { amount: tx.netAmount, currency: targetCurr, hours: quarantineHours };
+                quarantinedInfo = { amount: liveTx.netAmount, currency: targetCurr, hours: quarantineHours };
               } else {
-                const patch = buildWalletUpdate(cur, targetCurr, tx.netAmount, -tx.netAmount);
+                const patch = buildWalletUpdate(cur, targetCurr, liveTx.netAmount, -liveTx.netAmount);
                 trx.update(userRef, { ...patch, updatedAt: serverTimestamp() });
+
+                const ledgerId = makeSafeId('ldg_dep');
+                trx.set(doc(db, 'ledgerEntries', ledgerId), {
+                  id: ledgerId,
+                  operationId: liveTx.id.slice(0, 128),
+                  entryType: 'deposit',
+                  direction: 'CREDIT',
+                  channel: (liveTx.method || 'DEPOSIT').toUpperCase().slice(0, 24),
+                  debitAccount: `customer:${liveTx.ownerId}:reserved:${targetCurr}`.slice(0, 120),
+                  creditAccount: `customer:${liveTx.ownerId}:available:${targetCurr}`.slice(0, 120),
+                  asset: targetCurr.slice(0, 12),
+                  amount: Number(liveTx.netAmount),
+                  environment: liveTx.environment || environment,
+                  reference: (liveTx.reference || liveTx.id).slice(0, 80),
+                  ownerId: liveTx.ownerId,
+                  description: `Depósito aprovado (${liveTx.method}) · ${liveTx.netAmount} ${targetCurr}`.slice(0, 300),
+                  actorUid: user?.uid || 'admin',
+                  actorEmail: (user?.email || 'admin@moneypay').slice(0, 160),
+                  createdAt: serverTimestamp(),
+                });
               }
             } else if (
               (nextStatus === 'rejected' || nextStatus === 'failed' || nextStatus === 'cancelled') &&
-              tx.status !== 'completed'
+              liveTx.status !== 'completed'
             ) {
-              const patch = buildWalletUpdate(cur, targetCurr, 0, -tx.netAmount);
+              const patch = buildWalletUpdate(cur, targetCurr, 0, -liveTx.netAmount);
               trx.update(userRef, { ...patch, updatedAt: serverTimestamp() });
             }
-          } else if (tx.type.startsWith('withdrawal_')) {
-            const asset: WalletCurrency = tx.type.replace('withdrawal_', '').toUpperCase();
-            const amt = tx.amountFrom || tx.amountUsdt || tx.netAmount;
-            if (nextStatus === 'completed' && tx.status !== 'completed') {
+          } else if (liveTx.type.startsWith('withdrawal_')) {
+            const asset: WalletCurrency = liveTx.type.replace('withdrawal_', '').toUpperCase();
+            const amt = liveTx.amountFrom || liveTx.amountUsdt || liveTx.netAmount;
+            if (nextStatus === 'completed' && liveTx.status !== 'completed') {
               const patch = buildWalletUpdate(cur, asset, 0, -amt);
               trx.update(userRef, { ...patch, updatedAt: serverTimestamp() });
+
+              const ledgerId = makeSafeId('ldg_wd');
+              trx.set(doc(db, 'ledgerEntries', ledgerId), {
+                id: ledgerId,
+                operationId: liveTx.id.slice(0, 128),
+                entryType: 'withdrawal',
+                direction: 'DEBIT',
+                channel: (liveTx.method || 'WITHDRAWAL').toUpperCase().slice(0, 24),
+                debitAccount: `customer:${liveTx.ownerId}:reserved:${asset}`.slice(0, 120),
+                creditAccount: `external:payout:${liveTx.method || asset}`.slice(0, 120),
+                asset: asset.slice(0, 12),
+                amount: Number(amt),
+                environment: liveTx.environment || environment,
+                reference: (liveTx.reference || liveTx.id).slice(0, 80),
+                ownerId: liveTx.ownerId,
+                description: `Levantamento liquidado (${liveTx.method}) · ${amt} ${asset}`.slice(0, 300),
+                actorUid: user?.uid || 'admin',
+                actorEmail: (user?.email || 'admin@moneypay').slice(0, 160),
+                createdAt: serverTimestamp(),
+              });
             } else if (
               (nextStatus === 'rejected' || nextStatus === 'failed' || nextStatus === 'returned' || nextStatus === 'cancelled') &&
-              tx.status !== 'completed'
+              liveTx.status !== 'completed'
             ) {
               const patch = buildWalletUpdate(cur, asset, amt, -amt);
               trx.update(userRef, { ...patch, updatedAt: serverTimestamp() });
@@ -4464,9 +4566,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           type: quarantinedInfo ? 'warning' : 'success',
           title: quarantinedInfo
             ? `Operação ${tx.reference} aprovada em Quarentena de Cartão.`
-            : `Operação ${tx.reference} atualizada.`,
+            : `Operação ${tx.reference} atualizada com sucesso.`,
         });
       } catch (error) {
+        const msg = error instanceof Error ? error.message : 'Erro ao atualizar operação.';
+        pushToast({ type: 'error', title: 'Falha ao atualizar operação', description: msg });
         handleFirestoreError(error, OperationType.UPDATE, `transactions/${tx.id}`);
       }
     },
@@ -4939,6 +5043,108 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     },
     [isSuperAdmin, user, allUsers, environment, writeAuditLog, createNotification, refreshAdminData, pushToast],
+  );
+
+  const adminAdjustUserBalance = useCallback(
+    async ({
+      targetUid,
+      currency,
+      amount,
+      reason,
+    }: {
+      targetUid: string;
+      currency: WalletCurrency;
+      amount: number;
+      reason: string;
+    }): Promise<{ ok: boolean; note: string }> => {
+      if ((!isSuperAdmin && !hasPermission('manage_deposits') && !hasPermission('manage_withdrawals')) || !user) {
+        return { ok: false, note: 'Sem permissão para creditar ou ajustar saldos.' };
+      }
+      const cleanReason = reason.trim().slice(0, 220);
+      if (!cleanReason) {
+        return { ok: false, note: 'O motivo obrigatório deve ser indicado.' };
+      }
+      const upperCurr = currency.trim().toUpperCase() as WalletCurrency;
+      const digits = walletDecimals(upperCurr);
+      const safeAmount = Number(Number(amount).toFixed(digits));
+      if (!Number.isFinite(safeAmount) || safeAmount === 0) {
+        return { ok: false, note: 'Insira um montante válido diferente de zero.' };
+      }
+
+      const isCredit = safeAmount > 0;
+      const absAmount = Math.abs(safeAmount);
+      const staffEmail = (user.email || user.uid).slice(0, 160);
+      const ledgerId = makeSafeId('adj');
+      const refCode = `ADJ-${Date.now().toString(36).toUpperCase()}`.slice(0, 80);
+
+      try {
+        await runTransaction(db, async (trx) => {
+          const userRef = doc(db, 'users', targetUid);
+          const userSnap = await trx.get(userRef);
+          if (!userSnap.exists()) throw new Error('Utilizador não encontrado.');
+          const cur = userSnap.data() as UserProfile;
+
+          const curAvail = getWalletBalance(cur, upperCurr);
+          if (!isCredit && curAvail < absAmount) {
+            throw new Error(`Saldo insuficiente em ${upperCurr} (${curAvail.toFixed(digits)}).`);
+          }
+
+          const walletPatch = buildWalletUpdate(cur, upperCurr, safeAmount, 0);
+          trx.update(userRef, {
+            ...walletPatch,
+            updatedAt: serverTimestamp(),
+          });
+
+          trx.set(doc(db, 'ledgerEntries', ledgerId), {
+            id: ledgerId,
+            operationId: `adj_${ledgerId}`.slice(0, 128),
+            entryType: 'authorized_adjustment',
+            direction: isCredit ? 'CREDIT' : 'DEBIT',
+            channel: 'ADMIN_ADJUSTMENT',
+            debitAccount: isCredit
+              ? `admin:treasury:${upperCurr}`.slice(0, 120)
+              : `customer:${targetUid}:available:${upperCurr}`.slice(0, 120),
+            creditAccount: isCredit
+              ? `customer:${targetUid}:available:${upperCurr}`.slice(0, 120)
+              : `admin:treasury:${upperCurr}`.slice(0, 120),
+            asset: upperCurr.slice(0, 12),
+            amount: absAmount,
+            environment,
+            reference: refCode,
+            ownerId: targetUid,
+            description: `[ADMIN_ADJUSTMENT] ${isCredit ? '+' : '-'}${absAmount.toFixed(digits)} ${upperCurr} · ${cleanReason} (por ${staffEmail})`.slice(0, 300),
+            actorUid: user.uid,
+            actorEmail: staffEmail,
+            createdAt: serverTimestamp(),
+          });
+        });
+
+        await writeAuditLog(
+          'ADMIN_BALANCE_ADJUSTMENT',
+          `users/${targetUid}`,
+          `${isCredit ? '+' : '-'}${absAmount.toFixed(digits)} ${upperCurr} · ${cleanReason} (${staffEmail})`,
+        );
+        await createNotification(
+          targetUid,
+          isCredit ? `Crédito de saldo (${upperCurr})` : `Ajuste de saldo (${upperCurr})`,
+          isCredit
+            ? `Foram creditados ${absAmount.toFixed(digits)} ${upperCurr} na sua carteira. Motivo: ${cleanReason}.`
+            : `Foi efetuado um débito administrativo de ${absAmount.toFixed(digits)} ${upperCurr}. Motivo: ${cleanReason}.`,
+          isCredit ? 'deposit' : 'system',
+        );
+        await refreshAdminData();
+        const note = `${isCredit ? '+' : '-'}${absAmount.toFixed(digits)} ${upperCurr} aplicados com sucesso e registados no Ledger.`;
+        pushToast({ type: 'success', title: 'Saldo ajustado com sucesso', description: note });
+        return { ok: true, note };
+      } catch (err) {
+        const code = (err as { code?: string })?.code ? ` (${(err as { code?: string }).code})` : '';
+        const msg = err instanceof Error ? err.message : String(err);
+        const note = `Erro Firestore${code}: ${msg}`;
+        pushToast({ type: 'error', title: 'Falha ao ajustar saldo', description: note });
+        return { ok: false, note };
+      }
+    },
+    [isSuperAdmin, hasPermission, user, environment, writeAuditLog, createNotification, refreshAdminData, pushToast],
   );
 
   const adminRequestTreasuryWithdrawal = useCallback(
@@ -7657,7 +7863,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       markNotificationRead, markAllNotificationsRead, createSupportTicket, replyToSupportTicket, requestRefundForTx,
       refreshAdminData, updateExchangeConfig, updatePlatformRates, updateNetworkConfig, updateBankDetails,
       adminUpdateTransactionStatus, adminUpdateRefundStatus, adminUpdateTicket,
-      adminUpdateUserKyc, adminUpdateUserCard, adminToggleAccountFreeze, adminFraudBalanceAction, adminFraudSeizureAction, adminRequestTreasuryWithdrawal,
+      adminUpdateUserKyc, adminUpdateUserCard, adminToggleAccountFreeze, adminFraudBalanceAction, adminFraudSeizureAction, adminAdjustUserBalance, adminRequestTreasuryWithdrawal,
       adminUpdateTreasuryStatus, createStaffMember, updateStaffMember, linkStaffUid,
       deleteStaffMember, sendStaffPasswordReset,
       saveIntegrationConfig, testIntegrationConnection, toggleIntegrationEnabled,
@@ -7692,7 +7898,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       markNotificationRead, markAllNotificationsRead, createSupportTicket, replyToSupportTicket, requestRefundForTx,
       refreshAdminData, updateExchangeConfig, updatePlatformRates, updateNetworkConfig, updateBankDetails,
       adminUpdateTransactionStatus, adminUpdateRefundStatus, adminUpdateTicket,
-      adminUpdateUserKyc, adminUpdateUserCard, adminToggleAccountFreeze, adminFraudBalanceAction, adminFraudSeizureAction, adminRequestTreasuryWithdrawal,
+      adminUpdateUserKyc, adminUpdateUserCard, adminToggleAccountFreeze, adminFraudBalanceAction, adminFraudSeizureAction, adminAdjustUserBalance, adminRequestTreasuryWithdrawal,
       adminUpdateTreasuryStatus, createStaffMember, updateStaffMember, linkStaffUid,
       deleteStaffMember, sendStaffPasswordReset,
       saveIntegrationConfig, testIntegrationConnection, toggleIntegrationEnabled,
