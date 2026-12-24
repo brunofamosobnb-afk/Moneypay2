@@ -150,7 +150,31 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       });
     }
 
-    const baseUrl = isSandbox ? 'https://buy-sandbox.moonpay.com' : 'https://buy.moonpay.com';
+    if (isSandbox) {
+      const sandboxUrl = `https://buy-sandbox.moonpay.com?apiKey=${encodeURIComponent(apiKey)}&currencyCode=usdt_trx&externalCustomerId=${encodeURIComponent(verifiedUser.uid)}`;
+
+      console.info('[MOONPAY_CREATE_URL] Sandbox URL (diagnostico):', {
+        env: 'SANDBOX',
+        apiKeyPrefix: apiKey.slice(0, 12),
+        apiKeyLen: apiKey.length,
+        secretKeyPrefix: secretKey.slice(0, 12),
+        secretKeyLen: secretKey.length,
+        signed: false,
+      });
+
+      return res.status(200).json({
+        url: sandboxUrl,
+        environment: 'SANDBOX',
+        defaultCurrencyCode: 'usdt_trx',
+        externalCustomerId: verifiedUser.uid,
+        debugUrl: sandboxUrl,
+        apiKeyPrefix: apiKey.slice(0, 12),
+        secretKeyPrefix: secretKey.slice(0, 12),
+        secretKeyLength: secretKey.length,
+      });
+    }
+
+    const baseUrl = 'https://buy.moonpay.com';
 
     const wallets = {
       usdt_trx:
@@ -175,18 +199,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       .digest('base64');
     url.searchParams.set('signature', signature);
 
-    console.info('[MOONPAY_CREATE_URL] URL assinada:', {
-      env: isSandbox ? 'SANDBOX' : 'PRODUCTION',
-      apiKeyPrefix: apiKey.slice(0, 8),
+    console.info('[MOONPAY_CREATE_URL] Production URL assinada:', {
+      env: 'PRODUCTION',
+      apiKeyPrefix: apiKey.slice(0, 12),
       apiKeyLen: apiKey.length,
-      secretKeyPrefix: secretKey.slice(0, 8),
       secretKeyLen: secretKey.length,
       paramKeys: Array.from(url.searchParams.keys()),
     });
 
     return res.status(200).json({
       url: url.toString(),
-      environment: isSandbox ? 'SANDBOX' : 'PRODUCTION',
+      environment: 'PRODUCTION',
       defaultCurrencyCode: 'usdt_trx',
       externalCustomerId: verifiedUser.uid,
     });
