@@ -77,11 +77,37 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// Read Firebase projectId from env override (if provided) or default to brunofamoso-cd74b
-const firebaseProjectId =
-  process.env.FIREBASE_PROJECT_ID?.trim() ||
-  process.env.VITE_FIREBASE_PROJECT_ID?.trim() ||
-  'brunofamoso-cd74b';
+function loadFirebaseAppletConfig(): { projectId: string; databaseId: string } {
+  let fileProjectId = '';
+  let fileDatabaseId = '';
+  try {
+    const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as {
+        projectId?: string;
+        firestoreDatabaseId?: string;
+      };
+      fileProjectId = (parsed.projectId || '').trim();
+      fileDatabaseId = (parsed.firestoreDatabaseId || '').trim();
+    }
+  } catch {
+    // Fallback below
+  }
+  return {
+    projectId:
+      process.env.FIREBASE_PROJECT_ID?.trim() ||
+      process.env.VITE_FIREBASE_PROJECT_ID?.trim() ||
+      fileProjectId ||
+      'waking-veld-qm2sj',
+    databaseId:
+      process.env.FIREBASE_DATABASE_ID?.trim() ||
+      process.env.VITE_FIREBASE_DATABASE_ID?.trim() ||
+      fileDatabaseId ||
+      'ai-studio-71bce536-f7c7-45de-a434-a75306490956',
+  };
+}
+
+const { projectId: firebaseProjectId, databaseId: firebaseDatabaseId } = loadFirebaseAppletConfig();
 
 interface RawBodyRequest extends Request {
   rawBody?: Buffer;
@@ -1720,6 +1746,138 @@ app.post('/api/transak/create-session', async (req: Request, res: Response) => {
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Erro interno no servidor.';
     res.status(500).json({ error: message });
+  }
+});
+
+// POST /api/transak/register-webhook - Admin-only Transak webhook URL registration
+app.post('/api/transak/register-webhook', requireFirebaseAuth, async (req: Request, res: Response) => {
+  const authUser = (req as Request & { authUser?: { uid: string; email?: string } }).authUser;
+  const uid = authUser?.uid || '';
+  const email = (authUser?.email || '').trim().toLowerCase();
+
+  const rl = checkRateLimit(`transak_wh_reg:${uid || getClientIp(req)}`, 10, 60_000);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSec));
+    res.status(429).json({ ok: false, error: 'Limite de pedidos excedido. Aguarde um minuto.' });
+    return;
+  }
+
+  let isAdmin = email === 'brunofamosobnb@gmail.com';
+  if (!isAdmin && uid) {
+    const authHeader = String(req.headers.authorization || '');
+    const base = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      firebaseProjectId,
+    )}/databases/${encodeURIComponent(firebaseDatabaseId)}/documents`;
+    for (const col of ['admins', 'users']) {
+      try {
+        const docRes = await fetch(`${base}/${col}/${encodeURIComponent(uid)}`, {
+          headers: { Authorization: authHeader },
+        });
+        if (!docRes.ok) continue;
+        const docJson = (await docRes.json().catch(() => ({}))) as {
+          fields?: Record<string, { stringValue?: string }>;
+        };
+        const role = (docJson.fields?.role?.stringValue || '').toLowerCase();
+        const status = (docJson.fields?.status?.stringValue || '').toLowerCase();
+        if (col === 'admins' ? (role === 'admin' || role === 'super_admin') && status === 'active' : role === 'admin' || role === 'super_admin') {
+          isAdmin = true;
+          break;
+        }
+      } catch {
+        // continue
+      }
+    }
+  }
+
+  if (!isAdmin) {
+    res.status(403).json({
+      ok: false,
+      error: 'Acesso negado: apenas administradores podem registar o webhook da Transak.',
+    });
+    return;
+  }
+
+  const webhookURL = 'https://usemoneypay.site/api/webhooks/transak';
+  const apiKey = process.env.VITE_TRANSAK_API_KEY?.trim();
+  const apiSecret = process.env.TRANSAK_API_SECRET?.trim();
+  const requestedEnv = String(req.body?.environment || process.env.VITE_TRANSAK_ENV || 'STAGING').toUpperCase();
+  const isProd = requestedEnv === 'PRODUCTION';
+  const environment = isProd ? 'PRODUCTION' : 'STAGING';
+  const apiBaseUrl = isProd ? 'https://api.transak.com' : 'https://api-stg.transak.com';
+
+  if (!apiKey || !apiSecret) {
+    res.status(500).json({
+      ok: false,
+      environment,
+      error: 'Credenciais Transak (VITE_TRANSAK_API_KEY / TRANSAK_API_SECRET) não configuradas no servidor.',
+    });
+    return;
+  }
+
+  try {
+    const tokenRes = await fetch(`${apiBaseUrl}/partners/api/v2/refresh-token`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': apiKey,
+        'api-secret': apiSecret,
+      },
+      body: JSON.stringify({ apiKey }),
+    });
+
+    const tokenData = (await tokenRes.json().catch(() => ({}))) as {
+      data?: { accessToken?: string };
+      message?: string;
+      error?: { message?: string };
+    };
+    const accessToken = tokenData?.data?.accessToken;
+
+    if (!tokenRes.ok || !accessToken) {
+      res.status(502).json({
+        ok: false,
+        environment,
+        error: tokenData?.error?.message || tokenData?.message || 'Falha ao obter access-token da Transak.',
+      });
+      return;
+    }
+
+    const updateRes = await fetch(`${apiBaseUrl}/partners/api/v2/update-webhook-url`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'access-token': accessToken,
+        'x-api-key': apiKey,
+      },
+      body: JSON.stringify({ webhookURL }),
+    });
+
+    const updateData = (await updateRes.json().catch(() => ({}))) as {
+      message?: string;
+      error?: { message?: string };
+      data?: unknown;
+    };
+
+    if (!updateRes.ok) {
+      res.status(updateRes.status >= 400 && updateRes.status < 500 ? updateRes.status : 502).json({
+        ok: false,
+        environment,
+        webhookURL,
+        error: updateData?.error?.message || updateData?.message || 'Falha ao atualizar Webhook URL na Transak.',
+        details: updateData,
+      });
+      return;
+    }
+
+    res.status(200).json({
+      ok: true,
+      environment,
+      webhookURL,
+      message: updateData?.message || `Webhook Transak (${environment}) ativado com sucesso.`,
+      data: updateData?.data ?? updateData,
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Erro interno ao registar webhook da Transak.';
+    res.status(500).json({ ok: false, error: message });
   }
 });
 

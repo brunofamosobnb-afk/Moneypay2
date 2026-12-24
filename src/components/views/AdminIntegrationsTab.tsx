@@ -15,6 +15,7 @@ import { IntegrationId, IntegrationRecord } from '../../types';
 import { formatDateTime, formatFiat, statusLabelPt, txTypeLabelPt } from '../../lib/format';
 import { AdminSolanaPanel } from './AdminSolanaPanel';
 import { AdminBitgoPanel } from './AdminBitgoPanel';
+import { TransakWebhookPanel } from './TransakWebhookPanel';
 
 interface ServerServiceStatus {
   id: string;
@@ -248,6 +249,8 @@ export const AdminIntegrationsTab: React.FC = () => {
           </button>
         </div>
       </div>
+
+      <TransakWebhookPanel />
 
       {serverReport && (
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs">

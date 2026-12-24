@@ -74,6 +74,7 @@ import {
 import { STAFF_PERMISSIONS, STAFF_ROLES } from '../../lib/constants';
 import { AdminIntegrationsTab } from './AdminIntegrationsTab';
 import { AdminWalletsTab } from './AdminWalletsTab';
+import { TransakWebhookPanel } from './TransakWebhookPanel';
 import { AdminCustodyTab } from './AdminCustodyTab';
 import {
   downloadTransactionReceipt,
@@ -3415,6 +3416,8 @@ export const AdminView: React.FC<{ onBack?: () => void }> = ({ onBack }) => {
               </div>
             )}
           </div>
+
+          <TransakWebhookPanel />
 
           <div className="grid lg:grid-cols-12 gap-6 items-start">
           {/* Wallets / Checkout / Banks Config (platformSettings/wallets) */}
