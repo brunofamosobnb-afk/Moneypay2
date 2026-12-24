@@ -1,5 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Transak, type TransakConfig } from '@transak/transak-sdk';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   AlertCircle,
@@ -18,7 +17,6 @@ import {
 import { useApp } from '../../contexts/AppContext';
 import {
   AppView,
-  CryptoCode,
   CryptoDepositNetwork,
   TransactionRecord,
 } from '../../types';
@@ -41,19 +39,17 @@ type PaymentMethodType = 'card' | 'crypto' | 'bank';
 const EVM_ADDRESS_RE = /^0x[a-fA-F0-9]{40}$/;
 const TRON_ADDRESS_RE = /^T[1-9A-HJ-NP-Za-km-z]{33}$/;
 const BTC_ADDRESS_RE = /^(bc1[a-zA-HJ-NP-Z0-9]{25,87}|[13][a-km-zA-HJ-NP-Z1-9]{25,34})$/;
-const VALID_TRANSAK_ORDER_ID_RE = /^[a-zA-Z0-9_-]{4,128}$/;
-const TRANSAK_WIDGET_ORIGINS = new Set([
-  'https://global.transak.com',
-  'https://global-stg.transak.com',
-  'https://staging-global.transak.com',
+const MOONPAY_WIDGET_ORIGINS = new Set([
+  'https://buy.moonpay.com',
+  'https://buy-sandbox.moonpay.com',
 ]);
 
-function getSafeExternalUrl(raw?: string): string | null {
+function getSafeMoonpayUrl(raw?: string): string | null {
   const trimmed = (raw || '').trim();
   if (!trimmed) return null;
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+    if (parsed.protocol === 'https:' && MOONPAY_WIDGET_ORIGINS.has(parsed.origin)) {
       return parsed.toString();
     }
     return null;
@@ -89,153 +85,28 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
   const [uploading, setUploading] = useState<boolean>(false);
   const [lastTx, setLastTx] = useState<TransactionRecord | null>(null);
 
-  // Transak Card Checkout Session state
+  // MoonPay Card Checkout Session state
   const [cardSessionLoading, setCardSessionLoading] = useState<boolean>(false);
-  const [transakWidgetUrl, setTransakWidgetUrl] = useState<string | null>(null);
-  const [transakError, setTransakError] = useState<string | null>(null);
-  const verifiedTransakOrdersRef = useRef<Set<string>>(new Set());
-  const transakRef = useRef<Transak | null>(null);
-  const transakEnv =
-    String(import.meta.env.VITE_TRANSAK_ENV || 'STAGING').toUpperCase() === 'PRODUCTION'
-      ? 'PRODUCTION'
-      : 'STAGING';
+  const [moonpayWidgetUrl, setMoonpayWidgetUrl] = useState<string | null>(null);
+  const [cardError, setCardError] = useState<string | null>(null);
+  const moonpayEnv =
+    String(import.meta.env.VITE_MOONPAY_ENV || 'SANDBOX').toUpperCase() === 'SANDBOX'
+      ? 'SANDBOX'
+      : 'PRODUCTION';
 
-  const verifyTransakOrderById = useCallback(
-    async (orderId: string) => {
-      if (!user?.uid) return;
-      const cleanId = orderId.trim();
-      if (!cleanId || !VALID_TRANSAK_ORDER_ID_RE.test(cleanId)) return;
-      if (verifiedTransakOrdersRef.current.has(cleanId)) return;
-      verifiedTransakOrdersRef.current.add(cleanId);
-
-      try {
-        const idToken = await user.getIdToken(true);
-        const verifyRes = await fetch('/api/transak/verify-order', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${idToken}`,
-          },
-          body: JSON.stringify({
-            orderId: cleanId,
-            environment: transakEnv,
-          }),
-        });
-        const result = (await verifyRes.json().catch(() => ({}))) as {
-          ok?: boolean;
-          completed?: boolean;
-          quarantined?: boolean;
-          message?: string;
-        };
-        if (verifyRes.ok && result.ok && result.completed) {
-          pushToast({
-            type: result.quarantined ? 'warning' : 'success',
-            title: result.quarantined
-              ? 'Depósito em verificação de segurança'
-              : 'Compra por cartão confirmada',
-            description: result.message || 'Ordem Transak validada com sucesso.',
-          });
-        } else {
-          pushToast({
-            type: 'info',
-            title: 'Pagamento submetido na Transak',
-            description:
-              result.message ||
-              `Ordem ${cleanId} registada. O saldo será creditado assim que a confirmação for concluída.`,
-          });
-        }
-      } catch {
-        // Webhook remains primary async settlement path
-      }
-    },
-    [user, transakEnv, pushToast],
-  );
-
-  const closeTransakModal = useCallback(() => {
-    setTransakWidgetUrl(null);
+  const closeMoonpayModal = useCallback(() => {
+    setMoonpayWidgetUrl(null);
     setActiveModal((prev) => (prev === 'card' ? null : prev));
   }, []);
 
   useEffect(() => {
-    if (activeModal !== 'card' || !transakWidgetUrl) return;
-
+    if (activeModal !== 'card' || !moonpayWidgetUrl) return;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
-
-    const container = document.getElementById('transakMount');
-    if (!container) {
-      document.body.style.overflow = prevOverflow;
-      return;
-    }
-
-    const allowedOrigins = new Set(TRANSAK_WIDGET_ORIGINS);
-    try {
-      allowedOrigins.add(new URL(transakWidgetUrl).origin);
-    } catch {
-      // ignore invalid URL
-    }
-
-    // Ensure no stale SDK instance or listeners remain before registering events
-    transakRef.current?.cleanup();
-    transakRef.current = null;
-
-    const transakConfig: TransakConfig = {
-      widgetUrl: transakWidgetUrl,
-      referrer: window.location.origin,
-      containerId: 'transakMount',
-      themeColor: '000000',
-      widgetWidth: '100%',
-      widgetHeight: '100%',
-    };
-
-    const transak = new Transak(transakConfig);
-    transakRef.current = transak;
-
-    Transak.on(Transak.EVENTS.TRANSAK_WIDGET_CLOSE, () => {
-      closeTransakModal();
-    });
-
-    transak.init();
-
-    const iframe = document.getElementById('transakIframe') as HTMLIFrameElement | null;
-    if (iframe) {
-      iframe.title = 'Checkout Transak';
-      iframe.setAttribute('allow', 'camera; microphone; fullscreen; payment');
-      iframe.classList.add('flex-1', 'min-h-0', 'w-full', 'border-0', 'bg-[#0B0E14]');
-    }
-
-    const handleTransakMessage = (event: MessageEvent) => {
-      if (!allowedOrigins.has(event.origin)) return;
-      const msg = event.data as
-        | { event_id?: string; eventId?: string; data?: { id?: string; status?: { id?: string } } }
-        | undefined;
-      if (!msg || typeof msg !== 'object') return;
-
-      const eventType = String(msg.event_id || msg.eventId || '').toUpperCase();
-      if (eventType === 'TRANSAK_WIDGET_CLOSE') {
-        closeTransakModal();
-        return;
-      }
-      if (eventType !== 'TRANSAK_ORDER_SUCCESSFUL') return;
-
-      const orderId = String(msg.data?.id || msg.data?.status?.id || '').trim();
-      if (orderId) {
-        void verifyTransakOrderById(orderId);
-      }
-      closeTransakModal();
-    };
-
-    window.addEventListener('message', handleTransakMessage);
-
     return () => {
-      window.removeEventListener('message', handleTransakMessage);
-      transak.cleanup();
-      if (transakRef.current === transak) {
-        transakRef.current = null;
-      }
       document.body.style.overflow = prevOverflow;
     };
-  }, [activeModal, transakWidgetUrl, verifyTransakOrderById, closeTransakModal]);
+  }, [activeModal, moonpayWidgetUrl]);
 
   // Bank Transfer state inside modal
   const [bankSubRegion, setBankSubRegion] = useState<'angola' | 'europe'>('europe');
@@ -314,124 +185,59 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
     return (fromNet || '').trim();
   }, [selectedCryptoNet, receiveAsset, platformWallets, blockchainWallets, networks]);
 
-  const resolvedTransakTarget = useMemo<{
-    network: 'bsc' | 'polygon' | 'mainnet';
-    networkLabel: string;
+  const resolvedMoonpayTarget = useMemo<{
+    currencyCode: 'usdt_trc20' | 'usdc' | 'btc';
     walletAddress: string;
   }>(() => {
     const netMap = platformWallets.networkAddresses || {};
-    const pickEvm = (candidates: Array<string | undefined>): string => {
-      for (const raw of candidates) {
-        const trimmed = (raw || '').trim();
-        if (trimmed && !TRON_ADDRESS_RE.test(trimmed) && EVM_ADDRESS_RE.test(trimmed)) {
-          return trimmed;
-        }
-      }
-      return '';
-    };
-
     if (receiveAsset === 'BTC') {
-      const btcCandidates = [
-        netMap.btc,
-        netMap.BTC,
-        networks.find((n) => n.enabled && (n.id === 'btc' || n.code.toUpperCase() === 'BTC'))?.depositAddress,
-        blockchainWallets.find((w) => w.asset === 'BTC' && w.enabled)?.depositAddress,
-        blockchainWallets.find((w) => w.asset === 'BTC')?.depositAddress,
-      ];
       const btcAddr =
-        btcCandidates
+        [
+          netMap.btc,
+          netMap.BTC,
+          networks.find((n) => n.enabled && (n.id === 'btc' || n.code.toUpperCase() === 'BTC'))?.depositAddress,
+          blockchainWallets.find((w) => w.asset === 'BTC' && w.enabled)?.depositAddress,
+        ]
           .map((c) => (c || '').trim())
-          .find(
-            (c) =>
-              Boolean(c) &&
-              !TRON_ADDRESS_RE.test(c) &&
-              !EVM_ADDRESS_RE.test(c) &&
-              BTC_ADDRESS_RE.test(c),
-          ) || '';
-      return {
-        network: 'mainnet',
-        networkLabel: 'Bitcoin',
-        walletAddress: btcAddr,
-      };
+          .find((c) => Boolean(c) && BTC_ADDRESS_RE.test(c)) || '';
+      return { currencyCode: 'btc', walletAddress: btcAddr };
     }
-
-    // For USDT / USDC via Transak Card Checkout: use platform custody address from platformSettings/wallets
-    // (bsc first, polygon fallback). Never pick a TRON (T...) address, admin-only custodyWallets, or personal savedWallets.
-    const bep20Addr = pickEvm([
-      netMap.bep20,
-      netMap.BEP20,
-      netMap.bsc,
-      netMap.BSC,
-      platformWallets.bep20Address,
-      platformWallets.cryptoAddresses?.BEP20,
-      networks.find((n) => n.enabled && (n.id === 'bep20' || n.code.toUpperCase() === 'BEP20'))?.depositAddress,
-      networks.find((n) => n.id === 'bep20' || n.code.toUpperCase() === 'BEP20')?.depositAddress,
-      blockchainWallets.find(
-        (w) => w.asset === receiveAsset && ['BEP20', 'BSC'].includes(w.networkCode.toUpperCase()) && w.enabled,
-      )?.depositAddress,
-      blockchainWallets.find(
-        (w) => w.asset === receiveAsset && ['BEP20', 'BSC'].includes(w.networkCode.toUpperCase()),
-      )?.depositAddress,
-    ]);
-    if (bep20Addr) {
-      return {
-        network: 'bsc',
-        networkLabel: 'BEP20 (BSC)',
-        walletAddress: bep20Addr,
-      };
+    if (receiveAsset === 'USDC') {
+      const evmAddr =
+        [
+          netMap.erc20,
+          netMap.ERC20,
+          netMap.polygon,
+          netMap.POLYGON,
+          platformWallets.erc20Address,
+          platformWallets.cryptoAddresses?.ERC20,
+          blockchainWallets.find((w) => w.asset === 'USDC' && w.enabled)?.depositAddress,
+        ]
+          .map((c) => (c || '').trim())
+          .find((c) => Boolean(c) && EVM_ADDRESS_RE.test(c)) || '';
+      return { currencyCode: 'usdc', walletAddress: evmAddr };
     }
-
-    const polygonAddr = pickEvm([
-      netMap.polygon,
-      netMap.POLYGON,
-      netMap.matic,
-      netMap.MATIC,
-      networks.find((n) => n.enabled && (n.id === 'polygon' || n.code.toUpperCase() === 'POLYGON'))?.depositAddress,
-      networks.find((n) => n.id === 'polygon' || n.code.toUpperCase() === 'POLYGON')?.depositAddress,
-      blockchainWallets.find(
-        (w) => w.asset === receiveAsset && ['POLYGON', 'MATIC'].includes(w.networkCode.toUpperCase()) && w.enabled,
-      )?.depositAddress,
-      blockchainWallets.find(
-        (w) => w.asset === receiveAsset && ['POLYGON', 'MATIC'].includes(w.networkCode.toUpperCase()),
-      )?.depositAddress,
-    ]);
-    if (polygonAddr) {
-      return {
-        network: 'polygon',
-        networkLabel: 'Polygon',
-        walletAddress: polygonAddr,
-      };
-    }
-
-    return {
-      network: 'bsc',
-      networkLabel: 'BEP20 (BSC)',
-      walletAddress: '',
-    };
+    const trc20Addr =
+      [
+        netMap.trc20,
+        netMap.TRC20,
+        platformWallets.trc20Address,
+        platformWallets.cryptoAddresses?.TRC20,
+        networks.find((n) => n.enabled && (n.id === 'trc20' || n.code.toUpperCase() === 'TRC20'))?.depositAddress,
+        blockchainWallets.find((w) => w.asset === 'USDT' && w.networkCode.toUpperCase() === 'TRC20' && w.enabled)?.depositAddress,
+      ]
+        .map((c) => (c || '').trim())
+        .find((c) => Boolean(c) && TRON_ADDRESS_RE.test(c)) || '';
+    return { currencyCode: 'usdt_trc20', walletAddress: trc20Addr };
   }, [receiveAsset, blockchainWallets, platformWallets, networks]);
 
-  const startTransakCardCheckout = async () => {
+  const startMoonpayCardCheckout = async () => {
     if (cardSessionLoading) return;
 
     if (!user?.uid) {
       const msg = 'Inicie sessão na sua conta para continuar com a compra por cartão.';
-      setTransakError(msg);
+      setCardError(msg);
       pushToast({ type: 'error', title: 'Sessão necessária', description: msg });
-      return;
-    }
-
-    const { network: transakNetwork, walletAddress } = resolvedTransakTarget;
-
-    if (
-      !walletAddress ||
-      (receiveAsset === 'BTC' ? !BTC_ADDRESS_RE.test(walletAddress) : !EVM_ADDRESS_RE.test(walletAddress))
-    ) {
-      const msg =
-        receiveAsset === 'BTC'
-          ? 'Carteira de custódia Bitcoin da plataforma não configurada. O Admin deve guardar o endereço BTC em Configurações > Redes Blockchain.'
-          : `Carteira de custódia EVM (BEP20/Polygon 0x...) não configurada para ${receiveAsset}. O Admin deve guardar a rede BEP20 (BSC) ou Polygon em Configurações > Redes Blockchain.`;
-      setTransakError(msg);
-      pushToast({ type: 'error', title: 'Carteira da plataforma em falta', description: msg });
       return;
     }
 
@@ -439,7 +245,7 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
     const minCardUsd = Math.max(15, Number(exchangeConfig.minPurchaseUsd || 0));
     if (usdEquivalent < minCardUsd) {
       const msg = `O valor mínimo para pagamento por cartão é de $${minCardUsd.toFixed(2)} USD (equivalente atual: $${usdEquivalent.toFixed(2)} USD). Aumente o montante para continuar.`;
-      setTransakError(msg);
+      setCardError(msg);
       pushToast({
         type: 'warning',
         title: 'Valor mínimo para cartão',
@@ -448,98 +254,58 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
       return;
     }
 
-    setTransakError(null);
+    setCardError(null);
     setCardSessionLoading(true);
 
     try {
-      const fiatAmountForSession =
-        payCurrency === 'AOA'
-          ? usdEquivalent
-          : Number(numericPay.toFixed(2));
-      const fiatCurrencyForSession = payCurrency === 'AOA' ? 'USD' : payCurrency;
       const idToken = await user.getIdToken(true);
       if (!idToken) {
         throw new Error('Não foi possível obter o token de sessão Firebase. Recarregue a página e tente novamente.');
       }
 
-      const response = await fetch('/api/transak/create-session', {
+      const response = await fetch('/api/moonpay/create-url', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${idToken}`,
         },
         body: JSON.stringify({
-          uid: user.uid,
+          externalCustomerId: user.uid,
           email: user.email || profile?.email || undefined,
-          fiatCurrency: fiatCurrencyForSession,
-          fiatAmount: fiatAmountForSession,
-          cryptoCurrency: receiveAsset,
-          network: transakNetwork,
-          walletAddress,
-          disableWalletAddressForm: true,
+          baseCurrencyAmount: usdEquivalent,
+          currencyCode: resolvedMoonpayTarget.currencyCode,
+          ...(resolvedMoonpayTarget.walletAddress
+            ? { walletAddress: resolvedMoonpayTarget.walletAddress }
+            : {}),
         }),
       });
 
       const payload = (await response.json().catch(() => ({}))) as {
-        widgetUrl?: string;
-        sessionId?: string;
+        url?: string;
         error?: string;
-        details?:
-          | string
-          | {
-              message?: string;
-              error?: { message?: string } | string;
-              data?: { message?: string };
-            };
       };
 
-      if (!response.ok) {
-        const detailsObj = typeof payload?.details === 'object' && payload?.details ? payload.details : undefined;
-        const nestedDetailErr =
-          typeof payload?.details === 'string'
-            ? payload.details
-            : typeof detailsObj?.error === 'string'
-            ? detailsObj.error
-            : detailsObj?.error?.message;
-        const rawServerError = typeof payload?.error === 'string' ? payload.error : '';
-        const candidateMessage =
-          (rawServerError && rawServerError.includes(':') ? rawServerError : '') ||
-          nestedDetailErr ||
-          detailsObj?.message ||
-          detailsObj?.data?.message ||
-          rawServerError ||
-          `Falha no servidor ao iniciar checkout (${response.status}).`;
-        const isHtmlErr = /<!doctype html|<html|cloudflare/i.test(candidateMessage);
+      if (!response.ok || !payload?.url) {
         throw new Error(
-          isHtmlErr
-            ? 'O checkout da Transak foi temporariamente bloqueado pelo firewall (Cloudflare). Tente novamente ou utilize outro método de pagamento.'
-            : candidateMessage,
+          typeof payload?.error === 'string' && payload.error.trim()
+            ? payload.error
+            : `Falha ao gerar checkout MoonPay (HTTP ${response.status}).`,
         );
       }
 
-      const widgetBaseUrl =
-        transakEnv === 'PRODUCTION' ? 'https://global.transak.com' : 'https://global-stg.transak.com';
-      const transakApiKey = String(import.meta.env.VITE_TRANSAK_API_KEY || '').trim();
-      let resolvedCheckoutUrl = payload?.widgetUrl || '';
-      if (!resolvedCheckoutUrl && payload?.sessionId && transakApiKey) {
-        const built = new URL(widgetBaseUrl);
-        built.searchParams.set('apiKey', transakApiKey);
-        built.searchParams.set('sessionId', payload.sessionId.trim());
-        resolvedCheckoutUrl = built.toString();
-      }
-      const safeUrl = getSafeExternalUrl(resolvedCheckoutUrl);
+      const safeUrl = getSafeMoonpayUrl(payload.url);
       if (!safeUrl) {
-        throw new Error('A API não devolveu uma URL segura válida para o checkout Transak.');
+        throw new Error('A API não devolveu uma URL segura válida para o checkout MoonPay.');
       }
 
-      setTransakWidgetUrl(safeUrl);
+      setMoonpayWidgetUrl(safeUrl);
       setActiveModal('card');
     } catch (err) {
       const msg =
         err instanceof Error && err.message
           ? err.message
           : 'Não foi possível iniciar o checkout por cartão. Tente novamente.';
-      setTransakError(msg);
+      setCardError(msg);
       pushToast({
         type: 'error',
         title: 'Erro ao iniciar checkout com cartão',
@@ -552,7 +318,7 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
 
   const handleContinue = async () => {
     if (cardSessionLoading) return;
-    setTransakError(null);
+    setCardError(null);
 
     if (numericPay <= 0) {
       pushToast({ type: 'warning', title: 'Insira um valor válido para continuar.' });
@@ -560,7 +326,7 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
     }
 
     if (selectedMethod === 'card') {
-      await startTransakCardCheckout();
+      await startMoonpayCardCheckout();
       return;
     }
 
@@ -809,7 +575,7 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
                     Recente
                   </span>
                 </div>
-                <p className="text-xs text-zinc-400 truncate">Chega instantaneamente · Taxa baixa</p>
+                <p className="text-xs text-zinc-400 truncate">Visa / Mastercard via MoonPay (Angola &amp; Internacional)</p>
               </div>
             </div>
 
@@ -880,18 +646,18 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
 
       {/* 3. ALERTA DE ERRO DISCRETO & BOTÃO INFERIOR FIXO */}
       <div className="pt-4 space-y-3">
-        {transakError && selectedMethod === 'card' && (
+        {cardError && selectedMethod === 'card' && (
           <div
             role="alert"
             className="rounded-2xl bg-[#141414] border border-red-500/40 px-4 py-3 flex items-start justify-between gap-3 text-xs"
           >
             <div className="flex items-start gap-2.5 text-red-300">
               <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
-              <span>{transakError}</span>
+              <span>{cardError}</span>
             </div>
             <button
               type="button"
-              onClick={() => setTransakError(null)}
+              onClick={() => setCardError(null)}
               className="text-zinc-500 hover:text-white shrink-0"
               aria-label="Fechar alerta"
             >
@@ -924,19 +690,19 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
       </div>
 
       {/* ================================================================= */}
-      {/* MODAL FULL-SCREEN MOBILE-SAFE PARA CHECKOUT TRANSAK (CARTÃO)      */}
+      {/* MODAL FULL-SCREEN MOBILE-SAFE PARA CHECKOUT MOONPAY (CARTÃO)      */}
       {/* ================================================================= */}
-      {activeModal === 'card' && transakWidgetUrl && (
+      {activeModal === 'card' && moonpayWidgetUrl && (
         <div
           className="fixed inset-0 z-50 flex flex-col h-[100dvh] w-full bg-[#0B0E14] overflow-hidden"
           role="dialog"
           aria-modal="true"
-          aria-label="Checkout Seguro Transak"
+          aria-label="Checkout Seguro MoonPay"
         >
           <header className="shrink-0 flex items-center justify-between gap-3 px-4 py-3 pt-[max(0.75rem,env(safe-area-inset-top))] border-b border-white/10 bg-[#0B0E14]">
             <button
               type="button"
-              onClick={closeTransakModal}
+              onClick={closeMoonpayModal}
               className="inline-flex items-center gap-1.5 px-3 py-2 -ml-1 rounded-xl text-sm font-semibold text-white bg-white/10 hover:bg-white/15 active:scale-95 transition shrink-0"
               aria-label="Voltar à carteira"
             >
@@ -946,18 +712,18 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
 
             <div className="flex items-center gap-2 min-w-0">
               <span className="font-display font-bold text-sm text-white truncate">
-                Checkout Transak
+                Checkout MoonPay
               </span>
-              {transakEnv === 'STAGING' && (
+              {moonpayEnv === 'SANDBOX' && (
                 <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase bg-amber-500/15 text-amber-400 border border-amber-500/30 shrink-0">
-                  STG
+                  SANDBOX
                 </span>
               )}
             </div>
 
             <button
               type="button"
-              onClick={closeTransakModal}
+              onClick={closeMoonpayModal}
               className="p-2 -mr-1 rounded-xl text-zinc-400 hover:text-white hover:bg-white/10 transition shrink-0"
               aria-label="Fechar"
             >
@@ -965,9 +731,11 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
             </button>
           </header>
 
-          <div
-            id="transakMount"
-            className="flex-1 min-h-0 w-full flex flex-col overflow-hidden bg-[#0B0E14] pb-[env(safe-area-inset-bottom)]"
+          <iframe
+            src={moonpayWidgetUrl}
+            title="Checkout MoonPay"
+            allow="accelerometer; autoplay; camera; gyroscope; payment"
+            className="flex-1 min-h-0 w-full border-0 bg-[#0B0E14] pb-[env(safe-area-inset-bottom)]"
           />
         </div>
       )}

@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express, { Request, Response, NextFunction } from 'express';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -2803,6 +2804,339 @@ app.post('/api/notifications/send-admin-email', requireFirebaseAuth, async (req:
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Erro interno ao enviar e-mail administrativo.';
     res.status(500).json({ ok: false, error: message });
+  }
+});
+
+// POST /api/moonpay/create-url - Generate signed MoonPay widget URL for authenticated user
+const MOONPAY_ALLOWED_CURRENCIES = new Set(['usdt_trc20', 'usdt', 'usdt_bsc', 'usdt_polygon', 'usdc', 'btc']);
+const MOONPAY_TRON_RE = /^T[1-9A-HJ-NP-Za-km-z]{33}$/;
+const MOONPAY_EVM_RE = /^0x[a-fA-F0-9]{40}$/;
+const MOONPAY_BTC_RE = /^(bc1[a-zA-HJ-NP-Z0-9]{25,87}|[13][a-km-zA-HJ-NP-Z1-9]{25,34})$/;
+
+function isValidMoonpayAddress(currencyCode: string, address: string): boolean {
+  if (!address) return false;
+  if (currencyCode === 'usdt_trc20') return MOONPAY_TRON_RE.test(address);
+  if (currencyCode === 'btc') return MOONPAY_BTC_RE.test(address);
+  if (currencyCode === 'usdt_bsc' || currencyCode === 'usdt_polygon' || currencyCode === 'usdc') {
+    return MOONPAY_EVM_RE.test(address);
+  }
+  return MOONPAY_TRON_RE.test(address) || MOONPAY_EVM_RE.test(address);
+}
+
+app.post('/api/moonpay/create-url', requireFirebaseAuth, (req: Request, res: Response) => {
+  try {
+    const authUser = (req as Request & { authUser?: { uid: string; email?: string } }).authUser;
+    const uid = authUser?.uid || '';
+    if (!uid) {
+      res.status(401).json({ error: 'Autenticação obrigatória com sessão Firebase verificada.' });
+      return;
+    }
+
+    const {
+      externalCustomerId,
+      uid: bodyUid,
+      email,
+      baseCurrencyAmount,
+      currencyCode,
+      walletAddress,
+    } = req.body || {};
+
+    const requestedUid = String(externalCustomerId || bodyUid || '').trim();
+    if (requestedUid && requestedUid !== uid) {
+      res.status(403).json({ error: 'Identificador de utilizador incompatível com a sessão autenticada.' });
+      return;
+    }
+
+    const amountUsd = Number(baseCurrencyAmount);
+    if (!Number.isFinite(amountUsd) || amountUsd <= 0) {
+      res.status(400).json({ error: 'Valor baseCurrencyAmount inválido (deve ser superior a 0 USD).' });
+      return;
+    }
+
+    const apiKey = process.env.VITE_MOONPAY_API_KEY?.trim();
+    const secretKey = process.env.MOONPAY_SECRET_KEY?.trim();
+    if (!apiKey || !secretKey) {
+      res.status(500).json({
+        error: 'Credenciais MoonPay (VITE_MOONPAY_API_KEY / MOONPAY_SECRET_KEY) não configuradas no servidor.',
+      });
+      return;
+    }
+
+    const isSandbox = String(process.env.VITE_MOONPAY_ENV || 'SANDBOX').toUpperCase() === 'SANDBOX';
+    const baseUrl = isSandbox ? 'https://buy-sandbox.moonpay.com' : 'https://buy.moonpay.com';
+
+    const requestedCurrency = String(currencyCode || 'usdt_trc20').trim().toLowerCase();
+    const resolvedCurrency = MOONPAY_ALLOWED_CURRENCIES.has(requestedCurrency)
+      ? requestedCurrency
+      : 'usdt_trc20';
+
+    const resolvedEmail =
+      (typeof email === 'string' && email.trim()) || authUser?.email?.trim() || '';
+
+    const url = new URL(baseUrl);
+    url.searchParams.set('apiKey', apiKey);
+    url.searchParams.set('currencyCode', resolvedCurrency);
+    url.searchParams.set('externalCustomerId', uid);
+    if (resolvedEmail) {
+      url.searchParams.set('email', resolvedEmail);
+    }
+    url.searchParams.set('baseCurrencyCode', 'usd');
+    url.searchParams.set('baseCurrencyAmount', amountUsd.toFixed(2));
+    url.searchParams.set('theme', 'dark');
+
+    const cleanWalletAddress = typeof walletAddress === 'string' ? walletAddress.trim() : '';
+    if (cleanWalletAddress && isValidMoonpayAddress(resolvedCurrency, cleanWalletAddress)) {
+      url.searchParams.set('walletAddress', cleanWalletAddress);
+    }
+
+    const signature = crypto
+      .createHmac('sha256', secretKey)
+      .update(url.search)
+      .digest('base64');
+
+    res.status(200).json({
+      url: `${url.toString()}&signature=${encodeURIComponent(signature)}`,
+      environment: isSandbox ? 'SANDBOX' : 'PRODUCTION',
+      currencyCode: resolvedCurrency,
+      externalCustomerId: uid,
+      baseCurrencyAmount: Number(amountUsd.toFixed(2)),
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Erro interno ao gerar URL da MoonPay.';
+    console.error('[MOONPAY_CREATE_URL] Erro inesperado:', message);
+    res.status(500).json({ error: message });
+  }
+});
+
+// POST /api/webhooks/moonpay - Signed MoonPay webhook receiver (rawBody HMAC-SHA256)
+app.post('/api/webhooks/moonpay', async (req: RawBodyRequest, res: Response) => {
+  try {
+    const webhookKey = process.env.MOONPAY_WEBHOOK_KEY?.trim();
+    if (!webhookKey) {
+      console.error('[MOONPAY_WEBHOOK] MOONPAY_WEBHOOK_KEY ausente no servidor.');
+      res.status(500).json({ error: 'MOONPAY_WEBHOOK_KEY ausente.' });
+      return;
+    }
+
+    const rawBody = req.rawBody
+      ? req.rawBody.toString('utf8')
+      : JSON.stringify(req.body || {});
+    const headerVal = req.headers['moonpay-signature-v2'];
+    const signatureHeader = Array.isArray(headerVal) ? headerVal[0] || '' : String(headerVal || '');
+
+    const parts = signatureHeader.split(',').map((item) => item.trim());
+    let timestamp = '';
+    let signatureHex = '';
+    for (const part of parts) {
+      const eqIdx = part.indexOf('=');
+      if (eqIdx === -1) continue;
+      const k = part.slice(0, eqIdx).trim();
+      const v = part.slice(eqIdx + 1).trim();
+      if (k === 't') timestamp = v;
+      if (k === 's') signatureHex = v;
+    }
+
+    if (!timestamp || !signatureHex || !/^\d+$/.test(timestamp) || !/^[a-fA-F0-9]+$/.test(signatureHex)) {
+      res.status(401).json({ error: 'Cabeçalho Moonpay-Signature-V2 ausente ou inválido.' });
+      return;
+    }
+
+    const expectedHex = crypto
+      .createHmac('sha256', webhookKey)
+      .update(`${timestamp}.${rawBody}`, 'utf8')
+      .digest('hex');
+    const expectedBuf = Buffer.from(expectedHex, 'hex');
+    const providedBuf = Buffer.from(signatureHex, 'hex');
+    if (expectedBuf.length !== providedBuf.length || !crypto.timingSafeEqual(expectedBuf, providedBuf)) {
+      console.error('[MOONPAY_WEBHOOK] Assinatura Moonpay-Signature-V2 inválida.');
+      res.status(401).json({ error: 'Assinatura MoonPay inválida.' });
+      return;
+    }
+
+    let payload: { type?: string; data?: Record<string, any> } = {};
+    try {
+      payload = JSON.parse(rawBody) as { type?: string; data?: Record<string, any> };
+    } catch {
+      res.status(400).json({ error: 'JSON inválido.' });
+      return;
+    }
+
+    const eventType = String(payload?.type || '').trim();
+    const data = payload?.data || {};
+    const status = String(data?.status || '').trim().toLowerCase();
+
+    if (eventType !== 'transaction_updated' || status !== 'completed') {
+      res.status(200).json({ received: true, ignored: `${eventType}:${status}` });
+      return;
+    }
+
+    const orderId = String(data?.id || '').trim();
+    const uid = String(data?.externalCustomerId || '').trim();
+    const cryptoAmount = Number(data?.quoteCurrencyAmount || 0);
+    const fiatAmountUsd = Number(data?.baseCurrencyAmount || 0);
+
+    if (!orderId || !uid || !Number.isFinite(cryptoAmount) || cryptoAmount <= 0) {
+      res.status(400).json({ error: 'Dados da transação incompletos.' });
+      return;
+    }
+
+    if (!process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
+      throw new Error('FIREBASE_SERVICE_ACCOUNT_JSON não configurado no servidor.');
+    }
+
+    const { cert, getApps, initializeApp } = await import('firebase-admin/app');
+    const { FieldValue, getFirestore, Timestamp } = await import('firebase-admin/firestore');
+    const appName = 'moonpay-webhook-admin';
+    const existingApp = getApps().find((a) => a.name === appName);
+    const adminApp =
+      existingApp ||
+      initializeApp(
+        { credential: cert(JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_JSON)) },
+        appName,
+      );
+    const databaseId = process.env.FIREBASE_DATABASE_ID?.trim() || firebaseDatabaseId;
+    const db =
+      databaseId && databaseId !== '(default)' ? getFirestore(adminApp, databaseId) : getFirestore(adminApp);
+
+    const asset = 'USDT';
+    const txRef = db.collection('transactions').doc(`moonpay_${orderId}`);
+    const feesRef = db.collection('platformSettings').doc('fees');
+    const userRef = db.collection('users').doc(uid);
+
+    let alreadyProcessed = false;
+    let quarantined = false;
+    let appliedThresholdUsd = 100;
+    let appliedQuarantineHours = 24;
+    let recipientEmail = String(data?.customer?.email || data?.email || '').trim();
+    let recipientName = 'Cliente';
+
+    await db.runTransaction(async (t) => {
+      const existingTx = await t.get(txRef);
+      if (existingTx.exists) {
+        alreadyProcessed = true;
+        return;
+      }
+
+      const [feesSnap, userSnap] = await Promise.all([t.get(feesRef), t.get(userRef)]);
+      const fees = feesSnap.exists ? feesSnap.data() : {};
+      const userData = userSnap.exists ? (userSnap.data() as Record<string, any>) : undefined;
+
+      const userDocEmail = String(userData?.email || '').trim();
+      if (userDocEmail) recipientEmail = userDocEmail;
+      const userDocName = String(
+        userData?.displayName || userData?.fullName || userData?.name || '',
+      ).trim();
+      if (userDocName) recipientName = userDocName;
+
+      const quarantineEnabled = Boolean(fees?.cardQuarantineEnabled);
+      const thresholdUsd = Number(fees?.cardQuarantineThresholdUsd ?? 100);
+      const quarantineHours = Number(fees?.cardQuarantineHours ?? 24);
+      appliedThresholdUsd = thresholdUsd;
+      appliedQuarantineHours = quarantineHours;
+
+      const shouldQuarantine = quarantineEnabled && fiatAmountUsd >= thresholdUsd;
+      const now = Date.now();
+
+      if (shouldQuarantine) {
+        quarantined = true;
+        const releaseAt = Timestamp.fromMillis(now + quarantineHours * 3600 * 1000);
+
+        t.set(txRef, {
+          userId: uid,
+          type: 'CARD_DEPOSIT',
+          provider: 'MOONPAY',
+          externalOrderId: orderId,
+          asset,
+          amount: cryptoAmount,
+          fiatAmountUsd,
+          status: 'QUARANTINED',
+          fraudReason: 'AUTO_CARD_QUARANTINE',
+          quarantineReleaseAt: releaseAt,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+
+        t.set(db.collection('auditLogs').doc(), {
+          action: 'FRAUD_HOLD',
+          targetUserId: uid,
+          transactionId: `moonpay_${orderId}`,
+          reason: `Depósito por cartão MoonPay ($${fiatAmountUsd}) >= limite ($${thresholdUsd})`,
+          quarantineHours,
+          performedBy: 'SYSTEM_AUTO',
+          createdAt: FieldValue.serverTimestamp(),
+        });
+
+        t.set(db.collection('notifications').doc(), {
+          userId: uid,
+          title: 'Depósito em Verificação de Segurança',
+          message: `O teu depósito de ${cryptoAmount} ${asset} está em quarentena preventiva por ${quarantineHours}h.`,
+          read: false,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+      } else {
+        quarantined = false;
+        t.set(txRef, {
+          userId: uid,
+          type: 'CARD_DEPOSIT',
+          provider: 'MOONPAY',
+          externalOrderId: orderId,
+          asset,
+          amount: cryptoAmount,
+          fiatAmountUsd,
+          status: 'COMPLETED',
+          createdAt: FieldValue.serverTimestamp(),
+        });
+
+        t.set(
+          userRef,
+          { balances: { USDT: FieldValue.increment(cryptoAmount) } },
+          { merge: true },
+        );
+
+        t.set(db.collection('ledgerEntries').doc(), {
+          userId: uid,
+          type: 'CREDIT',
+          source: 'MOONPAY_CARD',
+          referenceId: `moonpay_${orderId}`,
+          asset,
+          amount: cryptoAmount,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+      }
+    });
+
+    if (!alreadyProcessed && recipientEmail) {
+      const emailPayload = quarantined
+        ? quarantineAlertEmail({
+            userName: recipientName,
+            amount: cryptoAmount,
+            currency: asset,
+            reason: `Depósito por cartão MoonPay ($${fiatAmountUsd}) >= limite preventivo ($${appliedThresholdUsd}) · Quarentena de ${appliedQuarantineHours}h.`,
+          })
+        : depositConfirmedEmail({
+            userName: recipientName,
+            amount: cryptoAmount,
+            currency: asset,
+            txId: `moonpay_${orderId}`,
+          });
+      const emailResult = await sendTransactionalEmail({
+        to: recipientEmail,
+        subject: emailPayload.subject,
+        html: emailPayload.html,
+      });
+      if (!emailResult.ok) {
+        console.error('[MOONPAY_WEBHOOK] Falha ao enviar e-mail de confirmação via Resend:', {
+          orderId,
+          quarantined,
+          error: emailResult.error,
+        });
+      }
+    }
+
+    res.status(200).json({ success: true });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Erro no webhook MoonPay.';
+    console.error('[MOONPAY_WEBHOOK] Erro ao processar webhook MoonPay:', message);
+    res.status(500).json({ error: message });
   }
 });
 
