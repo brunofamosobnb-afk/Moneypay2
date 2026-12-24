@@ -10,10 +10,8 @@ import {
   Clock,
   Copy,
   CreditCard,
-  ExternalLink,
   HelpCircle,
   Loader2,
-  Lock,
   QrCode,
   X,
 } from 'lucide-react';
@@ -153,21 +151,57 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
     [user, transakEnv, pushToast],
   );
 
-  useEffect(() => {
-    return () => {
-      transakRef.current?.close();
-      transakRef.current = null;
-    };
+  const closeTransakModal = useCallback(() => {
+    setTransakWidgetUrl(null);
+    setActiveModal((prev) => (prev === 'card' ? null : prev));
   }, []);
 
   useEffect(() => {
-    if (activeModal !== 'card' || !transakWidgetUrl || !user?.uid) return;
+    if (activeModal !== 'card' || !transakWidgetUrl) return;
+
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const container = document.getElementById('transakMount');
+    if (!container) {
+      document.body.style.overflow = prevOverflow;
+      return;
+    }
 
     const allowedOrigins = new Set(TRANSAK_WIDGET_ORIGINS);
     try {
       allowedOrigins.add(new URL(transakWidgetUrl).origin);
     } catch {
       // ignore invalid URL
+    }
+
+    // Ensure no stale SDK instance or listeners remain before registering events
+    transakRef.current?.cleanup();
+    transakRef.current = null;
+
+    const transakConfig: TransakConfig = {
+      widgetUrl: transakWidgetUrl,
+      referrer: window.location.origin,
+      containerId: 'transakMount',
+      themeColor: '000000',
+      widgetWidth: '100%',
+      widgetHeight: '100%',
+    };
+
+    const transak = new Transak(transakConfig);
+    transakRef.current = transak;
+
+    Transak.on(Transak.EVENTS.TRANSAK_WIDGET_CLOSE, () => {
+      closeTransakModal();
+    });
+
+    transak.init();
+
+    const iframe = document.getElementById('transakIframe') as HTMLIFrameElement | null;
+    if (iframe) {
+      iframe.title = 'Checkout Transak';
+      iframe.setAttribute('allow', 'camera; microphone; fullscreen; payment');
+      iframe.classList.add('flex-1', 'min-h-0', 'w-full', 'border-0', 'bg-[#0B0E14]');
     }
 
     const handleTransakMessage = (event: MessageEvent) => {
@@ -178,17 +212,30 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
       if (!msg || typeof msg !== 'object') return;
 
       const eventType = String(msg.event_id || msg.eventId || '').toUpperCase();
+      if (eventType === 'TRANSAK_WIDGET_CLOSE') {
+        closeTransakModal();
+        return;
+      }
       if (eventType !== 'TRANSAK_ORDER_SUCCESSFUL') return;
 
       const orderId = String(msg.data?.id || msg.data?.status?.id || '').trim();
-      void verifyTransakOrderById(orderId);
+      if (orderId) {
+        void verifyTransakOrderById(orderId);
+      }
+      closeTransakModal();
     };
 
     window.addEventListener('message', handleTransakMessage);
+
     return () => {
       window.removeEventListener('message', handleTransakMessage);
+      transak.cleanup();
+      if (transakRef.current === transak) {
+        transakRef.current = null;
+      }
+      document.body.style.overflow = prevOverflow;
     };
-  }, [activeModal, transakWidgetUrl, user, verifyTransakOrderById]);
+  }, [activeModal, transakWidgetUrl, verifyTransakOrderById, closeTransakModal]);
 
   // Bank Transfer state inside modal
   const [bankSubRegion, setBankSubRegion] = useState<'angola' | 'europe'>('europe');
@@ -486,42 +533,7 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
       }
 
       setTransakWidgetUrl(safeUrl);
-
-      // Clean up any previous SDK instance before registering listeners
-      transakRef.current?.close();
-      transakRef.current = null;
-
-      const transakConfig: TransakConfig = {
-        widgetUrl: safeUrl,
-        referrer: window.location.origin,
-        themeColor: '000000',
-        widgetWidth: '480px',
-        widgetHeight: '650px',
-      };
-
-      const transak = new Transak(transakConfig);
-      transakRef.current = transak;
-
-      Transak.on(Transak.EVENTS.TRANSAK_ORDER_SUCCESSFUL, (orderData) => {
-        const orderObj = orderData as
-          | { id?: string; status?: { id?: string } }
-          | undefined;
-        const orderId = String(orderObj?.id || orderObj?.status?.id || '').trim();
-        if (orderId) {
-          void verifyTransakOrderById(orderId);
-        }
-        transak.close();
-        transakRef.current = null;
-        setTransakWidgetUrl(null);
-      });
-
-      Transak.on(Transak.EVENTS.TRANSAK_WIDGET_CLOSE, () => {
-        transak.close();
-        transakRef.current = null;
-        setTransakWidgetUrl(null);
-      });
-
-      transak.init();
+      setActiveModal('card');
     } catch (err) {
       const msg =
         err instanceof Error && err.message
@@ -912,15 +924,61 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
       </div>
 
       {/* ================================================================= */}
+      {/* MODAL FULL-SCREEN MOBILE-SAFE PARA CHECKOUT TRANSAK (CARTÃO)      */}
+      {/* ================================================================= */}
+      {activeModal === 'card' && transakWidgetUrl && (
+        <div
+          className="fixed inset-0 z-50 flex flex-col h-[100dvh] w-full bg-[#0B0E14] overflow-hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Checkout Seguro Transak"
+        >
+          <header className="shrink-0 flex items-center justify-between gap-3 px-4 py-3 pt-[max(0.75rem,env(safe-area-inset-top))] border-b border-white/10 bg-[#0B0E14]">
+            <button
+              type="button"
+              onClick={closeTransakModal}
+              className="inline-flex items-center gap-1.5 px-3 py-2 -ml-1 rounded-xl text-sm font-semibold text-white bg-white/10 hover:bg-white/15 active:scale-95 transition shrink-0"
+              aria-label="Voltar à carteira"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Voltar</span>
+            </button>
+
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="font-display font-bold text-sm text-white truncate">
+                Checkout Transak
+              </span>
+              {transakEnv === 'STAGING' && (
+                <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase bg-amber-500/15 text-amber-400 border border-amber-500/30 shrink-0">
+                  STG
+                </span>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={closeTransakModal}
+              className="p-2 -mr-1 rounded-xl text-zinc-400 hover:text-white hover:bg-white/10 transition shrink-0"
+              aria-label="Fechar"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </header>
+
+          <div
+            id="transakMount"
+            className="flex-1 min-h-0 w-full flex flex-col overflow-hidden bg-[#0B0E14] pb-[env(safe-area-inset-bottom)]"
+          />
+        </div>
+      )}
+
+      {/* ================================================================= */}
       {/* MODAL / GAVETA PARA CONCLUSÃO DA COMPRA                           */}
       {/* ================================================================= */}
-      {activeModal && (
+      {activeModal && activeModal !== 'card' && (
         <div
           className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm p-0 pt-[max(0.75rem,env(safe-area-inset-top))] sm:p-4"
-          onClick={() => {
-            setActiveModal(null);
-            if (activeModal === 'card') setTransakWidgetUrl(null);
-          }}
+          onClick={() => setActiveModal(null)}
         >
           <div
             className="w-full max-w-lg max-h-full overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-[#141414] border border-[#262626] shadow-2xl p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:pb-6 space-y-5"
@@ -929,66 +987,20 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
             <div className="flex items-center justify-between pb-3 border-b border-[#202020]">
               <div className="flex items-center gap-2">
                 <h3 className="font-display font-bold text-base text-white">
-                  {activeModal === 'card'
-                    ? 'Checkout Seguro · Cartão'
-                    : activeModal === 'bank'
+                  {activeModal === 'bank'
                     ? 'Transferência Bancária'
                     : 'Depósito Cripto Multi-Rede'}
                 </h3>
-                {activeModal === 'card' && transakEnv === 'STAGING' && (
-                  <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase bg-[#1F1F1F] text-amber-400 border border-amber-500/30">
-                    STAGING
-                  </span>
-                )}
               </div>
               <button
                 type="button"
-                onClick={() => {
-                  setActiveModal(null);
-                  if (activeModal === 'card') setTransakWidgetUrl(null);
-                }}
+                onClick={() => setActiveModal(null)}
                 className="p-2 rounded-xl text-zinc-400 hover:text-white hover:bg-[#1E1E1E]"
                 aria-label="Fechar"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
-
-            {/* Modal Content: Transak Card Checkout Iframe */}
-            {activeModal === 'card' && transakWidgetUrl && (
-              <div className="space-y-3 text-xs">
-                <div className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[#1A1A1A] border border-[#262626] text-zinc-300">
-                  <span className="flex items-center gap-2 text-zinc-400">
-                    <Lock className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                    <span>
-                      {numericPay.toFixed(2)} {payCurrency} → {receiveAsset} ({resolvedTransakTarget.networkLabel})
-                    </span>
-                  </span>
-                  <a
-                    href={transakWidgetUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 font-semibold text-white hover:text-zinc-300 underline"
-                  >
-                    <span>Abrir em nova janela</span>
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
-                </div>
-
-                <div className="w-full rounded-2xl overflow-hidden border border-[#262626] bg-black">
-                  <iframe
-                    src={transakWidgetUrl}
-                    title="Checkout Transak"
-                    allow="camera; microphone; fullscreen; payment"
-                    className="w-full h-[560px] max-h-[68vh] border-0 bg-black"
-                  />
-                </div>
-
-                <p className="text-[11px] text-zinc-500 text-center">
-                  O crédito em carteira é processado automaticamente após a confirmação do pagamento (sujeito à quarentena anti-fraude, se aplicável).
-                </p>
-              </div>
-            )}
 
             {/* Modal Content: Bank Transfer */}
             {activeModal === 'bank' && (

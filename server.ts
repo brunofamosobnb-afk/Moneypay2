@@ -1709,16 +1709,34 @@ function formatReadableTransakError(status: number, data: Record<string, any>, r
 }
 
 // POST /api/transak/create-session - Create Transak secure widget checkout session
-app.post('/api/transak/create-session', async (req: Request, res: Response) => {
+app.post('/api/transak/create-session', requireFirebaseAuth, async (req: Request, res: Response) => {
   try {
-    const { uid, email, fiatCurrency, fiatAmount, cryptoCurrency, network } = req.body || {};
+    const authUser = (req as Request & { authUser?: { uid: string; email?: string } }).authUser;
+    const { uid, email, fiatCurrency, fiatAmount, cryptoCurrency, cryptoCurrencyCode, network } =
+      req.body || {};
 
-    if (!uid || !fiatAmount || !cryptoCurrency) {
+    const cleanUid = authUser?.uid || '';
+    const requestedUid = typeof uid === 'string' ? uid.trim() : '';
+    if (!cleanUid) {
+      res.status(401).json({ error: 'Sessão Firebase obrigatória para iniciar o checkout.' });
+      return;
+    }
+    if (requestedUid && requestedUid !== cleanUid) {
+      res.status(403).json({
+        error: 'Identificador de utilizador incompatível com a sessão autenticada.',
+      });
+      return;
+    }
+
+    const numericFiatAmount = Number(fiatAmount);
+    if (!Number.isFinite(numericFiatAmount) || numericFiatAmount <= 0) {
       res.status(400).json({ error: 'Parâmetros obrigatórios em falta.' });
       return;
     }
 
-    const cryptoUpper = String(cryptoCurrency).trim().toUpperCase();
+    const cryptoUpper = String(cryptoCurrencyCode || cryptoCurrency || 'USDT')
+      .trim()
+      .toUpperCase() || 'USDT';
     const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined;
     const walletLookup = await fetchPlatformWalletsForTransak(authHeader);
     const platformWallets = walletLookup.wallets;
@@ -1807,8 +1825,8 @@ app.post('/api/transak/create-session', async (req: Request, res: Response) => {
     }
 
     const normalizedFiat = fiatCurrency === 'AOA' ? 'USD' : fiatCurrency || 'USD';
-    const cleanUid = String(uid).trim();
-    const cleanEmail = typeof email === 'string' && email.trim() ? email.trim() : undefined;
+    const cleanEmail =
+      (typeof email === 'string' && email.trim()) || authUser?.email?.trim() || undefined;
     const widgetBaseUrl = isProd ? 'https://global.transak.com' : 'https://global-stg.transak.com';
 
     const proxyBaseUrl = (process.env.TRANSAK_PROXY_URL || '').trim().replace(/\/+$/, '');
@@ -1881,20 +1899,23 @@ app.post('/api/transak/create-session', async (req: Request, res: Response) => {
       apiKey,
       referrerDomain,
       fiatCurrency: normalizedFiat,
-      fiatAmount: Number(fiatAmount),
-      cryptoCurrency: cryptoUpper,
+      fiatAmount: numericFiatAmount,
+      cryptoCurrencyCode: cryptoUpper,
       network: resolvedNetwork,
       walletAddress: resolvedWalletAddress,
+      partnerCustomerId: cleanUid,
       disableWalletAddressForm: true,
       defaultPaymentMethod: 'credit_debit_card',
       themeColor: '000000',
     };
 
-    const callTransakSession = async (customerFields: { email?: string; partnerCustomerId?: string }) => {
-      const widgetParams: Record<string, unknown> = { ...baseWidgetParams };
-      if (customerFields.email) widgetParams.email = customerFields.email;
-      if (customerFields.partnerCustomerId) {
-        widgetParams.partnerCustomerId = customerFields.partnerCustomerId;
+    const callTransakSession = async (includeEmail: boolean) => {
+      const widgetParams: Record<string, unknown> = {
+        ...baseWidgetParams,
+        partnerCustomerId: cleanUid,
+      };
+      if (includeEmail && cleanEmail) {
+        widgetParams.email = cleanEmail;
       }
 
       const resp = await fetch(buildTransakRequestUrl(`${gatewayBaseUrl}/api/v2/auth/session`), {
@@ -1933,24 +1954,16 @@ app.post('/api/transak/create-session', async (req: Request, res: Response) => {
       return { resp, rawText, data, url, sessionId, blockedByCf };
     };
 
-    let attempt = await callTransakSession({ email: cleanEmail, partnerCustomerId: cleanUid });
+    let attempt = await callTransakSession(Boolean(cleanEmail));
 
+    // Never strip partnerCustomerId: on customer conflict, retry with partnerCustomerId only (without email).
     if (
       !attempt.blockedByCf &&
       (!attempt.resp.ok || !attempt.url) &&
       cleanEmail &&
       isTransakCustomerConflict(attempt.resp.status, attempt.data, attempt.rawText)
     ) {
-      const emailOnlyAttempt = await callTransakSession({ email: cleanEmail });
-      if (emailOnlyAttempt.blockedByCf || (emailOnlyAttempt.resp.ok && emailOnlyAttempt.url)) {
-        attempt = emailOnlyAttempt;
-      } else if (
-        isTransakCustomerConflict(emailOnlyAttempt.resp.status, emailOnlyAttempt.data, emailOnlyAttempt.rawText)
-      ) {
-        attempt = await callTransakSession({ partnerCustomerId: cleanUid });
-      } else {
-        attempt = emailOnlyAttempt;
-      }
+      attempt = await callTransakSession(false);
     }
 
     if (attempt.blockedByCf || !attempt.resp.ok || !attempt.url) {
@@ -1973,6 +1986,8 @@ app.post('/api/transak/create-session', async (req: Request, res: Response) => {
     res.status(200).json({
       widgetUrl: attempt.url,
       ...(attempt.sessionId ? { sessionId: attempt.sessionId } : {}),
+      partnerCustomerId: cleanUid,
+      cryptoCurrencyCode: cryptoUpper,
       referrerDomain,
       network: resolvedNetwork,
       walletAddress: resolvedWalletAddress,
