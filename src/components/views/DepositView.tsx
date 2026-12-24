@@ -411,6 +411,8 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
 
       const payload = (await response.json().catch(() => ({}))) as {
         widgetUrl?: string;
+        sessionId?: string;
+        fallbackMode?: 'auth_session' | 'direct_widget';
         error?: string;
         details?:
           | string
@@ -430,17 +432,29 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
             ? detailsObj.error
             : detailsObj?.error?.message;
         const rawServerError = typeof payload?.error === 'string' ? payload.error : '';
-        const detailedMessage =
+        const candidateMessage =
           (rawServerError && rawServerError.includes(':') ? rawServerError : '') ||
           nestedDetailErr ||
           detailsObj?.message ||
           detailsObj?.data?.message ||
           rawServerError ||
           `Falha no servidor ao iniciar checkout (${response.status}).`;
-        throw new Error(detailedMessage);
+        const isHtmlErr = /<!doctype html|<html|cloudflare/i.test(candidateMessage);
+        throw new Error(
+          isHtmlErr
+            ? 'O checkout da Transak foi temporariamente bloqueado pelo firewall (Cloudflare). Tente novamente ou utilize outro método de pagamento.'
+            : candidateMessage,
+        );
       }
 
-      const safeUrl = getSafeExternalUrl(payload?.widgetUrl);
+      const widgetBaseUrl =
+        transakEnv === 'PRODUCTION' ? 'https://global.transak.com' : 'https://global-stg.transak.com';
+      const resolvedCheckoutUrl =
+        payload?.widgetUrl ||
+        (payload?.sessionId
+          ? `${widgetBaseUrl}/?transak_session_id=${encodeURIComponent(payload.sessionId.trim())}`
+          : '');
+      const safeUrl = getSafeExternalUrl(resolvedCheckoutUrl);
       if (!safeUrl) {
         throw new Error('A API não devolveu uma URL segura válida para o checkout Transak.');
       }

@@ -1554,9 +1554,12 @@ const TRANSAK_TRON_ADDRESS_RE = /^T[1-9A-HJ-NP-Za-km-z]{33}$/;
 const TRANSAK_BTC_ADDRESS_RE = /^(bc1[a-zA-HJ-NP-Z0-9]{25,87}|[13][a-km-zA-HJ-NP-Z1-9]{25,34})$/;
 const VALID_TRANSAK_ORDER_ID_RE = /^[a-zA-Z0-9_-]{4,128}$/;
 const TRANSAK_COMMON_HEADERS = {
-  'User-Agent': 'Mozilla/5.0 (compatible; MoneyPay-Server/1.0)',
-  Accept: 'application/json',
+  'User-Agent':
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  Accept: 'application/json, text/plain, */*',
   'Content-Type': 'application/json',
+  Origin: 'https://usemoneypay.site',
+  Referer: 'https://usemoneypay.site/',
 };
 
 function pickValidTransakEvm(candidates: Array<unknown>): string {
@@ -1659,7 +1662,55 @@ function isTransakCustomerConflict(status: number, data: Record<string, any>, ra
   );
 }
 
+function isTransakCloudflareBlock(rawText: string, contentType?: string | null): boolean {
+  const ct = (contentType || '').toLowerCase();
+  const sample = (rawText || '').slice(0, 4000).toLowerCase();
+  const looksHtml =
+    ct.includes('text/html') ||
+    sample.includes('<!doctype html') ||
+    sample.includes('<html');
+  const hasCfMarker =
+    sample.includes('cloudflare') ||
+    sample.includes('attention required') ||
+    sample.includes('you have been blocked') ||
+    sample.includes('cf-ray') ||
+    sample.includes('just a moment');
+  return (looksHtml && hasCfMarker) || looksHtml;
+}
+
+function buildDirectTransakWidgetUrl(params: {
+  isProd: boolean;
+  apiKey: string;
+  fiatCurrency: string;
+  fiatAmount: number;
+  cryptoCurrency: string;
+  network: 'bsc' | 'polygon' | 'mainnet';
+  walletAddress: string;
+  email?: string;
+  partnerCustomerId: string;
+}): string {
+  const baseUrl = params.isProd ? 'https://global.transak.com' : 'https://global-stg.transak.com';
+  const url = new URL(baseUrl);
+  url.searchParams.set('apiKey', params.apiKey);
+  url.searchParams.set('fiatCurrency', params.fiatCurrency);
+  url.searchParams.set('fiatAmount', String(params.fiatAmount));
+  url.searchParams.set('cryptoCurrencyCode', params.cryptoCurrency);
+  url.searchParams.set('network', params.network);
+  url.searchParams.set('walletAddress', params.walletAddress);
+  url.searchParams.set('disableWalletAddressForm', 'true');
+  if (params.email) {
+    url.searchParams.set('email', params.email);
+  }
+  url.searchParams.set('partnerCustomerId', params.partnerCustomerId);
+  url.searchParams.set('defaultPaymentMethod', 'credit_debit_card');
+  url.searchParams.set('themeColor', '000000');
+  return url.toString();
+}
+
 function formatReadableTransakError(status: number, data: Record<string, any>, rawText: string): string {
+  if (isTransakCloudflareBlock(rawText)) {
+    return `Acesso bloqueado temporariamente pelo firewall Cloudflare da Transak (HTTP ${status}).`;
+  }
   const errPayload = data?.error || data;
   const nestedMsg =
     typeof data?.error === 'string'
@@ -1671,7 +1722,11 @@ function formatReadableTransakError(status: number, data: Record<string, any>, r
   if (errPayload && typeof errPayload === 'object' && Object.keys(errPayload).length > 0) {
     return JSON.stringify(errPayload);
   }
-  return rawText.trim() || `HTTP ${status}`;
+  const cleanRaw = (rawText || '').trim();
+  if (cleanRaw) {
+    return cleanRaw.slice(0, 300);
+  }
+  return `HTTP ${status}`;
 }
 
 // POST /api/transak/create-session - Create Transak secure widget checkout session
@@ -1772,6 +1827,23 @@ app.post('/api/transak/create-session', async (req: Request, res: Response) => {
       return;
     }
 
+    const normalizedFiat = fiatCurrency === 'AOA' ? 'USD' : fiatCurrency || 'USD';
+    const cleanUid = String(uid).trim();
+    const cleanEmail = typeof email === 'string' && email.trim() ? email.trim() : undefined;
+    const widgetBaseUrl = isProd ? 'https://global.transak.com' : 'https://global-stg.transak.com';
+    const buildFallbackUrl = () =>
+      buildDirectTransakWidgetUrl({
+        isProd,
+        apiKey,
+        fiatCurrency: normalizedFiat,
+        fiatAmount: Number(fiatAmount),
+        cryptoCurrency: cryptoUpper,
+        network: resolvedNetwork,
+        walletAddress: resolvedWalletAddress,
+        email: cleanEmail,
+        partnerCustomerId: cleanUid,
+      });
+
     const tokenRes = await fetch(`${apiBaseUrl}/partners/api/v2/refresh-token`, {
       method: 'POST',
       headers: {
@@ -1782,11 +1854,30 @@ app.post('/api/transak/create-session', async (req: Request, res: Response) => {
       body: JSON.stringify({ apiKey }),
     });
 
-    const tokenData = (await tokenRes.json().catch(() => ({}))) as Record<string, any>;
+    const tokenRawText = await tokenRes.text();
+    const tokenBlockedByCf = isTransakCloudflareBlock(tokenRawText, tokenRes.headers.get('content-type'));
+    let tokenData: Record<string, any> = {};
+    if (!tokenBlockedByCf) {
+      try {
+        tokenData = tokenRawText ? (JSON.parse(tokenRawText) as Record<string, any>) : {};
+      } catch {
+        tokenData = {};
+      }
+    }
     const accessToken = tokenData?.data?.accessToken;
 
+    if (tokenBlockedByCf) {
+      res.status(200).json({
+        widgetUrl: buildFallbackUrl(),
+        fallbackMode: 'direct_widget',
+        network: resolvedNetwork,
+        walletAddress: resolvedWalletAddress,
+      });
+      return;
+    }
+
     if (!tokenRes.ok || !accessToken) {
-      const tokenErrText = formatReadableTransakError(tokenRes.status, tokenData || {}, '');
+      const tokenErrText = formatReadableTransakError(tokenRes.status, tokenData || {}, tokenRawText);
       res.status(502).json({
         error: `Falha ao autenticar na Transak: ${tokenErrText}`,
         details: tokenData,
@@ -1794,7 +1885,6 @@ app.post('/api/transak/create-session', async (req: Request, res: Response) => {
       return;
     }
 
-    const normalizedFiat = fiatCurrency === 'AOA' ? 'USD' : fiatCurrency || 'USD';
     const clientIp = getClientIp(req);
     const widgetHeaders: Record<string, string> = {
       ...TRANSAK_COMMON_HEADERS,
@@ -1806,8 +1896,6 @@ app.post('/api/transak/create-session', async (req: Request, res: Response) => {
     }
 
     const hostHeader = String(req.headers.host || 'usemoneypay.site').split(':')[0];
-    const cleanUid = String(uid).trim();
-    const cleanEmail = typeof email === 'string' && email.trim() ? email.trim() : undefined;
 
     const baseWidgetParams: Record<string, unknown> = {
       apiKey,
@@ -1835,25 +1923,36 @@ app.post('/api/transak/create-session', async (req: Request, res: Response) => {
         body: JSON.stringify({ widgetParams }),
       });
       const rawText = await resp.text();
+      const blockedByCf = isTransakCloudflareBlock(rawText, resp.headers.get('content-type'));
       let data: Record<string, any> = {};
-      try {
-        data = rawText ? (JSON.parse(rawText) as Record<string, any>) : {};
-      } catch {
-        data = {};
+      if (!blockedByCf) {
+        try {
+          data = rawText ? (JSON.parse(rawText) as Record<string, any>) : {};
+        } catch {
+          data = {};
+        }
       }
-      const url = data?.data?.widgetUrl || data?.widgetUrl;
-      return { resp, rawText, data, url };
+      const sessionId = typeof data?.data?.sessionId === 'string'
+        ? data.data.sessionId.trim()
+        : typeof data?.sessionId === 'string'
+        ? data.sessionId.trim()
+        : '';
+      const rawUrl = data?.data?.widgetUrl || data?.widgetUrl || '';
+      const url =
+        rawUrl || (sessionId ? `${widgetBaseUrl}/?transak_session_id=${encodeURIComponent(sessionId)}` : '');
+      return { resp, rawText, data, url, sessionId, blockedByCf };
     };
 
     let attempt = await callTransakSession({ email: cleanEmail, partnerCustomerId: cleanUid });
 
     if (
+      !attempt.blockedByCf &&
       (!attempt.resp.ok || !attempt.url) &&
       cleanEmail &&
       isTransakCustomerConflict(attempt.resp.status, attempt.data, attempt.rawText)
     ) {
       const emailOnlyAttempt = await callTransakSession({ email: cleanEmail });
-      if (emailOnlyAttempt.resp.ok && emailOnlyAttempt.url) {
+      if (emailOnlyAttempt.blockedByCf || (emailOnlyAttempt.resp.ok && emailOnlyAttempt.url)) {
         attempt = emailOnlyAttempt;
       } else if (
         isTransakCustomerConflict(emailOnlyAttempt.resp.status, emailOnlyAttempt.data, emailOnlyAttempt.rawText)
@@ -1862,6 +1961,16 @@ app.post('/api/transak/create-session', async (req: Request, res: Response) => {
       } else {
         attempt = emailOnlyAttempt;
       }
+    }
+
+    if (attempt.blockedByCf) {
+      res.status(200).json({
+        widgetUrl: buildFallbackUrl(),
+        fallbackMode: 'direct_widget',
+        network: resolvedNetwork,
+        walletAddress: resolvedWalletAddress,
+      });
+      return;
     }
 
     if (!attempt.resp.ok || !attempt.url) {
@@ -1876,13 +1985,15 @@ app.post('/api/transak/create-session', async (req: Request, res: Response) => {
         details:
           attempt.data && Object.keys(attempt.data).length > 0
             ? attempt.data
-            : { raw: attempt.rawText || `HTTP ${attempt.resp.status}` },
+            : { message: readableReason },
       });
       return;
     }
 
     res.status(200).json({
       widgetUrl: attempt.url,
+      ...(attempt.sessionId ? { sessionId: attempt.sessionId } : {}),
+      fallbackMode: 'auth_session',
       network: resolvedNetwork,
       walletAddress: resolvedWalletAddress,
     });
