@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Transak, type TransakConfig } from '@transak/transak-sdk';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   AlertCircle,
@@ -95,10 +96,69 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
   const [transakWidgetUrl, setTransakWidgetUrl] = useState<string | null>(null);
   const [transakError, setTransakError] = useState<string | null>(null);
   const verifiedTransakOrdersRef = useRef<Set<string>>(new Set());
+  const transakRef = useRef<Transak | null>(null);
   const transakEnv =
     String(import.meta.env.VITE_TRANSAK_ENV || 'STAGING').toUpperCase() === 'PRODUCTION'
       ? 'PRODUCTION'
       : 'STAGING';
+
+  const verifyTransakOrderById = useCallback(
+    async (orderId: string) => {
+      if (!user?.uid) return;
+      const cleanId = orderId.trim();
+      if (!cleanId || !VALID_TRANSAK_ORDER_ID_RE.test(cleanId)) return;
+      if (verifiedTransakOrdersRef.current.has(cleanId)) return;
+      verifiedTransakOrdersRef.current.add(cleanId);
+
+      try {
+        const idToken = await user.getIdToken(true);
+        const verifyRes = await fetch('/api/transak/verify-order', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            orderId: cleanId,
+            environment: transakEnv,
+          }),
+        });
+        const result = (await verifyRes.json().catch(() => ({}))) as {
+          ok?: boolean;
+          completed?: boolean;
+          quarantined?: boolean;
+          message?: string;
+        };
+        if (verifyRes.ok && result.ok && result.completed) {
+          pushToast({
+            type: result.quarantined ? 'warning' : 'success',
+            title: result.quarantined
+              ? 'Depósito em verificação de segurança'
+              : 'Compra por cartão confirmada',
+            description: result.message || 'Ordem Transak validada com sucesso.',
+          });
+        } else {
+          pushToast({
+            type: 'info',
+            title: 'Pagamento submetido na Transak',
+            description:
+              result.message ||
+              `Ordem ${cleanId} registada. O saldo será creditado assim que a confirmação for concluída.`,
+          });
+        }
+      } catch {
+        // Webhook remains primary async settlement path
+      }
+    },
+    [user, transakEnv, pushToast],
+  );
+
+  useEffect(() => {
+    return () => {
+      transakRef.current?.close();
+      transakRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     if (activeModal !== 'card' || !transakWidgetUrl || !user?.uid) return;
@@ -121,50 +181,14 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
       if (eventType !== 'TRANSAK_ORDER_SUCCESSFUL') return;
 
       const orderId = String(msg.data?.id || msg.data?.status?.id || '').trim();
-      if (!orderId || !VALID_TRANSAK_ORDER_ID_RE.test(orderId)) return;
-      if (verifiedTransakOrdersRef.current.has(orderId)) return;
-      verifiedTransakOrdersRef.current.add(orderId);
-
-      void (async () => {
-        try {
-          const idToken = await user.getIdToken(true);
-          const verifyRes = await fetch('/api/transak/verify-order', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${idToken}`,
-            },
-            body: JSON.stringify({
-              orderId,
-              environment: transakEnv,
-            }),
-          });
-          const result = (await verifyRes.json().catch(() => ({}))) as {
-            ok?: boolean;
-            completed?: boolean;
-            quarantined?: boolean;
-            message?: string;
-          };
-          if (verifyRes.ok && result.ok && result.completed) {
-            pushToast({
-              type: result.quarantined ? 'warning' : 'success',
-              title: result.quarantined
-                ? 'Depósito em verificação de segurança'
-                : 'Compra por cartão confirmada',
-              description: result.message || 'Ordem Transak validada com sucesso.',
-            });
-          }
-        } catch {
-          // Webhook remains primary async settlement path
-        }
-      })();
+      void verifyTransakOrderById(orderId);
     };
 
     window.addEventListener('message', handleTransakMessage);
     return () => {
       window.removeEventListener('message', handleTransakMessage);
     };
-  }, [activeModal, transakWidgetUrl, user, transakEnv, pushToast]);
+  }, [activeModal, transakWidgetUrl, user, verifyTransakOrderById]);
 
   // Bank Transfer state inside modal
   const [bankSubRegion, setBankSubRegion] = useState<'angola' | 'europe'>('europe');
@@ -462,7 +486,42 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
       }
 
       setTransakWidgetUrl(safeUrl);
-      setActiveModal('card');
+
+      // Clean up any previous SDK instance before registering listeners
+      transakRef.current?.close();
+      transakRef.current = null;
+
+      const transakConfig: TransakConfig = {
+        widgetUrl: safeUrl,
+        referrer: window.location.origin,
+        themeColor: '000000',
+        widgetWidth: '480px',
+        widgetHeight: '650px',
+      };
+
+      const transak = new Transak(transakConfig);
+      transakRef.current = transak;
+
+      Transak.on(Transak.EVENTS.TRANSAK_ORDER_SUCCESSFUL, (orderData) => {
+        const orderObj = orderData as
+          | { id?: string; status?: { id?: string } }
+          | undefined;
+        const orderId = String(orderObj?.id || orderObj?.status?.id || '').trim();
+        if (orderId) {
+          void verifyTransakOrderById(orderId);
+        }
+        transak.close();
+        transakRef.current = null;
+        setTransakWidgetUrl(null);
+      });
+
+      Transak.on(Transak.EVENTS.TRANSAK_WIDGET_CLOSE, () => {
+        transak.close();
+        transakRef.current = null;
+        setTransakWidgetUrl(null);
+      });
+
+      transak.init();
     } catch (err) {
       const msg =
         err instanceof Error && err.message
