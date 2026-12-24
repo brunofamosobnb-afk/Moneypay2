@@ -11,7 +11,13 @@ interface ResolvedPlatformEvmWallets {
   btc: string;
 }
 
-function getFirebaseTargets(): { projectId: string; databaseId: string } {
+const DEFAULT_CLIENT_PROJECT_ID = 'brunofamoso-cd74b';
+
+function getFirebaseTargets(): {
+  allowedProjects: string[];
+  appletProjectId: string;
+  appletDatabaseId: string;
+} {
   let fileProjectId = '';
   let fileDatabaseId = '';
   try {
@@ -28,18 +34,35 @@ function getFirebaseTargets(): { projectId: string; databaseId: string } {
     // Fallback to env/defaults
   }
 
+  const envProjectId =
+    process.env.FIREBASE_PROJECT_ID?.trim() || process.env.VITE_FIREBASE_PROJECT_ID?.trim() || '';
+  const appletProjectId = fileProjectId || 'waking-veld-qm2sj';
+  const appletDatabaseId =
+    process.env.FIREBASE_DATABASE_ID?.trim() ||
+    process.env.VITE_FIREBASE_DATABASE_ID?.trim() ||
+    fileDatabaseId ||
+    'ai-studio-71bce536-f7c7-45de-a434-a75306490956';
+
   return {
-    projectId:
-      process.env.FIREBASE_PROJECT_ID?.trim() ||
-      process.env.VITE_FIREBASE_PROJECT_ID?.trim() ||
-      fileProjectId ||
-      'waking-veld-qm2sj',
-    databaseId:
-      process.env.FIREBASE_DATABASE_ID?.trim() ||
-      process.env.VITE_FIREBASE_DATABASE_ID?.trim() ||
-      fileDatabaseId ||
-      'ai-studio-71bce536-f7c7-45de-a434-a75306490956',
+    allowedProjects: Array.from(
+      new Set([envProjectId, DEFAULT_CLIENT_PROJECT_ID, appletProjectId].filter(Boolean)),
+    ),
+    appletProjectId,
+    appletDatabaseId,
   };
+}
+
+function peekJwtAudience(authHeader?: string): string {
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return '';
+  try {
+    const parts = authHeader.slice(7).trim().split('.');
+    if (parts.length !== 3) return '';
+    const pad = parts[1].length % 4 === 0 ? '' : '='.repeat(4 - (parts[1].length % 4));
+    const json = Buffer.from(parts[1].replace(/-/g, '+').replace(/_/g, '/') + pad, 'base64').toString('utf8');
+    return ((JSON.parse(json) as { aud?: string }).aud || '').trim();
+  } catch {
+    return '';
+  }
 }
 
 function pickValidEvm(candidates: Array<unknown>): string {
@@ -90,7 +113,15 @@ function extractFromPlainDoc(data: Record<string, any> | undefined): ResolvedPla
 
 async function fetchPlatformWallets(authHeader?: string): Promise<ResolvedPlatformEvmWallets> {
   const empty: ResolvedPlatformEvmWallets = { bep20: '', polygon: '', btc: '' };
-  const { projectId, databaseId } = getFirebaseTargets();
+  const { allowedProjects, appletProjectId, appletDatabaseId } = getFirebaseTargets();
+  const aud = peekJwtAudience(authHeader);
+  const projectId = aud && allowedProjects.includes(aud) ? aud : DEFAULT_CLIENT_PROJECT_ID;
+  const databaseId =
+    projectId === DEFAULT_CLIENT_PROJECT_ID
+      ? '(default)'
+      : projectId === appletProjectId
+      ? appletDatabaseId
+      : process.env.FIREBASE_DATABASE_ID?.trim() || '(default)';
 
   if (authHeader && authHeader.startsWith('Bearer ')) {
     try {

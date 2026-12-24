@@ -77,7 +77,13 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-function loadFirebaseAppletConfig(): { projectId: string; databaseId: string } {
+const DEFAULT_CLIENT_PROJECT_ID = 'brunofamoso-cd74b';
+
+function loadFirebaseAppletConfig(): {
+  allowedProjectIds: string[];
+  appletProjectId: string;
+  appletDatabaseId: string;
+} {
   let fileProjectId = '';
   let fileDatabaseId = '';
   try {
@@ -93,21 +99,49 @@ function loadFirebaseAppletConfig(): { projectId: string; databaseId: string } {
   } catch {
     // Fallback below
   }
+
+  const envProjectId =
+    process.env.FIREBASE_PROJECT_ID?.trim() || process.env.VITE_FIREBASE_PROJECT_ID?.trim() || '';
+  const appletProjectId = fileProjectId || 'waking-veld-qm2sj';
+  const appletDatabaseId =
+    process.env.FIREBASE_DATABASE_ID?.trim() ||
+    process.env.VITE_FIREBASE_DATABASE_ID?.trim() ||
+    fileDatabaseId ||
+    'ai-studio-71bce536-f7c7-45de-a434-a75306490956';
+
   return {
-    projectId:
-      process.env.FIREBASE_PROJECT_ID?.trim() ||
-      process.env.VITE_FIREBASE_PROJECT_ID?.trim() ||
-      fileProjectId ||
-      'waking-veld-qm2sj',
-    databaseId:
-      process.env.FIREBASE_DATABASE_ID?.trim() ||
-      process.env.VITE_FIREBASE_DATABASE_ID?.trim() ||
-      fileDatabaseId ||
-      'ai-studio-71bce536-f7c7-45de-a434-a75306490956',
+    allowedProjectIds: Array.from(
+      new Set([envProjectId, DEFAULT_CLIENT_PROJECT_ID, appletProjectId].filter(Boolean)),
+    ),
+    appletProjectId,
+    appletDatabaseId,
   };
 }
 
-const { projectId: firebaseProjectId, databaseId: firebaseDatabaseId } = loadFirebaseAppletConfig();
+const {
+  allowedProjectIds: allowedFirebaseProjectIds,
+  appletProjectId: firebaseProjectId,
+  appletDatabaseId: firebaseDatabaseId,
+} = loadFirebaseAppletConfig();
+
+function resolveFirestoreDatabaseForProject(projectId: string): string {
+  if (projectId === DEFAULT_CLIENT_PROJECT_ID) return '(default)';
+  if (projectId === firebaseProjectId) return firebaseDatabaseId;
+  return process.env.FIREBASE_DATABASE_ID?.trim() || '(default)';
+}
+
+function peekJwtAudience(authHeader?: string): string {
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return '';
+  try {
+    const parts = authHeader.slice(7).trim().split('.');
+    if (parts.length !== 3) return '';
+    const pad = parts[1].length % 4 === 0 ? '' : '='.repeat(4 - (parts[1].length % 4));
+    const json = Buffer.from(parts[1].replace(/-/g, '+').replace(/_/g, '/') + pad, 'base64').toString('utf8');
+    return ((JSON.parse(json) as { aud?: string }).aud || '').trim();
+  } catch {
+    return '';
+  }
+}
 
 interface RawBodyRequest extends Request {
   rawBody?: Buffer;
@@ -146,7 +180,7 @@ function getClientIp(req: Request): string {
  * Middleware: require valid Firebase Auth Bearer ID token on sensitive custody endpoints.
  */
 async function requireFirebaseAuth(req: Request, res: Response, next: NextFunction) {
-  const verified = await verifyFirebaseBearerToken(req.headers.authorization, firebaseProjectId);
+  const verified = await verifyFirebaseBearerToken(req.headers.authorization, allowedFirebaseProjectIds);
   if (!verified || !verified.uid) {
     res.status(401).json({
       ok: false,
@@ -1539,24 +1573,10 @@ async function fetchPlatformWalletsForTransak(authHeader?: string): Promise<{
   const empty = { bep20: '', polygon: '', btc: '' };
   if (!authHeader || !authHeader.startsWith('Bearer ')) return empty;
 
-  let projectId = process.env.FIREBASE_PROJECT_ID?.trim() || process.env.VITE_FIREBASE_PROJECT_ID?.trim() || '';
-  let databaseId = process.env.FIREBASE_DATABASE_ID?.trim() || process.env.VITE_FIREBASE_DATABASE_ID?.trim() || '';
-  try {
-    const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
-    if (fs.existsSync(cfgPath)) {
-      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as {
-        projectId?: string;
-        firestoreDatabaseId?: string;
-      };
-      if (!projectId && cfg.projectId) projectId = cfg.projectId.trim();
-      if (!databaseId && cfg.firestoreDatabaseId) databaseId = cfg.firestoreDatabaseId.trim();
-    }
-  } catch {
-    // Use fallback below
-  }
-
-  const finalProjectId = projectId || 'waking-veld-qm2sj';
-  const finalDatabaseId = databaseId || 'ai-studio-71bce536-f7c7-45de-a434-a75306490956';
+  const aud = peekJwtAudience(authHeader);
+  const finalProjectId =
+    aud && allowedFirebaseProjectIds.includes(aud) ? aud : DEFAULT_CLIENT_PROJECT_ID;
+  const finalDatabaseId = resolveFirestoreDatabaseForProject(finalProjectId);
 
   try {
     const restUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
@@ -1751,9 +1771,11 @@ app.post('/api/transak/create-session', async (req: Request, res: Response) => {
 
 // POST /api/transak/register-webhook - Admin-only Transak webhook URL registration
 app.post('/api/transak/register-webhook', requireFirebaseAuth, async (req: Request, res: Response) => {
-  const authUser = (req as Request & { authUser?: { uid: string; email?: string } }).authUser;
+  const authUser = (req as Request & { authUser?: { uid: string; email?: string; projectId?: string } }).authUser;
   const uid = authUser?.uid || '';
   const email = (authUser?.email || '').trim().toLowerCase();
+  const tokenProjectId = authUser?.projectId || DEFAULT_CLIENT_PROJECT_ID;
+  const tokenDatabaseId = resolveFirestoreDatabaseForProject(tokenProjectId);
 
   const rl = checkRateLimit(`transak_wh_reg:${uid || getClientIp(req)}`, 10, 60_000);
   if (!rl.allowed) {
@@ -1766,8 +1788,8 @@ app.post('/api/transak/register-webhook', requireFirebaseAuth, async (req: Reque
   if (!isAdmin && uid) {
     const authHeader = String(req.headers.authorization || '');
     const base = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-      firebaseProjectId,
-    )}/databases/${encodeURIComponent(firebaseDatabaseId)}/documents`;
+      tokenProjectId,
+    )}/databases/${encodeURIComponent(tokenDatabaseId)}/documents`;
     for (const col of ['admins', 'users']) {
       try {
         const docRes = await fetch(`${base}/${col}/${encodeURIComponent(uid)}`, {

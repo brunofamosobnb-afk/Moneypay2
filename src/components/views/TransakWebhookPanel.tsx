@@ -12,7 +12,7 @@ interface RegisterWebhookResponse {
 }
 
 export const TransakWebhookPanel: React.FC = () => {
-  const { pushToast } = useApp();
+  const { user, profile, pushToast } = useApp();
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<RegisterWebhookResponse | null>(null);
 
@@ -27,9 +27,10 @@ export const TransakWebhookPanel: React.FC = () => {
     setResult(null);
 
     try {
-      const token = await auth.currentUser?.getIdToken();
+      const currentUser = auth.currentUser;
+      const token = await currentUser?.getIdToken(true);
       if (!token) {
-        const msg = 'Sessão de administrador não autenticada.';
+        const msg = 'Sessão de administrador não autenticada. Inicie sessão novamente e tente de novo.';
         setResult({ ok: false, error: msg });
         pushToast({ type: 'error', title: 'Erro de autenticação', description: msg });
         return;
@@ -41,7 +42,11 @@ export const TransakWebhookPanel: React.FC = () => {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ environment: currentEnv }),
+        body: JSON.stringify({
+          environment: currentEnv,
+          uid: currentUser?.uid || user?.uid || undefined,
+          email: currentUser?.email || user?.email || profile?.email || undefined,
+        }),
       });
 
       const payload = (await res.json().catch(() => ({}))) as RegisterWebhookResponse;

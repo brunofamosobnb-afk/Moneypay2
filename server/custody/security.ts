@@ -126,6 +126,7 @@ export interface VerifiedFirebaseUser {
   uid: string;
   email: string;
   emailVerified: boolean;
+  projectId?: string;
 }
 
 let cachedCerts: Record<string, string> | null = null;
@@ -151,7 +152,7 @@ function base64UrlDecode(str: string): Buffer {
 
 export async function verifyFirebaseBearerToken(
   authHeader: string | undefined,
-  expectedProjectId: string,
+  expectedProjectId: string | string[],
 ): Promise<VerifiedFirebaseUser | null> {
   if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
   const token = authHeader.slice(7).trim();
@@ -185,15 +186,21 @@ export async function verifyFirebaseBearerToken(
     const nowSec = Math.floor(Date.now() / 1000);
     if (!payload.sub || !payload.exp || payload.exp <= nowSec) return null;
     if (payload.iat && payload.iat > nowSec + 300) return null;
-    if (expectedProjectId) {
-      if (payload.aud !== expectedProjectId) return null;
-      if (payload.iss !== `https://securetoken.google.com/${expectedProjectId}`) return null;
+
+    const allowedProjects = (Array.isArray(expectedProjectId) ? expectedProjectId : [expectedProjectId])
+      .map((p) => p.trim())
+      .filter(Boolean);
+
+    if (allowedProjects.length > 0) {
+      if (!payload.aud || !allowedProjects.includes(payload.aud)) return null;
+      if (payload.iss !== `https://securetoken.google.com/${payload.aud}`) return null;
     }
 
     return {
       uid: payload.sub,
       email: payload.email || '',
       emailVerified: Boolean(payload.email_verified),
+      projectId: payload.aud,
     };
   } catch {
     return null;

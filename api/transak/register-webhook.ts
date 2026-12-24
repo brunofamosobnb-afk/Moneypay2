@@ -1,17 +1,22 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import crypto from 'crypto';
+import { cert, getApps, initializeApp, type App, type ServiceAccount } from 'firebase-admin/app';
+import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
+import { getFirestore } from 'firebase-admin/firestore';
 import fs from 'fs';
 import path from 'path';
 
 const TRANSAK_WEBHOOK_URL = 'https://usemoneypay.site/api/webhooks/transak';
 const BOOTSTRAPPED_ADMIN_EMAIL = 'brunofamosobnb@gmail.com';
+const DEFAULT_CLIENT_PROJECT_ID = 'brunofamoso-cd74b';
 
-let cachedCerts: Record<string, string> | null = null;
-let cachedCertsExpiry = 0;
-
-function getFirebaseTargets(): { projectId: string; databaseId: string } {
-  let fileProjectId = '';
-  let fileDatabaseId = '';
+function getFirebaseConfigs(): {
+  allowedProjects: string[];
+  defaultProjectId: string;
+  appletProjectId: string;
+  appletDatabaseId: string;
+} {
+  let appletProjectId = '';
+  let appletDatabaseId = '';
   try {
     const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
     if (fs.existsSync(configPath)) {
@@ -19,98 +24,124 @@ function getFirebaseTargets(): { projectId: string; databaseId: string } {
         projectId?: string;
         firestoreDatabaseId?: string;
       };
-      fileProjectId = (parsed.projectId || '').trim();
-      fileDatabaseId = (parsed.firestoreDatabaseId || '').trim();
+      appletProjectId = (parsed.projectId || '').trim();
+      appletDatabaseId = (parsed.firestoreDatabaseId || '').trim();
     }
   } catch {
-    // fallback below
+    // ignore
   }
 
+  const envProject =
+    process.env.FIREBASE_PROJECT_ID?.trim() || process.env.VITE_FIREBASE_PROJECT_ID?.trim() || '';
+
+  const allowedProjects = Array.from(
+    new Set([envProject, DEFAULT_CLIENT_PROJECT_ID, appletProjectId].filter(Boolean)),
+  );
+
   return {
-    projectId:
-      process.env.FIREBASE_PROJECT_ID?.trim() ||
-      process.env.VITE_FIREBASE_PROJECT_ID?.trim() ||
-      fileProjectId ||
-      'waking-veld-qm2sj',
-    databaseId:
+    allowedProjects,
+    defaultProjectId: envProject || DEFAULT_CLIENT_PROJECT_ID,
+    appletProjectId,
+    appletDatabaseId:
       process.env.FIREBASE_DATABASE_ID?.trim() ||
       process.env.VITE_FIREBASE_DATABASE_ID?.trim() ||
-      fileDatabaseId ||
-      'ai-studio-71bce536-f7c7-45de-a434-a75306490956',
+      appletDatabaseId ||
+      '(default)',
   };
 }
 
-function base64UrlDecode(str: string): Buffer {
-  const pad = str.length % 4 === 0 ? '' : '='.repeat(4 - (str.length % 4));
-  return Buffer.from(str.replace(/-/g, '+').replace(/_/g, '/') + pad, 'base64');
+function peekJwtAudience(token: string): string {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3) return '';
+    const pad = parts[1].length % 4 === 0 ? '' : '='.repeat(4 - (parts[1].length % 4));
+    const json = Buffer.from(parts[1].replace(/-/g, '+').replace(/_/g, '/') + pad, 'base64').toString('utf8');
+    const payload = JSON.parse(json) as { aud?: string };
+    return (payload.aud || '').trim();
+  } catch {
+    return '';
+  }
 }
 
-async function fetchGoogleSecureTokenCerts(): Promise<Record<string, string>> {
-  const now = Date.now();
-  if (cachedCerts && now < cachedCertsExpiry) return cachedCerts;
-  const res = await fetch('https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com');
-  if (!res.ok) throw new Error('Falha ao obter certificados públicos Firebase Auth.');
-  const cc = res.headers.get('cache-control') || '';
-  const match = cc.match(/max-age=(\d+)/i);
-  const ttlMs = match ? Math.min(Number(match[1]) * 1000, 6 * 60 * 60 * 1000) : 60 * 60 * 1000;
-  cachedCerts = (await res.json()) as Record<string, string>;
-  cachedCertsExpiry = now + ttlMs;
-  return cachedCerts;
+function getOrCreateAdminApp(projectId: string): App {
+  const appName = `transak-verify-${projectId}`;
+  const existing = getApps().find((a) => a.name === appName);
+  if (existing) return existing;
+
+  if (process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
+    try {
+      const sa = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_JSON) as ServiceAccount & { project_id?: string };
+      const saProjectId = (sa.projectId || sa.project_id || '').trim();
+      if (!saProjectId || saProjectId === projectId) {
+        return initializeApp({ credential: cert(sa), projectId }, appName);
+      }
+    } catch {
+      // fall through to projectId-only init for verifyIdToken
+    }
+  }
+
+  return initializeApp({ projectId }, appName);
 }
 
-async function verifyFirebaseBearerToken(
-  authHeader: string | undefined,
-  expectedProjectId: string,
-): Promise<{ uid: string; email: string } | null> {
+async function verifyBearerWithFirebaseAdmin(
+  authHeader: string,
+  allowedProjects: string[],
+  defaultProjectId: string,
+): Promise<{ decoded: DecodedIdToken; projectId: string } | null> {
   if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
   const token = authHeader.slice(7).trim();
-  const parts = token.split('.');
-  if (parts.length !== 3) return null;
+  if (!token) return null;
+
+  const aud = peekJwtAudience(token);
+  const targetProjectId = aud && allowedProjects.includes(aud) ? aud : defaultProjectId;
+  if (!allowedProjects.includes(targetProjectId)) return null;
 
   try {
-    const header = JSON.parse(base64UrlDecode(parts[0]).toString('utf8')) as { alg?: string; kid?: string };
-    if (header.alg !== 'RS256' || !header.kid) return null;
-
-    const certs = await fetchGoogleSecureTokenCerts();
-    const certPem = certs[header.kid];
-    if (!certPem) return null;
-
-    const verifier = crypto.createVerify('RSA-SHA256');
-    verifier.update(`${parts[0]}.${parts[1]}`);
-    verifier.end();
-    if (!verifier.verify(certPem, base64UrlDecode(parts[2]))) return null;
-
-    const payload = JSON.parse(base64UrlDecode(parts[1]).toString('utf8')) as {
-      aud?: string;
-      iss?: string;
-      sub?: string;
-      exp?: number;
-      iat?: number;
-      email?: string;
-    };
-
-    const nowSec = Math.floor(Date.now() / 1000);
-    if (!payload.sub || !payload.exp || payload.exp <= nowSec) return null;
-    if (payload.iat && payload.iat > nowSec + 300) return null;
-    if (expectedProjectId) {
-      if (payload.aud !== expectedProjectId) return null;
-      if (payload.iss !== `https://securetoken.google.com/${expectedProjectId}`) return null;
-    }
-
-    return { uid: payload.sub, email: (payload.email || '').trim().toLowerCase() };
+    const adminApp = getOrCreateAdminApp(targetProjectId);
+    const decoded = await getAuth(adminApp).verifyIdToken(token);
+    return { decoded, projectId: targetProjectId };
   } catch {
     return null;
   }
 }
 
-async function verifyAdminRole(
-  uid: string,
-  email: string,
-  authHeader: string,
-  projectId: string,
-  databaseId: string,
-): Promise<boolean> {
-  if (email === BOOTSTRAPPED_ADMIN_EMAIL) return true;
+async function verifyAdminAccess(params: {
+  uid: string;
+  email: string;
+  authHeader: string;
+  projectId: string;
+  appletProjectId: string;
+  appletDatabaseId: string;
+}): Promise<boolean> {
+  const { uid, email, authHeader, projectId, appletProjectId, appletDatabaseId } = params;
+  if (email.trim().toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL) return true;
+
+  const databaseId =
+    projectId === DEFAULT_CLIENT_PROJECT_ID
+      ? '(default)'
+      : projectId === appletProjectId
+      ? appletDatabaseId
+      : process.env.FIREBASE_DATABASE_ID?.trim() || '(default)';
+
+  if (process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
+    try {
+      const adminApp = getOrCreateAdminApp(projectId);
+      const fsDb =
+        databaseId && databaseId !== '(default)' ? getFirestore(adminApp, databaseId) : getFirestore(adminApp);
+      for (const col of ['admins', 'users']) {
+        const snap = await fsDb.collection(col).doc(uid).get();
+        if (!snap.exists) continue;
+        const data = snap.data() as { role?: string; status?: string } | undefined;
+        const role = (data?.role || '').toLowerCase();
+        const status = (data?.status || '').toLowerCase();
+        if (col === 'admins' ? (role === 'admin' || role === 'super_admin') && status === 'active' : role === 'admin' || role === 'super_admin') {
+          return true;
+        }
+      }
+    } catch {
+      // Fallback to Firestore REST API with caller Bearer token
+    }
+  }
 
   const base = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
     projectId,
@@ -146,24 +177,26 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   try {
-    const { projectId, databaseId } = getFirebaseTargets();
+    const { allowedProjects, defaultProjectId, appletProjectId, appletDatabaseId } = getFirebaseConfigs();
     const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
-    const verifiedUser = await verifyFirebaseBearerToken(authHeader, projectId);
 
-    if (!verifiedUser) {
+    const verified = await verifyBearerWithFirebaseAdmin(authHeader, allowedProjects, defaultProjectId);
+    if (!verified) {
       return res.status(401).json({
         ok: false,
         error: 'Autenticação obrigatória com sessão Firebase verificada.',
       });
     }
 
-    const isAdmin = await verifyAdminRole(
-      verifiedUser.uid,
-      verifiedUser.email,
+    const decodedEmail = (verified.decoded.email || '').trim().toLowerCase();
+    const isAdmin = await verifyAdminAccess({
+      uid: verified.decoded.uid,
+      email: decodedEmail,
       authHeader,
-      projectId,
-      databaseId,
-    );
+      projectId: verified.projectId,
+      appletProjectId,
+      appletDatabaseId,
+    });
 
     if (!isAdmin) {
       return res.status(403).json({
