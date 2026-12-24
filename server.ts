@@ -1554,12 +1554,9 @@ const TRANSAK_TRON_ADDRESS_RE = /^T[1-9A-HJ-NP-Za-km-z]{33}$/;
 const TRANSAK_BTC_ADDRESS_RE = /^(bc1[a-zA-HJ-NP-Z0-9]{25,87}|[13][a-km-zA-HJ-NP-Z1-9]{25,34})$/;
 const VALID_TRANSAK_ORDER_ID_RE = /^[a-zA-Z0-9_-]{4,128}$/;
 const TRANSAK_COMMON_HEADERS = {
-  'User-Agent':
-    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-  Accept: 'application/json, text/plain, */*',
   'Content-Type': 'application/json',
-  Origin: 'https://usemoneypay.site',
-  Referer: 'https://usemoneypay.site/',
+  Accept: 'application/json',
+  'User-Agent': 'Mozilla/5.0 (compatible; MoneyPay-Server/1.0)',
 };
 
 function pickValidTransakEvm(candidates: Array<unknown>): string {
@@ -1678,33 +1675,15 @@ function isTransakCloudflareBlock(rawText: string, contentType?: string | null):
   return (looksHtml && hasCfMarker) || looksHtml;
 }
 
-function buildDirectTransakWidgetUrl(params: {
-  isProd: boolean;
-  apiKey: string;
-  fiatCurrency: string;
-  fiatAmount: number;
-  cryptoCurrency: string;
-  network: 'bsc' | 'polygon' | 'mainnet';
-  walletAddress: string;
-  email?: string;
-  partnerCustomerId: string;
-}): string {
-  const baseUrl = params.isProd ? 'https://global.transak.com' : 'https://global-stg.transak.com';
-  const url = new URL(baseUrl);
-  url.searchParams.set('apiKey', params.apiKey);
-  url.searchParams.set('fiatCurrency', params.fiatCurrency);
-  url.searchParams.set('fiatAmount', String(params.fiatAmount));
-  url.searchParams.set('cryptoCurrencyCode', params.cryptoCurrency);
-  url.searchParams.set('network', params.network);
-  url.searchParams.set('walletAddress', params.walletAddress);
-  url.searchParams.set('disableWalletAddressForm', 'true');
-  if (params.email) {
-    url.searchParams.set('email', params.email);
-  }
-  url.searchParams.set('partnerCustomerId', params.partnerCustomerId);
-  url.searchParams.set('defaultPaymentMethod', 'credit_debit_card');
-  url.searchParams.set('themeColor', '000000');
-  return url.toString();
+function sanitizeTransakReferrerDomain(raw: string): string {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .split('/')[0]
+    .split('?')[0]
+    .split(':')[0]
+    .trim();
+  return cleaned || 'usemoneypay.site';
 }
 
 function formatReadableTransakError(status: number, data: Record<string, any>, rawText: string): string {
@@ -1831,24 +1810,11 @@ app.post('/api/transak/create-session', async (req: Request, res: Response) => {
     const cleanUid = String(uid).trim();
     const cleanEmail = typeof email === 'string' && email.trim() ? email.trim() : undefined;
     const widgetBaseUrl = isProd ? 'https://global.transak.com' : 'https://global-stg.transak.com';
-    const buildFallbackUrl = () =>
-      buildDirectTransakWidgetUrl({
-        isProd,
-        apiKey,
-        fiatCurrency: normalizedFiat,
-        fiatAmount: Number(fiatAmount),
-        cryptoCurrency: cryptoUpper,
-        network: resolvedNetwork,
-        walletAddress: resolvedWalletAddress,
-        email: cleanEmail,
-        partnerCustomerId: cleanUid,
-      });
 
     const tokenRes = await fetch(`${apiBaseUrl}/partners/api/v2/refresh-token`, {
       method: 'POST',
       headers: {
         ...TRANSAK_COMMON_HEADERS,
-        'x-api-key': apiKey,
         'api-secret': apiSecret,
       },
       body: JSON.stringify({ apiKey }),
@@ -1866,40 +1832,30 @@ app.post('/api/transak/create-session', async (req: Request, res: Response) => {
     }
     const accessToken = tokenData?.data?.accessToken;
 
-    if (tokenBlockedByCf) {
-      res.status(200).json({
-        widgetUrl: buildFallbackUrl(),
-        fallbackMode: 'direct_widget',
-        network: resolvedNetwork,
-        walletAddress: resolvedWalletAddress,
-      });
-      return;
-    }
-
-    if (!tokenRes.ok || !accessToken) {
+    if (tokenBlockedByCf || !tokenRes.ok || !accessToken) {
       const tokenErrText = formatReadableTransakError(tokenRes.status, tokenData || {}, tokenRawText);
       res.status(502).json({
         error: `Falha ao autenticar na Transak: ${tokenErrText}`,
-        details: tokenData,
+        transakStatus: tokenRes.status,
+        details: tokenBlockedByCf ? { message: tokenErrText } : tokenData,
       });
       return;
     }
 
-    const clientIp = getClientIp(req);
     const widgetHeaders: Record<string, string> = {
       ...TRANSAK_COMMON_HEADERS,
       'access-token': accessToken,
-      'x-api-key': apiKey,
     };
-    if (clientIp && clientIp !== 'unknown') {
-      widgetHeaders['x-user-ip'] = clientIp;
-    }
 
-    const hostHeader = String(req.headers.host || 'usemoneypay.site').split(':')[0];
+    const referrerDomain = sanitizeTransakReferrerDomain(
+      Array.isArray(req.headers['x-forwarded-host'])
+        ? req.headers['x-forwarded-host'][0]
+        : String(req.headers['x-forwarded-host'] || req.headers.host || 'usemoneypay.site'),
+    );
 
     const baseWidgetParams: Record<string, unknown> = {
       apiKey,
-      referrerDomain: hostHeader || 'usemoneypay.site',
+      referrerDomain,
       fiatCurrency: normalizedFiat,
       fiatAmount: Number(fiatAmount),
       cryptoCurrency: cryptoUpper,
@@ -1932,14 +1888,24 @@ app.post('/api/transak/create-session', async (req: Request, res: Response) => {
           data = {};
         }
       }
-      const sessionId = typeof data?.data?.sessionId === 'string'
-        ? data.data.sessionId.trim()
-        : typeof data?.sessionId === 'string'
-        ? data.sessionId.trim()
+      const sessionId =
+        typeof data?.data?.sessionId === 'string'
+          ? data.data.sessionId.trim()
+          : typeof data?.sessionId === 'string'
+          ? data.sessionId.trim()
+          : '';
+      const rawUrl = typeof data?.data?.widgetUrl === 'string'
+        ? data.data.widgetUrl.trim()
+        : typeof data?.widgetUrl === 'string'
+        ? data.widgetUrl.trim()
         : '';
-      const rawUrl = data?.data?.widgetUrl || data?.widgetUrl || '';
-      const url =
-        rawUrl || (sessionId ? `${widgetBaseUrl}/?transak_session_id=${encodeURIComponent(sessionId)}` : '');
+      let url = rawUrl;
+      if (!url && sessionId) {
+        const built = new URL(widgetBaseUrl);
+        built.searchParams.set('apiKey', apiKey);
+        built.searchParams.set('sessionId', sessionId);
+        url = built.toString();
+      }
       return { resp, rawText, data, url, sessionId, blockedByCf };
     };
 
@@ -1963,17 +1929,7 @@ app.post('/api/transak/create-session', async (req: Request, res: Response) => {
       }
     }
 
-    if (attempt.blockedByCf) {
-      res.status(200).json({
-        widgetUrl: buildFallbackUrl(),
-        fallbackMode: 'direct_widget',
-        network: resolvedNetwork,
-        walletAddress: resolvedWalletAddress,
-      });
-      return;
-    }
-
-    if (!attempt.resp.ok || !attempt.url) {
+    if (attempt.blockedByCf || !attempt.resp.ok || !attempt.url) {
       const readableReason = formatReadableTransakError(
         attempt.resp.status,
         attempt.data,
@@ -1983,7 +1939,7 @@ app.post('/api/transak/create-session', async (req: Request, res: Response) => {
         error: `Falha ao gerar URL do checkout: ${readableReason}`,
         transakStatus: attempt.resp.status,
         details:
-          attempt.data && Object.keys(attempt.data).length > 0
+          !attempt.blockedByCf && attempt.data && Object.keys(attempt.data).length > 0
             ? attempt.data
             : { message: readableReason },
       });
@@ -1993,7 +1949,7 @@ app.post('/api/transak/create-session', async (req: Request, res: Response) => {
     res.status(200).json({
       widgetUrl: attempt.url,
       ...(attempt.sessionId ? { sessionId: attempt.sessionId } : {}),
-      fallbackMode: 'auth_session',
+      referrerDomain,
       network: resolvedNetwork,
       walletAddress: resolvedWalletAddress,
     });

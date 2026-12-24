@@ -412,7 +412,6 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
       const payload = (await response.json().catch(() => ({}))) as {
         widgetUrl?: string;
         sessionId?: string;
-        fallbackMode?: 'auth_session' | 'direct_widget';
         error?: string;
         details?:
           | string
@@ -449,11 +448,14 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
 
       const widgetBaseUrl =
         transakEnv === 'PRODUCTION' ? 'https://global.transak.com' : 'https://global-stg.transak.com';
-      const resolvedCheckoutUrl =
-        payload?.widgetUrl ||
-        (payload?.sessionId
-          ? `${widgetBaseUrl}/?transak_session_id=${encodeURIComponent(payload.sessionId.trim())}`
-          : '');
+      const transakApiKey = String(import.meta.env.VITE_TRANSAK_API_KEY || '').trim();
+      let resolvedCheckoutUrl = payload?.widgetUrl || '';
+      if (!resolvedCheckoutUrl && payload?.sessionId && transakApiKey) {
+        const built = new URL(widgetBaseUrl);
+        built.searchParams.set('apiKey', transakApiKey);
+        built.searchParams.set('sessionId', payload.sessionId.trim());
+        resolvedCheckoutUrl = built.toString();
+      }
       const safeUrl = getSafeExternalUrl(resolvedCheckoutUrl);
       if (!safeUrl) {
         throw new Error('A API não devolveu uma URL segura válida para o checkout Transak.');

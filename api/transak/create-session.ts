@@ -238,33 +238,15 @@ function isCloudflareBlockResponse(rawText: string, contentType?: string | null)
   return (looksHtml && hasCfMarker) || looksHtml;
 }
 
-function buildDirectTransakWidgetUrl(params: {
-  isProd: boolean;
-  apiKey: string;
-  fiatCurrency: string;
-  fiatAmount: number;
-  cryptoCurrency: string;
-  network: 'bsc' | 'polygon' | 'mainnet';
-  walletAddress: string;
-  email?: string;
-  partnerCustomerId: string;
-}): string {
-  const baseUrl = params.isProd ? 'https://global.transak.com' : 'https://global-stg.transak.com';
-  const url = new URL(baseUrl);
-  url.searchParams.set('apiKey', params.apiKey);
-  url.searchParams.set('fiatCurrency', params.fiatCurrency);
-  url.searchParams.set('fiatAmount', String(params.fiatAmount));
-  url.searchParams.set('cryptoCurrencyCode', params.cryptoCurrency);
-  url.searchParams.set('network', params.network);
-  url.searchParams.set('walletAddress', params.walletAddress);
-  url.searchParams.set('disableWalletAddressForm', 'true');
-  if (params.email) {
-    url.searchParams.set('email', params.email);
-  }
-  url.searchParams.set('partnerCustomerId', params.partnerCustomerId);
-  url.searchParams.set('defaultPaymentMethod', 'credit_debit_card');
-  url.searchParams.set('themeColor', '000000');
-  return url.toString();
+function sanitizeReferrerDomain(raw: string): string {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .split('/')[0]
+    .split('?')[0]
+    .split(':')[0]
+    .trim();
+  return cleaned || 'usemoneypay.site';
 }
 
 function formatReadableTransakError(status: number, data: Record<string, any>, rawText: string): string {
@@ -386,33 +368,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const cleanUid = String(uid).trim();
     const cleanEmail = typeof email === 'string' && email.trim() ? email.trim() : undefined;
     const widgetBaseUrl = isProd ? 'https://global.transak.com' : 'https://global-stg.transak.com';
-    const buildFallbackUrl = () =>
-      buildDirectTransakWidgetUrl({
-        isProd,
-        apiKey,
-        fiatCurrency: normalizedFiat,
-        fiatAmount: Number(fiatAmount),
-        cryptoCurrency: cryptoUpper,
-        network: resolvedNetwork,
-        walletAddress: resolvedWalletAddress,
-        email: cleanEmail,
-        partnerCustomerId: cleanUid,
-      });
 
-    const TRANSAK_COMMON_HEADERS = {
-      'User-Agent':
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-      Accept: 'application/json, text/plain, */*',
+    const TRANSAK_SERVER_HEADERS = {
       'Content-Type': 'application/json',
-      Origin: 'https://usemoneypay.site',
-      Referer: 'https://usemoneypay.site/',
+      Accept: 'application/json',
+      'User-Agent': 'Mozilla/5.0 (compatible; MoneyPay-Server/1.0)',
     };
 
     const tokenRes = await fetch(`${apiBaseUrl}/partners/api/v2/refresh-token`, {
       method: 'POST',
       headers: {
-        ...TRANSAK_COMMON_HEADERS,
-        'x-api-key': apiKey,
+        ...TRANSAK_SERVER_HEADERS,
         'api-secret': apiSecret,
       },
       body: JSON.stringify({ apiKey }),
@@ -430,39 +396,29 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
     const accessToken = tokenData?.data?.accessToken;
 
-    if (tokenBlockedByCf) {
-      return res.status(200).json({
-        widgetUrl: buildFallbackUrl(),
-        fallbackMode: 'direct_widget',
-        network: resolvedNetwork,
-        walletAddress: resolvedWalletAddress,
-      });
-    }
-
-    if (!tokenRes.ok || !accessToken) {
+    if (tokenBlockedByCf || !tokenRes.ok || !accessToken) {
       const tokenErrText = formatReadableTransakError(tokenRes.status, tokenData || {}, tokenRawText);
       return res.status(502).json({
         error: `Falha ao autenticar na Transak: ${tokenErrText}`,
-        details: tokenData,
+        transakStatus: tokenRes.status,
+        details: tokenBlockedByCf ? { message: tokenErrText } : tokenData,
       });
     }
 
-    const forwardedIp = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
-
     const widgetHeaders: Record<string, string> = {
-      ...TRANSAK_COMMON_HEADERS,
+      ...TRANSAK_SERVER_HEADERS,
       'access-token': accessToken,
-      'x-api-key': apiKey,
     };
-    if (forwardedIp) {
-      widgetHeaders['x-user-ip'] = forwardedIp;
-    }
 
-    const hostHeader = String(req.headers.host || 'usemoneypay.site').split(':')[0];
+    const referrerDomain = sanitizeReferrerDomain(
+      Array.isArray(req.headers['x-forwarded-host'])
+        ? req.headers['x-forwarded-host'][0]
+        : String(req.headers['x-forwarded-host'] || req.headers.host || 'usemoneypay.site'),
+    );
 
     const baseWidgetParams: Record<string, unknown> = {
       apiKey,
-      referrerDomain: hostHeader || 'usemoneypay.site',
+      referrerDomain,
       fiatCurrency: normalizedFiat,
       fiatAmount: Number(fiatAmount),
       cryptoCurrency: cryptoUpper,
@@ -495,14 +451,24 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           data = {};
         }
       }
-      const sessionId = typeof data?.data?.sessionId === 'string'
-        ? data.data.sessionId.trim()
-        : typeof data?.sessionId === 'string'
-        ? data.sessionId.trim()
+      const sessionId =
+        typeof data?.data?.sessionId === 'string'
+          ? data.data.sessionId.trim()
+          : typeof data?.sessionId === 'string'
+          ? data.sessionId.trim()
+          : '';
+      const rawUrl = typeof data?.data?.widgetUrl === 'string'
+        ? data.data.widgetUrl.trim()
+        : typeof data?.widgetUrl === 'string'
+        ? data.widgetUrl.trim()
         : '';
-      const rawUrl = data?.data?.widgetUrl || data?.widgetUrl || '';
-      const url =
-        rawUrl || (sessionId ? `${widgetBaseUrl}/?transak_session_id=${encodeURIComponent(sessionId)}` : '');
+      let url = rawUrl;
+      if (!url && sessionId) {
+        const built = new URL(widgetBaseUrl);
+        built.searchParams.set('apiKey', apiKey);
+        built.searchParams.set('sessionId', sessionId);
+        url = built.toString();
+      }
       return { resp, rawText, data, url, sessionId, blockedByCf };
     };
 
@@ -527,16 +493,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }
     }
 
-    if (attempt.blockedByCf) {
-      return res.status(200).json({
-        widgetUrl: buildFallbackUrl(),
-        fallbackMode: 'direct_widget',
-        network: resolvedNetwork,
-        walletAddress: resolvedWalletAddress,
-      });
-    }
-
-    if (!attempt.resp.ok || !attempt.url) {
+    if (attempt.blockedByCf || !attempt.resp.ok || !attempt.url) {
       const readableReason = formatReadableTransakError(
         attempt.resp.status,
         attempt.data,
@@ -546,7 +503,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         error: `Falha ao gerar URL do checkout: ${readableReason}`,
         transakStatus: attempt.resp.status,
         details:
-          attempt.data && Object.keys(attempt.data).length > 0
+          !attempt.blockedByCf && attempt.data && Object.keys(attempt.data).length > 0
             ? attempt.data
             : { message: readableReason },
       });
@@ -555,7 +512,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(200).json({
       widgetUrl: attempt.url,
       ...(attempt.sessionId ? { sessionId: attempt.sessionId } : {}),
-      fallbackMode: 'auth_session',
+      referrerDomain,
       network: resolvedNetwork,
       walletAddress: resolvedWalletAddress,
     });
