@@ -4,11 +4,18 @@ import path from 'path';
 
 const EVM_ADDRESS_RE = /^0x[a-fA-F0-9]{40}$/;
 const TRON_ADDRESS_RE = /^T[1-9A-HJ-NP-Za-km-z]{33}$/;
+const BTC_ADDRESS_RE = /^(bc1[a-zA-HJ-NP-Z0-9]{25,87}|[13][a-km-zA-HJ-NP-Z1-9]{25,34})$/;
 
 interface ResolvedPlatformEvmWallets {
   bep20: string;
   polygon: string;
   btc: string;
+}
+
+interface PlatformWalletLookupResult {
+  wallets: ResolvedPlatformEvmWallets;
+  foundDoc: boolean;
+  restStatus?: number;
 }
 
 const DEFAULT_CLIENT_PROJECT_ID = 'brunofamoso-cd74b';
@@ -78,7 +85,7 @@ function pickValidEvm(candidates: Array<unknown>): string {
 function pickValidBtc(candidates: Array<unknown>): string {
   for (const raw of candidates) {
     const val = typeof raw === 'string' ? raw.trim() : '';
-    if (val && !TRON_ADDRESS_RE.test(val) && !EVM_ADDRESS_RE.test(val)) {
+    if (val && !TRON_ADDRESS_RE.test(val) && !EVM_ADDRESS_RE.test(val) && BTC_ADDRESS_RE.test(val)) {
       return val;
     }
   }
@@ -107,11 +114,11 @@ function extractFromPlainDoc(data: Record<string, any> | undefined): ResolvedPla
       cryptoMap.Polygon,
       cryptoMap.POLYGON,
     ]),
-    btc: pickValidBtc([netMap.btc, netMap.BTC, data?.btcAddress]),
+    btc: pickValidBtc([netMap.btc, netMap.BTC, data?.btcAddress, cryptoMap.BTC]),
   };
 }
 
-async function fetchPlatformWallets(authHeader?: string): Promise<ResolvedPlatformEvmWallets> {
+async function fetchPlatformWallets(authHeader?: string): Promise<PlatformWalletLookupResult> {
   const empty: ResolvedPlatformEvmWallets = { bep20: '', polygon: '', btc: '' };
   const { allowedProjects, appletProjectId, appletDatabaseId } = getFirebaseTargets();
   const aud = peekJwtAudience(authHeader);
@@ -123,6 +130,9 @@ async function fetchPlatformWallets(authHeader?: string): Promise<ResolvedPlatfo
       ? appletDatabaseId
       : process.env.FIREBASE_DATABASE_ID?.trim() || '(default)';
 
+  let foundDoc = false;
+  let restStatus: number | undefined;
+
   if (authHeader && authHeader.startsWith('Bearer ')) {
     try {
       const restUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
@@ -131,7 +141,9 @@ async function fetchPlatformWallets(authHeader?: string): Promise<ResolvedPlatfo
       const docRes = await fetch(restUrl, {
         headers: { Authorization: authHeader },
       });
+      restStatus = docRes.status;
       if (docRes.ok) {
+        foundDoc = true;
         const docJson = (await docRes.json().catch(() => ({}))) as {
           fields?: Record<string, any>;
         };
@@ -160,11 +172,10 @@ async function fetchPlatformWallets(authHeader?: string): Promise<ResolvedPlatfo
             netFields.btc?.stringValue,
             netFields.BTC?.stringValue,
             fields.btcAddress?.stringValue,
+            cryptoFields.BTC?.stringValue,
           ]),
         };
-        if (extracted.bep20 || extracted.polygon || extracted.btc) {
-          return extracted;
-        }
+        return { wallets: extracted, foundDoc: true, restStatus };
       }
     } catch {
       // Continue to optional Admin SDK fallback
@@ -173,23 +184,57 @@ async function fetchPlatformWallets(authHeader?: string): Promise<ResolvedPlatfo
 
   if (process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
     try {
-      const { initializeApp, getApps, getApp, cert } = await import('firebase-admin/app');
+      const { initializeApp, getApps, cert } = await import('firebase-admin/app');
+      type ServiceAccountType = import('firebase-admin/app').ServiceAccount;
       const { getFirestore } = await import('firebase-admin/firestore');
-      const app = getApps().length
-        ? getApp()
-        : initializeApp({ credential: cert(JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_JSON)) });
+      const appName = `transak-wallets-${projectId}`;
+      const existingApp = getApps().find((a) => a.name === appName);
+      const sa = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_JSON) as ServiceAccountType & {
+        project_id?: string;
+      };
+      const app =
+        existingApp || initializeApp({ credential: cert(sa), projectId }, appName);
       const adminDb =
         databaseId && databaseId !== '(default)' ? getFirestore(app, databaseId) : getFirestore(app);
       const snap = await adminDb.collection('platformSettings').doc('wallets').get();
       if (snap.exists) {
-        return extractFromPlainDoc(snap.data() as Record<string, any>);
+        return {
+          wallets: extractFromPlainDoc(snap.data() as Record<string, any>),
+          foundDoc: true,
+          restStatus,
+        };
       }
     } catch {
       // Non-fatal fallback
     }
   }
 
-  return empty;
+  return { wallets: empty, foundDoc, restStatus };
+}
+
+function isTransakCustomerConflict(status: number, data: Record<string, any>, rawText: string): boolean {
+  const combined = `${status} ${JSON.stringify(data || {})} ${rawText || ''}`.toLowerCase();
+  return (
+    status === 409 ||
+    /partnercustomerid|partner_customer_id|already exists|already associated|mismatch|customer.*exist|email.*conflict|conflict/i.test(
+      combined,
+    )
+  );
+}
+
+function formatReadableTransakError(status: number, data: Record<string, any>, rawText: string): string {
+  const errPayload = data?.error || data;
+  const nestedMsg =
+    typeof data?.error === 'string'
+      ? data.error
+      : data?.error?.message || data?.message || data?.data?.message;
+  if (nestedMsg && typeof nestedMsg === 'string') {
+    return nestedMsg;
+  }
+  if (errPayload && typeof errPayload === 'object' && Object.keys(errPayload).length > 0) {
+    return JSON.stringify(errPayload);
+  }
+  return rawText.trim() || `HTTP ${status}`;
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
@@ -198,7 +243,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   try {
-    const { uid, email, fiatCurrency, fiatAmount, cryptoCurrency, network, walletAddress } = req.body || {};
+    const { uid, email, fiatCurrency, fiatAmount, cryptoCurrency, network } = req.body || {};
 
     if (!uid || !fiatAmount || !cryptoCurrency) {
       return res.status(400).json({ error: 'Parâmetros obrigatórios em falta.' });
@@ -206,43 +251,61 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     const cryptoUpper = String(cryptoCurrency).trim().toUpperCase();
     const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined;
-    const platformWallets = await fetchPlatformWallets(authHeader);
+    const walletLookup = await fetchPlatformWallets(authHeader);
+    const platformWallets = walletLookup.wallets;
+
+    if (!walletLookup.foundDoc && walletLookup.restStatus === 401) {
+      return res.status(401).json({
+        error: 'Sessão Firebase expirada ou inválida ao consultar carteiras da plataforma. Recarregue e tente novamente.',
+      });
+    }
 
     let resolvedNetwork: 'bsc' | 'polygon' | 'mainnet' = 'bsc';
     let resolvedWalletAddress = '';
 
     if (cryptoUpper === 'BTC') {
       resolvedNetwork = 'mainnet';
-      resolvedWalletAddress = pickValidBtc([platformWallets.btc, walletAddress]);
-      if (!resolvedWalletAddress) {
+      resolvedWalletAddress = platformWallets.btc;
+      if (!resolvedWalletAddress || !BTC_ADDRESS_RE.test(resolvedWalletAddress)) {
         return res.status(400).json({
-          error: 'Endereço Bitcoin inválido ou não configurado em platformSettings/wallets.',
+          error:
+            'Carteira de custódia da plataforma para Bitcoin (mainnet) não configurada. Peça ao Admin para guardar um endereço Bitcoin válido em Configurações > Redes Blockchain (platformSettings/wallets).',
         });
       }
     } else {
       const reqNet = String(network || '').trim().toLowerCase();
-      resolvedNetwork = reqNet === 'polygon' || reqNet === 'matic' ? 'polygon' : 'bsc';
+      const explicitPolygon = reqNet === 'polygon' || reqNet === 'matic';
+      const explicitBsc = reqNet === 'bsc' || reqNet === 'bep20';
 
-      const clientEvmAddress = pickValidEvm([walletAddress]);
-
-      if (resolvedNetwork === 'polygon') {
-        if (platformWallets.polygon) {
-          resolvedWalletAddress = platformWallets.polygon;
-        } else if (platformWallets.bep20) {
-          resolvedNetwork = 'bsc';
-          resolvedWalletAddress = platformWallets.bep20;
-        } else {
-          resolvedWalletAddress = clientEvmAddress;
+      if (explicitPolygon) {
+        resolvedNetwork = 'polygon';
+        resolvedWalletAddress = platformWallets.polygon;
+        if (!resolvedWalletAddress) {
+          return res.status(400).json({
+            error:
+              'Carteira de custódia da plataforma para a rede Polygon não configurada em platformSettings/wallets. Peça ao Admin para guardar o endereço Polygon (0x...) em Configurações > Redes Blockchain.',
+          });
         }
+      } else if (explicitBsc) {
+        resolvedNetwork = 'bsc';
+        resolvedWalletAddress = platformWallets.bep20;
+        if (!resolvedWalletAddress) {
+          return res.status(400).json({
+            error:
+              'Carteira de custódia da plataforma para a rede BNB Smart Chain (BEP20 / bsc) não configurada em platformSettings/wallets. Peça ao Admin para guardar o endereço BEP20 (0x...) em Configurações > Redes Blockchain.',
+          });
+        }
+      } else if (platformWallets.bep20) {
+        resolvedNetwork = 'bsc';
+        resolvedWalletAddress = platformWallets.bep20;
+      } else if (platformWallets.polygon) {
+        resolvedNetwork = 'polygon';
+        resolvedWalletAddress = platformWallets.polygon;
       } else {
-        if (platformWallets.bep20) {
-          resolvedWalletAddress = platformWallets.bep20;
-        } else if (platformWallets.polygon) {
-          resolvedNetwork = 'polygon';
-          resolvedWalletAddress = platformWallets.polygon;
-        } else {
-          resolvedWalletAddress = clientEvmAddress;
-        }
+        return res.status(400).json({
+          error:
+            'Nenhuma carteira de custódia EVM (BEP20/bsc ou Polygon) foi guardada pelo Admin em Configurações > Redes Blockchain (platformSettings/wallets).',
+        });
       }
 
       if (
@@ -252,7 +315,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       ) {
         return res.status(400).json({
           error:
-            'Endereço EVM (0x...) BEP20/Polygon inválido ou não configurado em platformSettings/wallets. Endereços TRON (T...) não são compatíveis com a rede selecionada.',
+            'Endereço EVM (0x...) BEP20/Polygon inválido em platformSettings/wallets. Endereços TRON (T...) não são compatíveis com a rede selecionada.',
         });
       }
     }
@@ -287,7 +350,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const accessToken = tokenData?.data?.accessToken;
 
     if (!tokenRes.ok || !accessToken) {
-      return res.status(502).json({ error: 'Falha ao autenticar na Transak.', details: tokenData });
+      const tokenErrText = formatReadableTransakError(tokenRes.status, tokenData || {}, '');
+      return res.status(502).json({
+        error: `Falha ao autenticar na Transak: ${tokenErrText}`,
+        details: tokenData,
+      });
     }
 
     const normalizedFiat = fiatCurrency === 'AOA' ? 'USD' : fiatCurrency || 'USD';
@@ -303,36 +370,83 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     const hostHeader = String(req.headers.host || 'usemoneypay.site').split(':')[0];
-    const widgetRes = await fetch(`${gatewayBaseUrl}/api/v2/auth/session`, {
-      method: 'POST',
-      headers: widgetHeaders,
-      body: JSON.stringify({
-        widgetParams: {
-          apiKey,
-          referrerDomain: hostHeader || 'usemoneypay.site',
-          fiatCurrency: normalizedFiat,
-          fiatAmount: Number(fiatAmount),
-          cryptoCurrency: cryptoUpper,
-          network: resolvedNetwork,
-          walletAddress: resolvedWalletAddress,
-          disableWalletAddressForm: true,
-          email: email || undefined,
-          partnerCustomerId: uid,
-          defaultPaymentMethod: 'credit_debit_card',
-          themeColor: '000000',
-        },
-      }),
-    });
+    const cleanUid = String(uid).trim();
+    const cleanEmail = typeof email === 'string' && email.trim() ? email.trim() : undefined;
 
-    const widgetData = await widgetRes.json().catch(() => ({}));
-    const widgetUrl = widgetData?.data?.widgetUrl || widgetData?.widgetUrl;
+    const baseWidgetParams: Record<string, unknown> = {
+      apiKey,
+      referrerDomain: hostHeader || 'usemoneypay.site',
+      fiatCurrency: normalizedFiat,
+      fiatAmount: Number(fiatAmount),
+      cryptoCurrency: cryptoUpper,
+      network: resolvedNetwork,
+      walletAddress: resolvedWalletAddress,
+      disableWalletAddressForm: true,
+      defaultPaymentMethod: 'credit_debit_card',
+      themeColor: '000000',
+    };
 
-    if (!widgetRes.ok || !widgetUrl) {
-      return res.status(502).json({ error: 'Falha ao gerar URL do checkout.', details: widgetData });
+    const callTransakSession = async (customerFields: { email?: string; partnerCustomerId?: string }) => {
+      const widgetParams: Record<string, unknown> = { ...baseWidgetParams };
+      if (customerFields.email) widgetParams.email = customerFields.email;
+      if (customerFields.partnerCustomerId) {
+        widgetParams.partnerCustomerId = customerFields.partnerCustomerId;
+      }
+
+      const resp = await fetch(`${gatewayBaseUrl}/api/v2/auth/session`, {
+        method: 'POST',
+        headers: widgetHeaders,
+        body: JSON.stringify({ widgetParams }),
+      });
+      const rawText = await resp.text();
+      let data: Record<string, any> = {};
+      try {
+        data = rawText ? (JSON.parse(rawText) as Record<string, any>) : {};
+      } catch {
+        data = {};
+      }
+      const url = data?.data?.widgetUrl || data?.widgetUrl;
+      return { resp, rawText, data, url };
+    };
+
+    let attempt = await callTransakSession({ email: cleanEmail, partnerCustomerId: cleanUid });
+
+    if (
+      (!attempt.resp.ok || !attempt.url) &&
+      cleanEmail &&
+      isTransakCustomerConflict(attempt.resp.status, attempt.data, attempt.rawText)
+    ) {
+      const emailOnlyAttempt = await callTransakSession({ email: cleanEmail });
+      if (emailOnlyAttempt.resp.ok && emailOnlyAttempt.url) {
+        attempt = emailOnlyAttempt;
+      } else if (
+        isTransakCustomerConflict(emailOnlyAttempt.resp.status, emailOnlyAttempt.data, emailOnlyAttempt.rawText)
+      ) {
+        const uidOnlyAttempt = await callTransakSession({ partnerCustomerId: cleanUid });
+        attempt = uidOnlyAttempt;
+      } else {
+        attempt = emailOnlyAttempt;
+      }
+    }
+
+    if (!attempt.resp.ok || !attempt.url) {
+      const readableReason = formatReadableTransakError(
+        attempt.resp.status,
+        attempt.data,
+        attempt.rawText,
+      );
+      return res.status(502).json({
+        error: `Falha ao gerar URL do checkout: ${readableReason}`,
+        transakStatus: attempt.resp.status,
+        details:
+          attempt.data && Object.keys(attempt.data).length > 0
+            ? attempt.data
+            : { raw: attempt.rawText || `HTTP ${attempt.resp.status}` },
+      });
     }
 
     return res.status(200).json({
-      widgetUrl,
+      widgetUrl: attempt.url,
       network: resolvedNetwork,
       walletAddress: resolvedWalletAddress,
     });

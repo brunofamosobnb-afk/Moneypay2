@@ -1551,6 +1551,7 @@ app.post('/api/ai/admin-copilot', requireFirebaseAuth, async (req: Request, res:
 
 const TRANSAK_EVM_ADDRESS_RE = /^0x[a-fA-F0-9]{40}$/;
 const TRANSAK_TRON_ADDRESS_RE = /^T[1-9A-HJ-NP-Za-km-z]{33}$/;
+const TRANSAK_BTC_ADDRESS_RE = /^(bc1[a-zA-HJ-NP-Z0-9]{25,87}|[13][a-km-zA-HJ-NP-Z1-9]{25,34})$/;
 const VALID_TRANSAK_ORDER_ID_RE = /^[a-zA-Z0-9_-]{4,128}$/;
 const TRANSAK_COMMON_HEADERS = {
   'User-Agent': 'Mozilla/5.0 (compatible; MoneyPay-Server/1.0)',
@@ -1571,7 +1572,12 @@ function pickValidTransakEvm(candidates: Array<unknown>): string {
 function pickValidTransakBtc(candidates: Array<unknown>): string {
   for (const raw of candidates) {
     const val = typeof raw === 'string' ? raw.trim() : '';
-    if (val && !TRANSAK_TRON_ADDRESS_RE.test(val) && !TRANSAK_EVM_ADDRESS_RE.test(val)) {
+    if (
+      val &&
+      !TRANSAK_TRON_ADDRESS_RE.test(val) &&
+      !TRANSAK_EVM_ADDRESS_RE.test(val) &&
+      TRANSAK_BTC_ADDRESS_RE.test(val)
+    ) {
       return val;
     }
   }
@@ -1579,12 +1585,14 @@ function pickValidTransakBtc(candidates: Array<unknown>): string {
 }
 
 async function fetchPlatformWalletsForTransak(authHeader?: string): Promise<{
-  bep20: string;
-  polygon: string;
-  btc: string;
+  wallets: { bep20: string; polygon: string; btc: string };
+  foundDoc: boolean;
+  restStatus?: number;
 }> {
   const empty = { bep20: '', polygon: '', btc: '' };
-  if (!authHeader || !authHeader.startsWith('Bearer ')) return empty;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return { wallets: empty, foundDoc: false };
+  }
 
   const aud = peekJwtAudience(authHeader);
   const finalProjectId =
@@ -1598,7 +1606,8 @@ async function fetchPlatformWalletsForTransak(authHeader?: string): Promise<{
     const docRes = await fetch(restUrl, {
       headers: { Authorization: authHeader },
     });
-    if (!docRes.ok) return empty;
+    const restStatus = docRes.status;
+    if (!docRes.ok) return { wallets: empty, foundDoc: false, restStatus };
     const docJson = (await docRes.json().catch(() => ({}))) as {
       fields?: Record<string, any>;
     };
@@ -1607,38 +1616,68 @@ async function fetchPlatformWalletsForTransak(authHeader?: string): Promise<{
     const cryptoFields = fields.cryptoAddresses?.mapValue?.fields || {};
 
     return {
-      bep20: pickValidTransakEvm([
-        netFields.bep20?.stringValue,
-        netFields.BEP20?.stringValue,
-        netFields.bsc?.stringValue,
-        netFields.BSC?.stringValue,
-        fields.bep20Address?.stringValue,
-        cryptoFields.BEP20?.stringValue,
-      ]),
-      polygon: pickValidTransakEvm([
-        netFields.polygon?.stringValue,
-        netFields.POLYGON?.stringValue,
-        netFields.matic?.stringValue,
-        netFields.MATIC?.stringValue,
-        fields.polygonAddress?.stringValue,
-        cryptoFields.Polygon?.stringValue,
-        cryptoFields.POLYGON?.stringValue,
-      ]),
-      btc: pickValidTransakBtc([
-        netFields.btc?.stringValue,
-        netFields.BTC?.stringValue,
-        fields.btcAddress?.stringValue,
-      ]),
+      foundDoc: true,
+      restStatus,
+      wallets: {
+        bep20: pickValidTransakEvm([
+          netFields.bep20?.stringValue,
+          netFields.BEP20?.stringValue,
+          netFields.bsc?.stringValue,
+          netFields.BSC?.stringValue,
+          fields.bep20Address?.stringValue,
+          cryptoFields.BEP20?.stringValue,
+        ]),
+        polygon: pickValidTransakEvm([
+          netFields.polygon?.stringValue,
+          netFields.POLYGON?.stringValue,
+          netFields.matic?.stringValue,
+          netFields.MATIC?.stringValue,
+          fields.polygonAddress?.stringValue,
+          cryptoFields.Polygon?.stringValue,
+          cryptoFields.POLYGON?.stringValue,
+        ]),
+        btc: pickValidTransakBtc([
+          netFields.btc?.stringValue,
+          netFields.BTC?.stringValue,
+          fields.btcAddress?.stringValue,
+          cryptoFields.BTC?.stringValue,
+        ]),
+      },
     };
   } catch {
-    return empty;
+    return { wallets: empty, foundDoc: false };
   }
+}
+
+function isTransakCustomerConflict(status: number, data: Record<string, any>, rawText: string): boolean {
+  const combined = `${status} ${JSON.stringify(data || {})} ${rawText || ''}`.toLowerCase();
+  return (
+    status === 409 ||
+    /partnercustomerid|partner_customer_id|already exists|already associated|mismatch|customer.*exist|email.*conflict|conflict/i.test(
+      combined,
+    )
+  );
+}
+
+function formatReadableTransakError(status: number, data: Record<string, any>, rawText: string): string {
+  const errPayload = data?.error || data;
+  const nestedMsg =
+    typeof data?.error === 'string'
+      ? data.error
+      : data?.error?.message || data?.message || data?.data?.message;
+  if (nestedMsg && typeof nestedMsg === 'string') {
+    return nestedMsg;
+  }
+  if (errPayload && typeof errPayload === 'object' && Object.keys(errPayload).length > 0) {
+    return JSON.stringify(errPayload);
+  }
+  return rawText.trim() || `HTTP ${status}`;
 }
 
 // POST /api/transak/create-session - Create Transak secure widget checkout session
 app.post('/api/transak/create-session', async (req: Request, res: Response) => {
   try {
-    const { uid, email, fiatCurrency, fiatAmount, cryptoCurrency, network, walletAddress } = req.body || {};
+    const { uid, email, fiatCurrency, fiatAmount, cryptoCurrency, network } = req.body || {};
 
     if (!uid || !fiatAmount || !cryptoCurrency) {
       res.status(400).json({ error: 'Parâmetros obrigatórios em falta.' });
@@ -1647,42 +1686,66 @@ app.post('/api/transak/create-session', async (req: Request, res: Response) => {
 
     const cryptoUpper = String(cryptoCurrency).trim().toUpperCase();
     const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined;
-    const platformWallets = await fetchPlatformWalletsForTransak(authHeader);
+    const walletLookup = await fetchPlatformWalletsForTransak(authHeader);
+    const platformWallets = walletLookup.wallets;
+
+    if (!walletLookup.foundDoc && walletLookup.restStatus === 401) {
+      res.status(401).json({
+        error: 'Sessão Firebase expirada ou inválida ao consultar carteiras da plataforma. Recarregue e tente novamente.',
+      });
+      return;
+    }
 
     let resolvedNetwork: 'bsc' | 'polygon' | 'mainnet' = 'bsc';
     let resolvedWalletAddress = '';
 
     if (cryptoUpper === 'BTC') {
       resolvedNetwork = 'mainnet';
-      resolvedWalletAddress = pickValidTransakBtc([platformWallets.btc, walletAddress]);
-      if (!resolvedWalletAddress) {
-        res.status(400).json({ error: 'Endereço Bitcoin inválido ou não configurado em platformSettings/wallets.' });
+      resolvedWalletAddress = platformWallets.btc;
+      if (!resolvedWalletAddress || !TRANSAK_BTC_ADDRESS_RE.test(resolvedWalletAddress)) {
+        res.status(400).json({
+          error:
+            'Carteira de custódia da plataforma para Bitcoin (mainnet) não configurada. Peça ao Admin para guardar um endereço Bitcoin válido em Configurações > Redes Blockchain (platformSettings/wallets).',
+        });
         return;
       }
     } else {
       const reqNet = String(network || '').trim().toLowerCase();
-      resolvedNetwork = reqNet === 'polygon' || reqNet === 'matic' ? 'polygon' : 'bsc';
+      const explicitPolygon = reqNet === 'polygon' || reqNet === 'matic';
+      const explicitBsc = reqNet === 'bsc' || reqNet === 'bep20';
 
-      const clientEvmAddress = pickValidTransakEvm([walletAddress]);
-
-      if (resolvedNetwork === 'polygon') {
-        if (platformWallets.polygon) {
-          resolvedWalletAddress = platformWallets.polygon;
-        } else if (platformWallets.bep20) {
-          resolvedNetwork = 'bsc';
-          resolvedWalletAddress = platformWallets.bep20;
-        } else {
-          resolvedWalletAddress = clientEvmAddress;
+      if (explicitPolygon) {
+        resolvedNetwork = 'polygon';
+        resolvedWalletAddress = platformWallets.polygon;
+        if (!resolvedWalletAddress) {
+          res.status(400).json({
+            error:
+              'Carteira de custódia da plataforma para a rede Polygon não configurada em platformSettings/wallets. Peça ao Admin para guardar o endereço Polygon (0x...) em Configurações > Redes Blockchain.',
+          });
+          return;
         }
+      } else if (explicitBsc) {
+        resolvedNetwork = 'bsc';
+        resolvedWalletAddress = platformWallets.bep20;
+        if (!resolvedWalletAddress) {
+          res.status(400).json({
+            error:
+              'Carteira de custódia da plataforma para a rede BNB Smart Chain (BEP20 / bsc) não configurada em platformSettings/wallets. Peça ao Admin para guardar o endereço BEP20 (0x...) em Configurações > Redes Blockchain.',
+          });
+          return;
+        }
+      } else if (platformWallets.bep20) {
+        resolvedNetwork = 'bsc';
+        resolvedWalletAddress = platformWallets.bep20;
+      } else if (platformWallets.polygon) {
+        resolvedNetwork = 'polygon';
+        resolvedWalletAddress = platformWallets.polygon;
       } else {
-        if (platformWallets.bep20) {
-          resolvedWalletAddress = platformWallets.bep20;
-        } else if (platformWallets.polygon) {
-          resolvedNetwork = 'polygon';
-          resolvedWalletAddress = platformWallets.polygon;
-        } else {
-          resolvedWalletAddress = clientEvmAddress;
-        }
+        res.status(400).json({
+          error:
+            'Nenhuma carteira de custódia EVM (BEP20/bsc ou Polygon) foi guardada pelo Admin em Configurações > Redes Blockchain (platformSettings/wallets).',
+        });
+        return;
       }
 
       if (
@@ -1692,7 +1755,7 @@ app.post('/api/transak/create-session', async (req: Request, res: Response) => {
       ) {
         res.status(400).json({
           error:
-            'Endereço EVM (0x...) BEP20/Polygon inválido ou não configurado em platformSettings/wallets. Endereços TRON (T...) não são compatíveis com a rede selecionada.',
+            'Endereço EVM (0x...) BEP20/Polygon inválido em platformSettings/wallets. Endereços TRON (T...) não são compatíveis com a rede selecionada.',
         });
         return;
       }
@@ -1719,11 +1782,15 @@ app.post('/api/transak/create-session', async (req: Request, res: Response) => {
       body: JSON.stringify({ apiKey }),
     });
 
-    const tokenData = (await tokenRes.json().catch(() => ({}))) as { data?: { accessToken?: string } };
+    const tokenData = (await tokenRes.json().catch(() => ({}))) as Record<string, any>;
     const accessToken = tokenData?.data?.accessToken;
 
     if (!tokenRes.ok || !accessToken) {
-      res.status(502).json({ error: 'Falha ao autenticar na Transak.', details: tokenData });
+      const tokenErrText = formatReadableTransakError(tokenRes.status, tokenData || {}, '');
+      res.status(502).json({
+        error: `Falha ao autenticar na Transak: ${tokenErrText}`,
+        details: tokenData,
+      });
       return;
     }
 
@@ -1739,40 +1806,83 @@ app.post('/api/transak/create-session', async (req: Request, res: Response) => {
     }
 
     const hostHeader = String(req.headers.host || 'usemoneypay.site').split(':')[0];
-    const widgetRes = await fetch(`${gatewayBaseUrl}/api/v2/auth/session`, {
-      method: 'POST',
-      headers: widgetHeaders,
-      body: JSON.stringify({
-        widgetParams: {
-          apiKey,
-          referrerDomain: hostHeader || 'usemoneypay.site',
-          fiatCurrency: normalizedFiat,
-          fiatAmount: Number(fiatAmount),
-          cryptoCurrency: cryptoUpper,
-          network: resolvedNetwork,
-          walletAddress: resolvedWalletAddress,
-          disableWalletAddressForm: true,
-          email: email || undefined,
-          partnerCustomerId: uid,
-          defaultPaymentMethod: 'credit_debit_card',
-          themeColor: '000000',
-        },
-      }),
-    });
+    const cleanUid = String(uid).trim();
+    const cleanEmail = typeof email === 'string' && email.trim() ? email.trim() : undefined;
 
-    const widgetData = (await widgetRes.json().catch(() => ({}))) as {
-      data?: { widgetUrl?: string };
-      widgetUrl?: string;
+    const baseWidgetParams: Record<string, unknown> = {
+      apiKey,
+      referrerDomain: hostHeader || 'usemoneypay.site',
+      fiatCurrency: normalizedFiat,
+      fiatAmount: Number(fiatAmount),
+      cryptoCurrency: cryptoUpper,
+      network: resolvedNetwork,
+      walletAddress: resolvedWalletAddress,
+      disableWalletAddressForm: true,
+      defaultPaymentMethod: 'credit_debit_card',
+      themeColor: '000000',
     };
-    const widgetUrl = widgetData?.data?.widgetUrl || widgetData?.widgetUrl;
 
-    if (!widgetRes.ok || !widgetUrl) {
-      res.status(502).json({ error: 'Falha ao gerar URL do checkout.', details: widgetData });
+    const callTransakSession = async (customerFields: { email?: string; partnerCustomerId?: string }) => {
+      const widgetParams: Record<string, unknown> = { ...baseWidgetParams };
+      if (customerFields.email) widgetParams.email = customerFields.email;
+      if (customerFields.partnerCustomerId) {
+        widgetParams.partnerCustomerId = customerFields.partnerCustomerId;
+      }
+
+      const resp = await fetch(`${gatewayBaseUrl}/api/v2/auth/session`, {
+        method: 'POST',
+        headers: widgetHeaders,
+        body: JSON.stringify({ widgetParams }),
+      });
+      const rawText = await resp.text();
+      let data: Record<string, any> = {};
+      try {
+        data = rawText ? (JSON.parse(rawText) as Record<string, any>) : {};
+      } catch {
+        data = {};
+      }
+      const url = data?.data?.widgetUrl || data?.widgetUrl;
+      return { resp, rawText, data, url };
+    };
+
+    let attempt = await callTransakSession({ email: cleanEmail, partnerCustomerId: cleanUid });
+
+    if (
+      (!attempt.resp.ok || !attempt.url) &&
+      cleanEmail &&
+      isTransakCustomerConflict(attempt.resp.status, attempt.data, attempt.rawText)
+    ) {
+      const emailOnlyAttempt = await callTransakSession({ email: cleanEmail });
+      if (emailOnlyAttempt.resp.ok && emailOnlyAttempt.url) {
+        attempt = emailOnlyAttempt;
+      } else if (
+        isTransakCustomerConflict(emailOnlyAttempt.resp.status, emailOnlyAttempt.data, emailOnlyAttempt.rawText)
+      ) {
+        attempt = await callTransakSession({ partnerCustomerId: cleanUid });
+      } else {
+        attempt = emailOnlyAttempt;
+      }
+    }
+
+    if (!attempt.resp.ok || !attempt.url) {
+      const readableReason = formatReadableTransakError(
+        attempt.resp.status,
+        attempt.data,
+        attempt.rawText,
+      );
+      res.status(502).json({
+        error: `Falha ao gerar URL do checkout: ${readableReason}`,
+        transakStatus: attempt.resp.status,
+        details:
+          attempt.data && Object.keys(attempt.data).length > 0
+            ? attempt.data
+            : { raw: attempt.rawText || `HTTP ${attempt.resp.status}` },
+      });
       return;
     }
 
     res.status(200).json({
-      widgetUrl,
+      widgetUrl: attempt.url,
       network: resolvedNetwork,
       walletAddress: resolvedWalletAddress,
     });

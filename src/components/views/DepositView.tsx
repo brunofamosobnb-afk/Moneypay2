@@ -41,6 +41,7 @@ type PaymentMethodType = 'card' | 'crypto' | 'bank';
 
 const EVM_ADDRESS_RE = /^0x[a-fA-F0-9]{40}$/;
 const TRON_ADDRESS_RE = /^T[1-9A-HJ-NP-Za-km-z]{33}$/;
+const BTC_ADDRESS_RE = /^(bc1[a-zA-HJ-NP-Z0-9]{25,87}|[13][a-km-zA-HJ-NP-Z1-9]{25,34})$/;
 const VALID_TRANSAK_ORDER_ID_RE = /^[a-zA-Z0-9_-]{4,128}$/;
 const TRANSAK_WIDGET_ORIGINS = new Set([
   'https://global.transak.com',
@@ -66,9 +67,6 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
   const {
     user,
     profile,
-    depositAddresses,
-    savedWallets,
-    custodyWallets,
     platformWallets,
     bankDetails,
     blockchainWallets,
@@ -268,14 +266,17 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
         networks.find((n) => n.enabled && (n.id === 'btc' || n.code.toUpperCase() === 'BTC'))?.depositAddress,
         blockchainWallets.find((w) => w.asset === 'BTC' && w.enabled)?.depositAddress,
         blockchainWallets.find((w) => w.asset === 'BTC')?.depositAddress,
-        depositAddresses.find((d) => d.asset === 'BTC' && d.status === 'active')?.address,
-        custodyWallets.find((v) => v.active && v.asset === 'BTC')?.publicAddress,
-        savedWallets.find((w) => w.asset === 'BTC')?.address,
       ];
       const btcAddr =
         btcCandidates
           .map((c) => (c || '').trim())
-          .find((c) => Boolean(c) && !TRON_ADDRESS_RE.test(c) && !EVM_ADDRESS_RE.test(c)) || '';
+          .find(
+            (c) =>
+              Boolean(c) &&
+              !TRON_ADDRESS_RE.test(c) &&
+              !EVM_ADDRESS_RE.test(c) &&
+              BTC_ADDRESS_RE.test(c),
+          ) || '';
       return {
         network: 'mainnet',
         networkLabel: 'Bitcoin',
@@ -283,8 +284,8 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
       };
     }
 
-    // For USDT / USDC via Transak Card Checkout: use low-fee EVM network (bsc first, polygon fallback).
-    // Never pick a TRON (T...) address for EVM checkout.
+    // For USDT / USDC via Transak Card Checkout: use platform custody address from platformSettings/wallets
+    // (bsc first, polygon fallback). Never pick a TRON (T...) address, admin-only custodyWallets, or personal savedWallets.
     const bep20Addr = pickEvm([
       netMap.bep20,
       netMap.BEP20,
@@ -300,15 +301,6 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
       blockchainWallets.find(
         (w) => w.asset === receiveAsset && ['BEP20', 'BSC'].includes(w.networkCode.toUpperCase()),
       )?.depositAddress,
-      depositAddresses.find(
-        (d) => d.asset === receiveAsset && d.status === 'active' && ['BEP20', 'BSC'].includes((d.networkCode || '').toUpperCase()),
-      )?.address,
-      custodyWallets.find(
-        (v) => v.active && v.asset === receiveAsset && ['BEP20', 'BSC'].includes((v.networkCode || '').toUpperCase()),
-      )?.publicAddress,
-      savedWallets.find(
-        (w) => (!w.asset || w.asset === receiveAsset) && ['BEP20', 'BSC'].includes((w.networkCode || '').toUpperCase()),
-      )?.address,
     ]);
     if (bep20Addr) {
       return {
@@ -331,15 +323,6 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
       blockchainWallets.find(
         (w) => w.asset === receiveAsset && ['POLYGON', 'MATIC'].includes(w.networkCode.toUpperCase()),
       )?.depositAddress,
-      depositAddresses.find(
-        (d) => d.asset === receiveAsset && d.status === 'active' && ['POLYGON', 'MATIC'].includes((d.networkCode || '').toUpperCase()),
-      )?.address,
-      custodyWallets.find(
-        (v) => v.active && v.asset === receiveAsset && ['POLYGON', 'MATIC'].includes((v.networkCode || '').toUpperCase()),
-      )?.publicAddress,
-      savedWallets.find(
-        (w) => (!w.asset || w.asset === receiveAsset) && ['POLYGON', 'MATIC'].includes((w.networkCode || '').toUpperCase()),
-      )?.address,
     ]);
     if (polygonAddr) {
       return {
@@ -354,15 +337,7 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
       networkLabel: 'BEP20 (BSC)',
       walletAddress: '',
     };
-  }, [
-    receiveAsset,
-    depositAddresses,
-    blockchainWallets,
-    platformWallets,
-    networks,
-    custodyWallets,
-    savedWallets,
-  ]);
+  }, [receiveAsset, blockchainWallets, platformWallets, networks]);
 
   const startTransakCardCheckout = async () => {
     if (cardSessionLoading) return;
@@ -376,13 +351,16 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
 
     const { network: transakNetwork, walletAddress } = resolvedTransakTarget;
 
-    if (!walletAddress || (receiveAsset !== 'BTC' && !EVM_ADDRESS_RE.test(walletAddress))) {
+    if (
+      !walletAddress ||
+      (receiveAsset === 'BTC' ? !BTC_ADDRESS_RE.test(walletAddress) : !EVM_ADDRESS_RE.test(walletAddress))
+    ) {
       const msg =
         receiveAsset === 'BTC'
-          ? 'Endereço Bitcoin não configurado. Configure o endereço BTC em Redes Blockchain no Painel Admin.'
-          : `Endereço BEP20/Polygon (0x...) não configurado no Painel Admin para compras de ${receiveAsset} por cartão. Configure a rede BEP20 (BSC) ou Polygon em Redes Blockchain.`;
+          ? 'Carteira de custódia Bitcoin da plataforma não configurada. O Admin deve guardar o endereço BTC em Configurações > Redes Blockchain.'
+          : `Carteira de custódia EVM (BEP20/Polygon 0x...) não configurada para ${receiveAsset}. O Admin deve guardar a rede BEP20 (BSC) ou Polygon em Configurações > Redes Blockchain.`;
       setTransakError(msg);
-      pushToast({ type: 'error', title: 'Carteira EVM de destino em falta', description: msg });
+      pushToast({ type: 'error', title: 'Carteira da plataforma em falta', description: msg });
       return;
     }
 
@@ -408,13 +386,16 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
           ? usdEquivalent
           : Number(numericPay.toFixed(2));
       const fiatCurrencyForSession = payCurrency === 'AOA' ? 'USD' : payCurrency;
-      const idToken = await user.getIdToken().catch(() => undefined);
+      const idToken = await user.getIdToken(true);
+      if (!idToken) {
+        throw new Error('Não foi possível obter o token de sessão Firebase. Recarregue a página e tente novamente.');
+      }
 
       const response = await fetch('/api/transak/create-session', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+          Authorization: `Bearer ${idToken}`,
         },
         body: JSON.stringify({
           uid: user.uid,
@@ -431,23 +412,30 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
       const payload = (await response.json().catch(() => ({}))) as {
         widgetUrl?: string;
         error?: string;
-        details?: {
-          message?: string;
-          error?: { message?: string } | string;
-          data?: { message?: string };
-        };
+        details?:
+          | string
+          | {
+              message?: string;
+              error?: { message?: string } | string;
+              data?: { message?: string };
+            };
       };
 
       if (!response.ok) {
+        const detailsObj = typeof payload?.details === 'object' && payload?.details ? payload.details : undefined;
         const nestedDetailErr =
-          typeof payload?.details?.error === 'string'
-            ? payload.details.error
-            : payload?.details?.error?.message;
+          typeof payload?.details === 'string'
+            ? payload.details
+            : typeof detailsObj?.error === 'string'
+            ? detailsObj.error
+            : detailsObj?.error?.message;
+        const rawServerError = typeof payload?.error === 'string' ? payload.error : '';
         const detailedMessage =
+          (rawServerError && rawServerError.includes(':') ? rawServerError : '') ||
           nestedDetailErr ||
-          payload?.details?.message ||
-          payload?.details?.data?.message ||
-          payload?.error ||
+          detailsObj?.message ||
+          detailsObj?.data?.message ||
+          rawServerError ||
           `Falha no servidor ao iniciar checkout (${response.status}).`;
         throw new Error(detailedMessage);
       }
