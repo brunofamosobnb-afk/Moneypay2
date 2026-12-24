@@ -409,9 +409,28 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       });
     }
 
+    const rawForwarded = Array.isArray(req.headers['x-forwarded-for'])
+      ? req.headers['x-forwarded-for'][0]
+      : req.headers['x-forwarded-for'];
+    const rawCandidateIp = String(rawForwarded || req.socket?.remoteAddress || '')
+      .split(',')[0]
+      .trim()
+      .replace(/^::ffff:/i, '');
+    const isLocalOrInvalidIp =
+      !rawCandidateIp ||
+      rawCandidateIp === 'unknown' ||
+      rawCandidateIp === '::1' ||
+      rawCandidateIp === '127.0.0.1' ||
+      rawCandidateIp === '0.0.0.0' ||
+      rawCandidateIp.startsWith('10.') ||
+      rawCandidateIp.startsWith('192.168.') ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(rawCandidateIp);
+    const clientIp = isLocalOrInvalidIp ? '8.8.8.8' : rawCandidateIp;
+
     const widgetHeaders: Record<string, string> = {
       ...TRANSAK_SERVER_HEADERS,
       'access-token': accessToken,
+      'x-user-ip': clientIp,
     };
 
     const referrerDomain = sanitizeReferrerDomain(

@@ -19,6 +19,7 @@ export default {
     headers.set('Accept', 'application/json');
     if (request.headers.get('access-token')) headers.set('access-token', request.headers.get('access-token'));
     if (request.headers.get('api-secret')) headers.set('api-secret', request.headers.get('api-secret'));
+    if (request.headers.get('x-user-ip')) headers.set('x-user-ip', request.headers.get('x-user-ip'));
 
     const res = await fetch(targetUrl, {
       method: request.method,
