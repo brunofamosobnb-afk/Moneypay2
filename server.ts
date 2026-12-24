@@ -2809,19 +2809,6 @@ app.post('/api/notifications/send-admin-email', requireFirebaseAuth, async (req:
 
 // POST /api/moonpay/create-url - Generate signed MoonPay widget URL for authenticated user
 const MOONPAY_ALLOWED_CURRENCIES = new Set(['usdt_trc20', 'usdt', 'usdt_bsc', 'usdt_polygon', 'usdc', 'btc']);
-const MOONPAY_TRON_RE = /^T[1-9A-HJ-NP-Za-km-z]{33}$/;
-const MOONPAY_EVM_RE = /^0x[a-fA-F0-9]{40}$/;
-const MOONPAY_BTC_RE = /^(bc1[a-zA-HJ-NP-Z0-9]{25,87}|[13][a-km-zA-HJ-NP-Z1-9]{25,34})$/;
-
-function isValidMoonpayAddress(currencyCode: string, address: string): boolean {
-  if (!address) return false;
-  if (currencyCode === 'usdt_trc20') return MOONPAY_TRON_RE.test(address);
-  if (currencyCode === 'btc') return MOONPAY_BTC_RE.test(address);
-  if (currencyCode === 'usdt_bsc' || currencyCode === 'usdt_polygon' || currencyCode === 'usdc') {
-    return MOONPAY_EVM_RE.test(address);
-  }
-  return MOONPAY_TRON_RE.test(address) || MOONPAY_EVM_RE.test(address);
-}
 
 app.post('/api/moonpay/create-url', requireFirebaseAuth, (req: Request, res: Response) => {
   try {
@@ -2838,7 +2825,6 @@ app.post('/api/moonpay/create-url', requireFirebaseAuth, (req: Request, res: Res
       email,
       baseCurrencyAmount,
       currencyCode,
-      walletAddress,
     } = req.body || {};
 
     const requestedUid = String(externalCustomerId || bodyUid || '').trim();
@@ -2853,8 +2839,8 @@ app.post('/api/moonpay/create-url', requireFirebaseAuth, (req: Request, res: Res
       return;
     }
 
-    const apiKey = process.env.VITE_MOONPAY_API_KEY?.trim();
-    const secretKey = process.env.MOONPAY_SECRET_KEY?.trim();
+    const apiKey = (process.env.VITE_MOONPAY_API_KEY || '').trim();
+    const secretKey = (process.env.MOONPAY_SECRET_KEY || '').trim();
     if (!apiKey || !secretKey) {
       res.status(500).json({
         error: 'Credenciais MoonPay (VITE_MOONPAY_API_KEY / MOONPAY_SECRET_KEY) não configuradas no servidor.',
@@ -2862,7 +2848,7 @@ app.post('/api/moonpay/create-url', requireFirebaseAuth, (req: Request, res: Res
       return;
     }
 
-    const isSandbox = String(process.env.VITE_MOONPAY_ENV || 'SANDBOX').toUpperCase() === 'SANDBOX';
+    const isSandbox = String(process.env.VITE_MOONPAY_ENV || 'SANDBOX').trim().toUpperCase() === 'SANDBOX';
     const baseUrl = isSandbox ? 'https://buy-sandbox.moonpay.com' : 'https://buy.moonpay.com';
 
     const requestedCurrency = String(currencyCode || 'usdt_trc20').trim().toLowerCase();
@@ -2871,7 +2857,9 @@ app.post('/api/moonpay/create-url', requireFirebaseAuth, (req: Request, res: Res
       : 'usdt_trc20';
 
     const resolvedEmail =
-      (typeof email === 'string' && email.trim()) || authUser?.email?.trim() || '';
+      authUser?.email?.trim() || (typeof email === 'string' ? email.trim() : '');
+
+    const treasuryWalletAddress = (process.env.MOONPAY_TREASURY_WALLET_ADDRESS || '').trim();
 
     const url = new URL(baseUrl);
     url.searchParams.set('apiKey', apiKey);
@@ -2882,20 +2870,19 @@ app.post('/api/moonpay/create-url', requireFirebaseAuth, (req: Request, res: Res
     }
     url.searchParams.set('baseCurrencyCode', 'usd');
     url.searchParams.set('baseCurrencyAmount', amountUsd.toFixed(2));
-    url.searchParams.set('theme', 'dark');
-
-    const cleanWalletAddress = typeof walletAddress === 'string' ? walletAddress.trim() : '';
-    if (cleanWalletAddress && isValidMoonpayAddress(resolvedCurrency, cleanWalletAddress)) {
-      url.searchParams.set('walletAddress', cleanWalletAddress);
+    if (treasuryWalletAddress) {
+      url.searchParams.set('walletAddress', treasuryWalletAddress);
     }
 
+    // MoonPay official signing rule: HMAC-SHA256 (Base64) over exact url.search starting with '?'
     const signature = crypto
       .createHmac('sha256', secretKey)
       .update(url.search)
       .digest('base64');
+    url.searchParams.set('signature', signature);
 
     res.status(200).json({
-      url: `${url.toString()}&signature=${encodeURIComponent(signature)}`,
+      url: url.toString(),
       environment: isSandbox ? 'SANDBOX' : 'PRODUCTION',
       currencyCode: resolvedCurrency,
       externalCustomerId: uid,
