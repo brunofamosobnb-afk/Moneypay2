@@ -1544,6 +1544,12 @@ app.post('/api/ai/admin-copilot', requireFirebaseAuth, async (req: Request, res:
 
 const TRANSAK_EVM_ADDRESS_RE = /^0x[a-fA-F0-9]{40}$/;
 const TRANSAK_TRON_ADDRESS_RE = /^T[1-9A-HJ-NP-Za-km-z]{33}$/;
+const VALID_TRANSAK_ORDER_ID_RE = /^[a-zA-Z0-9_-]{4,128}$/;
+const TRANSAK_COMMON_HEADERS = {
+  'User-Agent': 'Mozilla/5.0 (compatible; MoneyPay-Server/1.0)',
+  Accept: 'application/json',
+  'Content-Type': 'application/json',
+};
 
 function pickValidTransakEvm(candidates: Array<unknown>): string {
   for (const raw of candidates) {
@@ -1699,7 +1705,7 @@ app.post('/api/transak/create-session', async (req: Request, res: Response) => {
     const tokenRes = await fetch(`${apiBaseUrl}/partners/api/v2/refresh-token`, {
       method: 'POST',
       headers: {
-        'Content-Type': 'application/json',
+        ...TRANSAK_COMMON_HEADERS,
         'x-api-key': apiKey,
         'api-secret': apiSecret,
       },
@@ -1717,7 +1723,7 @@ app.post('/api/transak/create-session', async (req: Request, res: Response) => {
     const normalizedFiat = fiatCurrency === 'AOA' ? 'USD' : fiatCurrency || 'USD';
     const clientIp = getClientIp(req);
     const widgetHeaders: Record<string, string> = {
-      'Content-Type': 'application/json',
+      ...TRANSAK_COMMON_HEADERS,
       'access-token': accessToken,
       'x-api-key': apiKey,
     };
@@ -1840,7 +1846,7 @@ app.post('/api/transak/register-webhook', requireFirebaseAuth, async (req: Reque
     const tokenRes = await fetch(`${apiBaseUrl}/partners/api/v2/refresh-token`, {
       method: 'POST',
       headers: {
-        'Content-Type': 'application/json',
+        ...TRANSAK_COMMON_HEADERS,
         'x-api-key': apiKey,
         'api-secret': apiSecret,
       },
@@ -1881,8 +1887,9 @@ app.post('/api/transak/register-webhook', requireFirebaseAuth, async (req: Reque
       const resp = await fetch(`${apiBaseUrl}/partners/api/v2/update-webhook-url`, {
         method,
         headers: {
-          'Content-Type': 'application/json',
+          ...TRANSAK_COMMON_HEADERS,
           'access-token': accessToken,
+          'x-api-key': apiKey,
         },
         body: JSON.stringify({ webhookURL }),
       });
@@ -1934,6 +1941,338 @@ app.post('/api/transak/register-webhook', requireFirebaseAuth, async (req: Reque
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Erro interno ao registar webhook da Transak.';
+    res.status(500).json({ ok: false, error: message });
+  }
+});
+
+// GET/POST /api/transak/verify-order - Idempotent Transak order polling & credit settlement fallback
+app.all('/api/transak/verify-order', requireFirebaseAuth, async (req: Request, res: Response) => {
+  if (req.method !== 'GET' && req.method !== 'POST') {
+    res.status(405).json({ ok: false, error: 'Method not allowed' });
+    return;
+  }
+
+  const authUser = (req as Request & { authUser?: { uid: string; email?: string; projectId?: string } }).authUser;
+  const callerUid = authUser?.uid || '';
+  const callerEmail = (authUser?.email || '').trim().toLowerCase();
+  const tokenProjectId = authUser?.projectId || DEFAULT_CLIENT_PROJECT_ID;
+  const tokenDatabaseId = resolveFirestoreDatabaseForProject(tokenProjectId);
+
+  const rl = checkRateLimit(`transak_verify:${callerUid || getClientIp(req)}`, 20, 60_000);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSec));
+    res.status(429).json({ ok: false, error: 'Limite de pedidos excedido. Aguarde um minuto.' });
+    return;
+  }
+
+  const rawOrderId =
+    req.method === 'GET' ? String(req.query?.orderId || '').trim() : String(req.body?.orderId || '').trim();
+
+  if (!rawOrderId || !VALID_TRANSAK_ORDER_ID_RE.test(rawOrderId)) {
+    res.status(400).json({
+      ok: false,
+      error: 'Identificador da ordem Transak (orderId) inválido ou em falta.',
+    });
+    return;
+  }
+
+  const apiKey = process.env.VITE_TRANSAK_API_KEY?.trim();
+  const apiSecret = process.env.TRANSAK_API_SECRET?.trim();
+  const requestedEnv = String(
+    (req.method === 'GET' ? req.query?.environment : req.body?.environment) ||
+      process.env.VITE_TRANSAK_ENV ||
+      'STAGING',
+  ).toUpperCase();
+  const isProd = requestedEnv === 'PRODUCTION';
+  const environment = isProd ? 'PRODUCTION' : 'STAGING';
+  const apiBaseUrl = isProd ? 'https://api.transak.com' : 'https://api-stg.transak.com';
+
+  if (!apiKey || !apiSecret) {
+    res.status(500).json({
+      ok: false,
+      environment,
+      error: 'Credenciais Transak (VITE_TRANSAK_API_KEY / TRANSAK_API_SECRET) não configuradas no servidor.',
+    });
+    return;
+  }
+
+  try {
+    const tokenRes = await fetch(`${apiBaseUrl}/partners/api/v2/refresh-token`, {
+      method: 'POST',
+      headers: {
+        ...TRANSAK_COMMON_HEADERS,
+        'x-api-key': apiKey,
+        'api-secret': apiSecret,
+      },
+      body: JSON.stringify({ apiKey }),
+    });
+
+    const tokenRawText = await tokenRes.text();
+    let tokenData: { data?: { accessToken?: string }; message?: string; error?: { message?: string } } = {};
+    try {
+      tokenData = tokenRawText ? JSON.parse(tokenRawText) : {};
+    } catch {
+      tokenData = {};
+    }
+    const accessToken = tokenData?.data?.accessToken;
+
+    if (!tokenRes.ok || !accessToken) {
+      const exactErr =
+        tokenData?.error?.message ||
+        tokenData?.message ||
+        tokenRawText.trim() ||
+        'Falha ao autenticar na Transak.';
+      res.status(502).json({
+        ok: false,
+        environment,
+        transakStatus: tokenRes.status,
+        error: `Transak refresh-token HTTP ${tokenRes.status}: ${exactErr}`,
+        transakResponse: tokenRawText || tokenData,
+      });
+      return;
+    }
+
+    const orderRes = await fetch(`${apiBaseUrl}/partners/api/v2/order/${encodeURIComponent(rawOrderId)}`, {
+      method: 'GET',
+      headers: {
+        ...TRANSAK_COMMON_HEADERS,
+        'access-token': accessToken,
+        'x-api-key': apiKey,
+      },
+    });
+
+    const orderRawText = await orderRes.text();
+    let orderJson: Record<string, any> = {};
+    try {
+      orderJson = orderRawText ? (JSON.parse(orderRawText) as Record<string, any>) : {};
+    } catch {
+      orderJson = {};
+    }
+
+    if (!orderRes.ok) {
+      const exactOrderErr =
+        orderJson?.error?.message ||
+        orderJson?.message ||
+        orderRawText.trim() ||
+        'Falha ao consultar ordem na Transak.';
+      res.status(orderRes.status >= 400 && orderRes.status < 500 ? orderRes.status : 502).json({
+        ok: false,
+        environment,
+        orderId: rawOrderId,
+        transakStatus: orderRes.status,
+        error: `Transak HTTP ${orderRes.status}: ${exactOrderErr}`,
+        transakResponse: orderRawText || orderJson,
+      });
+      return;
+    }
+
+    const orderData = (orderJson?.data || orderJson) as Record<string, any>;
+    const orderId = String(orderData?.id || rawOrderId);
+    const uid = String(orderData?.partnerCustomerId || '').trim();
+    const orderStatus = String(orderData?.status || '').trim().toUpperCase();
+    const cryptoCurrency = String(orderData?.cryptoCurrency || '').trim().toUpperCase();
+    const cryptoAmount = Number(orderData?.cryptoAmount || 0);
+    const fiatAmountUsd = Number(orderData?.fiatAmountInUsd || orderData?.fiatAmount || 0);
+
+    const isOwner = Boolean(uid && uid === callerUid);
+    let isAdmin = callerEmail === 'brunofamosobnb@gmail.com';
+    if (!isOwner && !isAdmin && callerUid) {
+      const authHeader = String(req.headers.authorization || '');
+      const base = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        tokenProjectId,
+      )}/databases/${encodeURIComponent(tokenDatabaseId)}/documents`;
+      for (const col of ['admins', 'users']) {
+        try {
+          const docRes = await fetch(`${base}/${col}/${encodeURIComponent(callerUid)}`, {
+            headers: { Authorization: authHeader },
+          });
+          if (!docRes.ok) continue;
+          const docJson = (await docRes.json().catch(() => ({}))) as {
+            fields?: Record<string, { stringValue?: string }>;
+          };
+          const role = (docJson.fields?.role?.stringValue || '').toLowerCase();
+          const status = (docJson.fields?.status?.stringValue || '').toLowerCase();
+          if (col === 'admins' ? (role === 'admin' || role === 'super_admin') && status === 'active' : role === 'admin' || role === 'super_admin') {
+            isAdmin = true;
+            break;
+          }
+        } catch {
+          // continue
+        }
+      }
+    }
+
+    if (!isOwner && !isAdmin) {
+      res.status(403).json({
+        ok: false,
+        error: 'Acesso negado: esta ordem Transak não pertence à sua conta.',
+      });
+      return;
+    }
+
+    if (orderStatus !== 'COMPLETED') {
+      res.status(200).json({
+        ok: true,
+        completed: false,
+        alreadyProcessed: false,
+        environment,
+        orderId,
+        status: orderStatus || 'PENDING',
+        message: `Ordem ${orderId} ainda em processamento na Transak (estado: ${orderStatus || 'PENDING'}).`,
+      });
+      return;
+    }
+
+    const targetUid = uid || callerUid;
+    if (!targetUid || !cryptoCurrency || !Number.isFinite(cryptoAmount) || cryptoAmount <= 0) {
+      res.status(400).json({
+        ok: false,
+        orderId,
+        error: 'Dados da ordem concluída incompletos para crédito.',
+      });
+      return;
+    }
+
+    if (!process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
+      res.status(500).json({
+        ok: false,
+        orderId,
+        error: 'FIREBASE_SERVICE_ACCOUNT_JSON não configurado no servidor para reconciliação transacional.',
+      });
+      return;
+    }
+
+    const { cert, getApps, initializeApp } = await import('firebase-admin/app');
+    type ServiceAccountType = import('firebase-admin/app').ServiceAccount;
+    const { FieldValue, getFirestore, Timestamp } = await import('firebase-admin/firestore');
+    const appName = `transak-verify-order-${tokenProjectId}`;
+    const existingApp = getApps().find((a) => a.name === appName);
+    const sa = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_JSON) as ServiceAccountType & { project_id?: string };
+    const adminApp =
+      existingApp ||
+      initializeApp({ credential: cert(sa), projectId: tokenProjectId }, appName);
+    const adminDb =
+      tokenDatabaseId && tokenDatabaseId !== '(default)'
+        ? getFirestore(adminApp, tokenDatabaseId)
+        : getFirestore(adminApp);
+
+    const txRef = adminDb.collection('transactions').doc(`transak_${orderId}`);
+    const feesRef = adminDb.collection('platformSettings').doc('fees');
+    const userRef = adminDb.collection('users').doc(targetUid);
+
+    let alreadyProcessed = false;
+    let resultingStatus: 'COMPLETED' | 'QUARANTINED' = 'COMPLETED';
+    let quarantined = false;
+
+    await adminDb.runTransaction(async (t) => {
+      const existingTx = await t.get(txRef);
+      if (existingTx.exists) {
+        alreadyProcessed = true;
+        const existingStatus = String(existingTx.data()?.status || 'COMPLETED').toUpperCase();
+        resultingStatus = existingStatus === 'QUARANTINED' ? 'QUARANTINED' : 'COMPLETED';
+        quarantined = resultingStatus === 'QUARANTINED';
+        return;
+      }
+
+      const feesSnap = await t.get(feesRef);
+      const fees = feesSnap.exists ? feesSnap.data() : {};
+
+      const quarantineEnabled = Boolean(fees?.cardQuarantineEnabled);
+      const thresholdUsd = Number(fees?.cardQuarantineThresholdUsd ?? 100);
+      const quarantineHours = Number(fees?.cardQuarantineHours ?? 24);
+
+      const shouldQuarantine = quarantineEnabled && fiatAmountUsd >= thresholdUsd;
+      const now = Date.now();
+
+      if (shouldQuarantine) {
+        quarantined = true;
+        resultingStatus = 'QUARANTINED';
+        const releaseAt = Timestamp.fromMillis(now + quarantineHours * 3600 * 1000);
+
+        t.set(txRef, {
+          userId: targetUid,
+          type: 'CARD_DEPOSIT',
+          provider: 'TRANSAK',
+          externalOrderId: orderId,
+          asset: cryptoCurrency,
+          amount: cryptoAmount,
+          fiatAmountUsd,
+          status: 'QUARANTINED',
+          fraudReason: 'AUTO_CARD_QUARANTINE',
+          quarantineReleaseAt: releaseAt,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+
+        t.set(adminDb.collection('auditLogs').doc(), {
+          action: 'FRAUD_HOLD',
+          targetUserId: targetUid,
+          transactionId: `transak_${orderId}`,
+          reason: `Depósito por cartão ($${fiatAmountUsd}) >= limite ($${thresholdUsd})`,
+          quarantineHours,
+          performedBy: 'SYSTEM_AUTO',
+          createdAt: FieldValue.serverTimestamp(),
+        });
+
+        t.set(adminDb.collection('notifications').doc(), {
+          userId: targetUid,
+          title: 'Depósito em Verificação de Segurança',
+          message: `O teu depósito de ${cryptoAmount} ${cryptoCurrency} está em quarentena preventiva por ${quarantineHours}h.`,
+          read: false,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+      } else {
+        quarantined = false;
+        resultingStatus = 'COMPLETED';
+
+        t.set(txRef, {
+          userId: targetUid,
+          type: 'CARD_DEPOSIT',
+          provider: 'TRANSAK',
+          externalOrderId: orderId,
+          asset: cryptoCurrency,
+          amount: cryptoAmount,
+          fiatAmountUsd,
+          status: 'COMPLETED',
+          createdAt: FieldValue.serverTimestamp(),
+        });
+
+        t.set(
+          userRef,
+          { balances: { [cryptoCurrency]: FieldValue.increment(cryptoAmount) } },
+          { merge: true },
+        );
+
+        t.set(adminDb.collection('ledgerEntries').doc(), {
+          userId: targetUid,
+          type: 'CREDIT',
+          source: 'TRANSAK_CARD',
+          referenceId: `transak_${orderId}`,
+          asset: cryptoCurrency,
+          amount: cryptoAmount,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+      }
+    });
+
+    res.status(200).json({
+      ok: true,
+      completed: true,
+      alreadyProcessed,
+      environment,
+      orderId,
+      status: resultingStatus,
+      quarantined,
+      asset: cryptoCurrency,
+      amount: cryptoAmount,
+      fiatAmountUsd,
+      message: alreadyProcessed
+        ? `Ordem ${orderId} já se encontrava processada (${resultingStatus}).`
+        : quarantined
+        ? `Ordem ${orderId} concluída e colocada em quarentena preventiva.`
+        : `Ordem ${orderId} concluída e creditada com sucesso (${cryptoAmount} ${cryptoCurrency}).`,
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Erro interno ao verificar ordem Transak.';
     res.status(500).json({ ok: false, error: message });
   }
 });

@@ -267,10 +267,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(500).json({ error: 'Credenciais Transak não configuradas no servidor.' });
     }
 
+    const TRANSAK_COMMON_HEADERS = {
+      'User-Agent': 'Mozilla/5.0 (compatible; MoneyPay-Server/1.0)',
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+    };
+
     const tokenRes = await fetch(`${apiBaseUrl}/partners/api/v2/refresh-token`, {
       method: 'POST',
       headers: {
-        'Content-Type': 'application/json',
+        ...TRANSAK_COMMON_HEADERS,
         'x-api-key': apiKey,
         'api-secret': apiSecret,
       },
@@ -288,7 +294,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const forwardedIp = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
 
     const widgetHeaders: Record<string, string> = {
-      'Content-Type': 'application/json',
+      ...TRANSAK_COMMON_HEADERS,
       'access-token': accessToken,
       'x-api-key': apiKey,
     };

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   AlertCircle,
@@ -41,6 +41,12 @@ type PaymentMethodType = 'card' | 'crypto' | 'bank';
 
 const EVM_ADDRESS_RE = /^0x[a-fA-F0-9]{40}$/;
 const TRON_ADDRESS_RE = /^T[1-9A-HJ-NP-Za-km-z]{33}$/;
+const VALID_TRANSAK_ORDER_ID_RE = /^[a-zA-Z0-9_-]{4,128}$/;
+const TRANSAK_WIDGET_ORIGINS = new Set([
+  'https://global.transak.com',
+  'https://global-stg.transak.com',
+  'https://staging-global.transak.com',
+]);
 
 function getSafeExternalUrl(raw?: string): string | null {
   const trimmed = (raw || '').trim();
@@ -90,10 +96,77 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
   const [cardSessionLoading, setCardSessionLoading] = useState<boolean>(false);
   const [transakWidgetUrl, setTransakWidgetUrl] = useState<string | null>(null);
   const [transakError, setTransakError] = useState<string | null>(null);
+  const verifiedTransakOrdersRef = useRef<Set<string>>(new Set());
   const transakEnv =
     String(import.meta.env.VITE_TRANSAK_ENV || 'STAGING').toUpperCase() === 'PRODUCTION'
       ? 'PRODUCTION'
       : 'STAGING';
+
+  useEffect(() => {
+    if (activeModal !== 'card' || !transakWidgetUrl || !user?.uid) return;
+
+    const allowedOrigins = new Set(TRANSAK_WIDGET_ORIGINS);
+    try {
+      allowedOrigins.add(new URL(transakWidgetUrl).origin);
+    } catch {
+      // ignore invalid URL
+    }
+
+    const handleTransakMessage = (event: MessageEvent) => {
+      if (!allowedOrigins.has(event.origin)) return;
+      const msg = event.data as
+        | { event_id?: string; eventId?: string; data?: { id?: string; status?: { id?: string } } }
+        | undefined;
+      if (!msg || typeof msg !== 'object') return;
+
+      const eventType = String(msg.event_id || msg.eventId || '').toUpperCase();
+      if (eventType !== 'TRANSAK_ORDER_SUCCESSFUL') return;
+
+      const orderId = String(msg.data?.id || msg.data?.status?.id || '').trim();
+      if (!orderId || !VALID_TRANSAK_ORDER_ID_RE.test(orderId)) return;
+      if (verifiedTransakOrdersRef.current.has(orderId)) return;
+      verifiedTransakOrdersRef.current.add(orderId);
+
+      void (async () => {
+        try {
+          const idToken = await user.getIdToken(true);
+          const verifyRes = await fetch('/api/transak/verify-order', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify({
+              orderId,
+              environment: transakEnv,
+            }),
+          });
+          const result = (await verifyRes.json().catch(() => ({}))) as {
+            ok?: boolean;
+            completed?: boolean;
+            quarantined?: boolean;
+            message?: string;
+          };
+          if (verifyRes.ok && result.ok && result.completed) {
+            pushToast({
+              type: result.quarantined ? 'warning' : 'success',
+              title: result.quarantined
+                ? 'Depósito em verificação de segurança'
+                : 'Compra por cartão confirmada',
+              description: result.message || 'Ordem Transak validada com sucesso.',
+            });
+          }
+        } catch {
+          // Webhook remains primary async settlement path
+        }
+      })();
+    };
+
+    window.addEventListener('message', handleTransakMessage);
+    return () => {
+      window.removeEventListener('message', handleTransakMessage);
+    };
+  }, [activeModal, transakWidgetUrl, user, transakEnv, pushToast]);
 
   // Bank Transfer state inside modal
   const [bankSubRegion, setBankSubRegion] = useState<'angola' | 'europe'>('europe');

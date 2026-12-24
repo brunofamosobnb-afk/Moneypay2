@@ -220,10 +220,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       });
     }
 
+    const TRANSAK_COMMON_HEADERS = {
+      'User-Agent': 'Mozilla/5.0 (compatible; MoneyPay-Server/1.0)',
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+    };
+
     const tokenRes = await fetch(`${apiBaseUrl}/partners/api/v2/refresh-token`, {
       method: 'POST',
       headers: {
-        'Content-Type': 'application/json',
+        ...TRANSAK_COMMON_HEADERS,
         'x-api-key': apiKey,
         'api-secret': apiSecret,
       },
@@ -263,8 +269,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const resp = await fetch(`${apiBaseUrl}/partners/api/v2/update-webhook-url`, {
         method,
         headers: {
-          'Content-Type': 'application/json',
+          ...TRANSAK_COMMON_HEADERS,
           'access-token': accessToken,
+          'x-api-key': apiKey,
         },
         body: JSON.stringify({
           webhookURL: TRANSAK_WEBHOOK_URL,
