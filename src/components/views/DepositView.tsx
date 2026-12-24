@@ -386,13 +386,26 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
       return;
     }
 
+    const usdEquivalent = Number((numericPay * payToUsdRate).toFixed(2));
+    const minCardUsd = Math.max(15, Number(exchangeConfig.minPurchaseUsd || 0));
+    if (usdEquivalent < minCardUsd) {
+      const msg = `O valor mínimo para pagamento por cartão é de $${minCardUsd.toFixed(2)} USD (equivalente atual: $${usdEquivalent.toFixed(2)} USD). Aumente o montante para continuar.`;
+      setTransakError(msg);
+      pushToast({
+        type: 'warning',
+        title: 'Valor mínimo para cartão',
+        description: msg,
+      });
+      return;
+    }
+
     setTransakError(null);
     setCardSessionLoading(true);
 
     try {
       const fiatAmountForSession =
         payCurrency === 'AOA'
-          ? Number((numericPay * payToUsdRate).toFixed(2))
+          ? usdEquivalent
           : Number(numericPay.toFixed(2));
       const fiatCurrencyForSession = payCurrency === 'AOA' ? 'USD' : payCurrency;
       const idToken = await user.getIdToken().catch(() => undefined);
@@ -418,10 +431,25 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
       const payload = (await response.json().catch(() => ({}))) as {
         widgetUrl?: string;
         error?: string;
+        details?: {
+          message?: string;
+          error?: { message?: string } | string;
+          data?: { message?: string };
+        };
       };
 
       if (!response.ok) {
-        throw new Error(payload?.error || `Falha no servidor ao iniciar checkout (${response.status}).`);
+        const nestedDetailErr =
+          typeof payload?.details?.error === 'string'
+            ? payload.details.error
+            : payload?.details?.error?.message;
+        const detailedMessage =
+          nestedDetailErr ||
+          payload?.details?.message ||
+          payload?.details?.data?.message ||
+          payload?.error ||
+          `Falha no servidor ao iniciar checkout (${response.status}).`;
+        throw new Error(detailedMessage);
       }
 
       const safeUrl = getSafeExternalUrl(payload?.widgetUrl);

@@ -2489,18 +2489,35 @@ app.post('/api/notifications/send-admin-email', requireFirebaseAuth, async (req:
       });
     }
 
+    if (!process.env.RESEND_API_KEY?.trim()) {
+      res.status(500).json({
+        ok: false,
+        sent: false,
+        error: 'Variável de ambiente RESEND_API_KEY não configurada no servidor.',
+      });
+      return;
+    }
+
     const result = await sendTransactionalEmail({
       to: contactEmail,
       subject: mailPayload.subject,
       html: mailPayload.html,
     });
 
+    if (!result.ok) {
+      res.status(502).json({
+        ok: false,
+        sent: false,
+        error: result.error || 'Falha ao enviar e-mail através da API Resend.',
+      });
+      return;
+    }
+
     res.status(200).json({
       ok: true,
-      sent: result.ok,
-      skipped: Boolean(result.skipped),
+      sent: true,
+      skipped: false,
       emailId: result.id ?? null,
-      error: result.ok ? undefined : result.error,
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Erro interno ao enviar e-mail administrativo.';

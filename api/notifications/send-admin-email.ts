@@ -75,45 +75,95 @@ function peekJwtAudience(token: string): string {
   }
 }
 
-function getOrCreateAdminApp(projectId: string): App {
+function getOrCreateAdminApp(projectId: string): { app: App; configError?: string } {
   const appName = `admin-email-${projectId}`;
   const existing = getApps().find((a) => a.name === appName);
-  if (existing) return existing;
+  if (existing) return { app: existing };
 
-  if (process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
+  const rawServiceAccount = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
+  if (rawServiceAccount) {
     try {
-      const sa = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_JSON) as ServiceAccount & { project_id?: string };
+      const sa = JSON.parse(rawServiceAccount) as ServiceAccount & {
+        project_id?: string;
+        private_key?: string;
+        client_email?: string;
+      };
+      if (!sa.private_key || !sa.client_email) {
+        return {
+          app: initializeApp({ projectId }, `${appName}-fallback`),
+          configError: 'FIREBASE_SERVICE_ACCOUNT_JSON está incompleto (faltam client_email ou private_key).',
+        };
+      }
       const saProjectId = (sa.projectId || sa.project_id || '').trim();
       if (!saProjectId || saProjectId === projectId) {
-        return initializeApp({ credential: cert(sa), projectId }, appName);
+        return { app: initializeApp({ credential: cert(sa), projectId }, appName) };
       }
     } catch {
-      // fall through
+      return {
+        app: initializeApp({ projectId }, `${appName}-fallback`),
+        configError: 'FIREBASE_SERVICE_ACCOUNT_JSON contém JSON inválido no servidor.',
+      };
     }
   }
 
-  return initializeApp({ projectId }, appName);
+  return { app: initializeApp({ projectId }, appName) };
 }
+
+type VerifyBearerResult =
+  | { ok: true; decoded: DecodedIdToken; projectId: string }
+  | { ok: false; status: 401 | 500; error: string };
 
 async function verifyBearerWithFirebaseAdmin(
   authHeader: string,
   allowedProjects: string[],
   defaultProjectId: string,
-): Promise<{ decoded: DecodedIdToken; projectId: string } | null> {
-  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+): Promise<VerifyBearerResult> {
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return {
+      ok: false,
+      status: 401,
+      error: 'Cabeçalho Authorization: Bearer <idToken> em falta ou malformado.',
+    };
+  }
   const token = authHeader.slice(7).trim();
-  if (!token) return null;
+  if (!token) {
+    return { ok: false, status: 401, error: 'Firebase ID Token vazio no cabeçalho Authorization.' };
+  }
+  if (!allowedProjects.length) {
+    return {
+      ok: false,
+      status: 500,
+      error:
+        'Projeto Firebase não configurado no servidor (defina FIREBASE_PROJECT_ID / VITE_FIREBASE_PROJECT_ID).',
+    };
+  }
 
   const aud = peekJwtAudience(token);
+  if (aud && !allowedProjects.includes(aud)) {
+    return {
+      ok: false,
+      status: 401,
+      error: `Token emitido para o projeto Firebase "${aud}", não autorizado no servidor (esperado: ${allowedProjects.join(', ')}).`,
+    };
+  }
+
   const targetProjectId = aud && allowedProjects.includes(aud) ? aud : defaultProjectId;
-  if (!allowedProjects.includes(targetProjectId)) return null;
+  const { app: adminApp, configError } = getOrCreateAdminApp(targetProjectId);
+  if (configError) {
+    return { ok: false, status: 500, error: configError };
+  }
 
   try {
-    const adminApp = getOrCreateAdminApp(targetProjectId);
     const decoded = await getAuth(adminApp).verifyIdToken(token);
-    return { decoded, projectId: targetProjectId };
-  } catch {
-    return null;
+    return { ok: true, decoded, projectId: targetProjectId };
+  } catch (err) {
+    const code = (err as { code?: string })?.code;
+    const msg = err instanceof Error ? err.message : 'Falha na validação do token.';
+    return {
+      ok: false,
+      status: 401,
+      error: `Token Firebase ID inválido ou expirado (${code || msg}).`,
+    };
   }
 }
 
@@ -155,7 +205,7 @@ async function verifySuperAdminOrStaff(params: {
 
   if (process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
     try {
-      const adminApp = getOrCreateAdminApp(projectId);
+      const { app: adminApp } = getOrCreateAdminApp(projectId);
       const fsDb =
         databaseId && databaseId !== '(default)' ? getFirestore(adminApp, databaseId) : getFirestore(adminApp);
 
@@ -259,7 +309,7 @@ async function fetchTargetUserContact(params: {
 
   if (process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
     try {
-      const adminApp = getOrCreateAdminApp(projectId);
+      const { app: adminApp } = getOrCreateAdminApp(projectId);
       const fsDb =
         databaseId && databaseId !== '(default)' ? getFirestore(adminApp, databaseId) : getFirestore(adminApp);
       const snap = await fsDb.collection('users').doc(targetUid).get();
@@ -310,10 +360,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
 
     const verified = await verifyBearerWithFirebaseAdmin(authHeader, allowedProjects, defaultProjectId);
-    if (!verified) {
-      return res.status(401).json({
+    if (!verified.ok) {
+      return res.status(verified.status).json({
         ok: false,
-        error: 'Autenticação obrigatória com sessão Firebase verificada.',
+        error: verified.error,
       });
     }
 
@@ -432,18 +482,33 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       });
     }
 
+    if (!process.env.RESEND_API_KEY?.trim()) {
+      return res.status(500).json({
+        ok: false,
+        sent: false,
+        error: 'Variável de ambiente RESEND_API_KEY não configurada no servidor.',
+      });
+    }
+
     const result = await sendTransactionalEmail({
       to: contact.email,
       subject: mailPayload.subject,
       html: mailPayload.html,
     });
 
+    if (!result.ok) {
+      return res.status(502).json({
+        ok: false,
+        sent: false,
+        error: result.error || 'Falha ao enviar e-mail através da API Resend.',
+      });
+    }
+
     return res.status(200).json({
       ok: true,
-      sent: result.ok,
-      skipped: Boolean(result.skipped),
+      sent: true,
+      skipped: false,
       emailId: result.id ?? null,
-      error: result.ok ? undefined : result.error,
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Erro interno ao enviar e-mail administrativo.';

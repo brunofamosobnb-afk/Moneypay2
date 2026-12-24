@@ -4408,10 +4408,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     async (payload: Record<string, unknown>) => {
       try {
         const currentUser = auth.currentUser;
-        if (!currentUser) return;
+        if (!currentUser) {
+          console.error('[ADMIN EMAIL] Sessão Firebase Auth indisponível para envio de e-mail administrativo.');
+          return;
+        }
         const idToken = await currentUser.getIdToken();
-        if (!idToken) return;
-        await fetch('/api/notifications/send-admin-email', {
+        if (!idToken) {
+          console.error('[ADMIN EMAIL] Falha ao obter Firebase ID Token para notificação administrativa.');
+          return;
+        }
+        const res = await fetch('/api/notifications/send-admin-email', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -4419,8 +4425,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           },
           body: JSON.stringify(payload),
         });
-      } catch {
-        // Non-blocking notification: never interrupt financial operations
+        const responseData = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+        if (!res.ok) {
+          console.error('[ADMIN EMAIL] Erro retornado por /api/notifications/send-admin-email:', {
+            status: res.status,
+            response: responseData,
+          });
+          return;
+        }
+        if (responseData.sent === false) {
+          console.warn('[ADMIN EMAIL] E-mail administrativo não enviado:', responseData);
+        }
+      } catch (err) {
+        console.error('[ADMIN EMAIL] Erro de rede ao chamar /api/notifications/send-admin-email:', err);
       }
     },
     [],
