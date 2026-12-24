@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  ArrowLeft,
   ArrowLeftRight,
   Bell,
   CreditCard,
@@ -34,12 +35,16 @@ import { ASSETS } from '../lib/constants';
 interface DashboardLayoutProps {
   activeView: AppView;
   onSelectView: (view: AppView) => void;
+  onBack?: () => void;
+  canGoBack?: boolean;
   children: React.ReactNode;
 }
 
 export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
   activeView,
   onSelectView,
+  onBack,
+  canGoBack,
   children,
 }) => {
   const {
@@ -204,11 +209,13 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
         <div className="fixed inset-0 z-50 lg:hidden flex">
           <div className="fixed inset-0 bg-black/70 backdrop-blur-xs" onClick={() => setMobileOpen(false)} />
           <div className="relative w-72 max-w-[82vw] bg-[#0A0A0A] text-zinc-200 flex flex-col h-full border-r border-[#1E1E1E]">
-            <div className="h-16 px-5 flex items-center justify-between border-b border-[#1E1E1E]">
-              <BrandLogo inverted />
-              <button onClick={() => setMobileOpen(false)} aria-label="Fechar menu" className="p-1.5 text-zinc-400 hover:text-white">
-                <X className="w-5 h-5" />
-              </button>
+            <div className="pt-[env(safe-area-inset-top)] border-b border-[#1E1E1E]">
+              <div className="h-16 px-5 flex items-center justify-between">
+                <BrandLogo inverted />
+                <button onClick={() => setMobileOpen(false)} aria-label="Fechar menu" className="p-2 text-zinc-400 hover:text-white">
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
             <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
               {navItems.map((item) => {
@@ -242,7 +249,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
               )}
             </nav>
             <InstallAppBanner variant="sidebar" />
-            <div className="p-4 border-t border-[#1E1E1E]">
+            <div className="p-4 pb-[max(1rem,env(safe-area-inset-bottom))] border-t border-[#1E1E1E]">
               <button
                 onClick={() => void logout()}
                 className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl border border-white/10 text-xs font-semibold text-white hover:bg-white/5 transition"
@@ -257,20 +264,33 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
 
       {/* Main Content Area */}
       <div className="flex-1 lg:pl-64 flex flex-col min-w-0 bg-black">
-        {/* Compact single-row Top Header */}
-        <header className="sticky top-0 z-20 h-16 bg-black/90 backdrop-blur-md border-b border-[#1E1E1E] px-4 lg:px-8 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              onClick={() => setMobileOpen(true)}
-              aria-label="Abrir menu"
-              className="lg:hidden p-2 rounded-lg text-zinc-400 hover:text-white hover:bg-[#161616]"
-            >
-              <Menu className="w-5 h-5" />
-            </button>
-            <span className="text-sm font-display font-bold text-white truncate">
-              {viewTitle}
-            </span>
-          </div>
+        {/* Compact single-row Top Header with iPhone Notch / Dynamic Island Safe Area */}
+        <header className="sticky top-0 z-20 pt-[env(safe-area-inset-top)] bg-black/90 backdrop-blur-md border-b border-[#1E1E1E]">
+          <div className="h-16 px-4 lg:px-8 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                onClick={() => setMobileOpen(true)}
+                aria-label="Abrir menu"
+                className="lg:hidden p-2 rounded-lg text-zinc-300 hover:text-white hover:bg-[#161616] shrink-0"
+              >
+                <Menu className="w-5 h-5" />
+              </button>
+              {(canGoBack || activeView !== 'overview') && (
+                <button
+                  type="button"
+                  onClick={() => (onBack ? onBack() : onSelectView('overview'))}
+                  aria-label="Voltar"
+                  title="Voltar"
+                  className="w-9 h-9 rounded-full bg-[#141414] hover:bg-[#1E1E1E] border border-[#2A2A2A] flex items-center justify-center text-zinc-200 hover:text-white transition shrink-0"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                </button>
+              )}
+              <span className="text-sm font-display font-bold text-white truncate">
+                {viewTitle}
+              </span>
+            </div>
 
           <div className="flex items-center gap-2 shrink-0">
             {/* Quick Admin Badge for authorized users */}
@@ -361,6 +381,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
               )}
             </div>
           </div>
+          </div>
         </header>
 
         {/* Content Container (padded bottom for fixed bottom bar) */}
@@ -419,7 +440,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
       {/* 3. BARRA DE NAVEGAÇÃO INFERIOR FIXA (MOBILE-FIRST - 5 ABAS COM BLUR) */}
       <nav
         aria-label="Navegação móvel"
-        className="fixed bottom-0 inset-x-0 z-40 bg-[#0A0A0A]/95 backdrop-blur-md border-t border-[#1F1F1F] py-1.5 px-2"
+        className="fixed bottom-0 inset-x-0 z-40 bg-[#0A0A0A]/95 backdrop-blur-md border-t border-[#1F1F1F] pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] px-2"
       >
         <div className="max-w-md mx-auto grid grid-cols-5 items-center">
           {/* Tab 1: Início */}

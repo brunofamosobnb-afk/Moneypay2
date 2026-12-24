@@ -570,6 +570,7 @@ interface AppContextValue {
   cryptoLoans: CryptoLoan[];
   referrals: ReferralRecord[];
   savePlatformWalletsConfig: (cfg: Omit<PlatformWalletsConfig, 'updatedBy' | 'updatedAt'>) => Promise<boolean>;
+  saveNetworkDepositAddress: (network: NetworkConfig, address: string) => Promise<{ ok: boolean; error?: string }>;
   savePlatformFeesConfig: (cfg: Omit<PlatformFeesConfig, 'updatedBy' | 'updatedAt'>) => Promise<boolean>;
   savePlatformEarnConfig: (cfg: Omit<PlatformEarnConfig, 'updatedBy' | 'updatedAt'>) => Promise<boolean>;
   uploadReceiptToCloudinary: (file: File, label?: string) => Promise<string>;
@@ -686,6 +687,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     bep20Address: '',
     erc20Address: '',
     solanaAddress: '',
+    networkAddresses: {},
     cryptoAddresses: {
       TRC20: '',
       BEP20: '',
@@ -1418,10 +1420,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             const euIban = d.euIban ?? d.ibanEur ?? '';
             const euBic = d.euBicSwift ?? d.bicEur ?? '';
             const euBank = d.euBankName ?? d.bankNameEur ?? '';
-            const trc20 = d.trc20Address ?? d.cryptoAddresses?.TRC20 ?? '';
-            const bep20 = d.bep20Address ?? d.cryptoAddresses?.BEP20 ?? '';
-            const erc20 = d.erc20Address ?? d.cryptoAddresses?.ERC20 ?? '';
-            const solana = d.solanaAddress ?? d.cryptoAddresses?.Solana ?? '';
+            const netMap: Record<string, string> = { ...(d.networkAddresses || {}) };
+            const trc20 = d.trc20Address ?? d.cryptoAddresses?.TRC20 ?? netMap.TRC20 ?? netMap.trc20 ?? '';
+            const bep20 = d.bep20Address ?? d.cryptoAddresses?.BEP20 ?? netMap.BEP20 ?? netMap.bep20 ?? '';
+            const erc20 = d.erc20Address ?? d.cryptoAddresses?.ERC20 ?? netMap.ERC20 ?? netMap.erc20 ?? '';
+            const solana = d.solanaAddress ?? d.cryptoAddresses?.Solana ?? netMap.SPL ?? netMap.sol ?? netMap.Solana ?? '';
+            if (trc20) {
+              netMap.trc20 = netMap.trc20 ?? trc20;
+              netMap.TRC20 = netMap.TRC20 ?? trc20;
+            }
+            if (bep20) {
+              netMap.bep20 = netMap.bep20 ?? bep20;
+              netMap.BEP20 = netMap.BEP20 ?? bep20;
+            }
+            if (erc20) {
+              netMap.erc20 = netMap.erc20 ?? erc20;
+              netMap.ERC20 = netMap.ERC20 ?? erc20;
+            }
+            if (solana) {
+              netMap.sol = netMap.sol ?? solana;
+              netMap.SPL = netMap.SPL ?? solana;
+              netMap.Solana = netMap.Solana ?? solana;
+            }
             setPlatformWallets({
               id: snap.id,
               visaCheckoutUrl: d.visaCheckoutUrl || '',
@@ -1445,6 +1465,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               bep20Address: bep20,
               erc20Address: erc20,
               solanaAddress: solana,
+              networkAddresses: netMap,
               cryptoAddresses: {
                 TRC20: trc20,
                 BEP20: bep20,
@@ -1454,6 +1475,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               updatedBy: d.updatedBy,
               updatedAt: d.updatedAt,
             });
+            setNetworks((prev) =>
+              prev.map((n) => {
+                const persisted = netMap[n.id] ?? netMap[n.code];
+                return persisted !== undefined ? { ...n, depositAddress: persisted } : n;
+              }),
+            );
           }
         },
         () => {},
@@ -7355,6 +7382,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             bep20Address: bep20,
             erc20Address: erc20,
             solanaAddress: solana,
+            networkAddresses: {
+              ...(platformWallets.networkAddresses || {}),
+              ...(cfg.networkAddresses || {}),
+              trc20,
+              TRC20: trc20,
+              bep20,
+              BEP20: bep20,
+              erc20,
+              ERC20: erc20,
+              sol: solana,
+              SPL: solana,
+              Solana: solana,
+            },
             cryptoAddresses: {
               TRC20: trc20,
               BEP20: bep20,
@@ -7374,7 +7414,90 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return false;
       }
     },
-    [isSuperAdmin, isActiveStaff, user, writeAuditLog, pushToast],
+    [isSuperAdmin, isActiveStaff, user, platformWallets.networkAddresses, writeAuditLog, pushToast],
+  );
+
+  const saveNetworkDepositAddress = useCallback(
+    async (network: NetworkConfig, address: string): Promise<{ ok: boolean; error?: string }> => {
+      if (!user || (!isSuperAdmin && !isActiveStaff && !hasPermission('manage_rates') && !hasPermission('manage_wallets'))) {
+        const msg = 'Sem permissão para guardar endereços de depósito.';
+        pushToast({ type: 'error', title: 'Acesso negado', description: msg });
+        return { ok: false, error: msg };
+      }
+      const cleanAddr = address.trim();
+      const codeUpper = network.code.toUpperCase();
+      const nextNetworkAddresses: Record<string, string> = {
+        ...(platformWallets.networkAddresses || {}),
+        [network.id]: cleanAddr,
+        [network.code]: cleanAddr,
+      };
+      const nextCryptoAddresses = {
+        TRC20: codeUpper === 'TRC20' ? cleanAddr : (platformWallets.cryptoAddresses?.TRC20 ?? platformWallets.trc20Address ?? ''),
+        BEP20: codeUpper === 'BEP20' ? cleanAddr : (platformWallets.cryptoAddresses?.BEP20 ?? platformWallets.bep20Address ?? ''),
+        ERC20: codeUpper === 'ERC20' ? cleanAddr : (platformWallets.cryptoAddresses?.ERC20 ?? platformWallets.erc20Address ?? ''),
+        Solana:
+          codeUpper === 'SPL' || codeUpper === 'SOLANA'
+            ? cleanAddr
+            : (platformWallets.cryptoAddresses?.Solana ?? platformWallets.solanaAddress ?? ''),
+      };
+      try {
+        await setDoc(
+          doc(db, 'platformSettings', 'wallets'),
+          {
+            id: 'wallets',
+            networkAddresses: nextNetworkAddresses,
+            cryptoAddresses: nextCryptoAddresses,
+            trc20Address: nextCryptoAddresses.TRC20,
+            bep20Address: nextCryptoAddresses.BEP20,
+            erc20Address: nextCryptoAddresses.ERC20,
+            solanaAddress: nextCryptoAddresses.Solana,
+            updatedBy: (user.email || user.uid).slice(0, 160),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true },
+        );
+
+        try {
+          await setDoc(
+            doc(db, 'networks', network.id),
+            { ...network, depositAddress: cleanAddr, updatedAt: serverTimestamp() },
+            { merge: true },
+          );
+        } catch {
+          // platformSettings/wallets remains authoritative
+        }
+
+        setPlatformWallets((prev) => ({
+          ...prev,
+          trc20Address: nextCryptoAddresses.TRC20,
+          bep20Address: nextCryptoAddresses.BEP20,
+          erc20Address: nextCryptoAddresses.ERC20,
+          solanaAddress: nextCryptoAddresses.Solana,
+          networkAddresses: nextNetworkAddresses,
+          cryptoAddresses: nextCryptoAddresses,
+        }));
+        setNetworks((prev) =>
+          prev.map((n) => (n.id === network.id ? { ...n, depositAddress: cleanAddr } : n)),
+        );
+        void writeAuditLog('UPDATE_NETWORK_ADDRESS', 'platformSettings/wallets', `${network.code}=${cleanAddr || '(vazio)'}`);
+        pushToast({
+          type: 'success',
+          title: 'Endereço guardado com sucesso!',
+          description: `${network.name} (${network.code}) atualizado de forma persistente.`,
+        });
+        return { ok: true };
+      } catch (err) {
+        const code = (err as { code?: string })?.code ? ` (${(err as { code?: string }).code})` : '';
+        const msg = err instanceof Error ? `${err.message}${code}` : 'Falha ao gravar endereço no Firestore.';
+        pushToast({
+          type: 'error',
+          title: 'Erro ao guardar endereço',
+          description: msg,
+        });
+        return { ok: false, error: msg };
+      }
+    },
+    [user, isSuperAdmin, isActiveStaff, hasPermission, platformWallets, writeAuditLog, pushToast],
   );
 
   const savePlatformFeesConfig = useCallback(
@@ -7876,7 +7999,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       disputeP2POrder, resolveP2PDispute, sendP2POrderMessage,
       lifestyleOrders, allLifestyleOrders, purchaseLifestyleItem, adminDeliverLifestyleOrder,
       earnSubscriptions, cryptoLoans, referrals,
-      savePlatformWalletsConfig, savePlatformFeesConfig, savePlatformEarnConfig, uploadReceiptToCloudinary,
+      savePlatformWalletsConfig, saveNetworkDepositAddress, savePlatformFeesConfig, savePlatformEarnConfig, uploadReceiptToCloudinary,
       setTransactionPin, verifyTransactionPin,
       subscribeEarn, redeemEarn, takeCryptoLoan, repayCryptoLoan,
       seedInitialConfigIfMissing,
@@ -7911,7 +8034,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       disputeP2POrder, resolveP2PDispute, sendP2POrderMessage,
       lifestyleOrders, allLifestyleOrders, purchaseLifestyleItem, adminDeliverLifestyleOrder,
       earnSubscriptions, cryptoLoans, referrals,
-      savePlatformWalletsConfig, savePlatformFeesConfig, savePlatformEarnConfig, uploadReceiptToCloudinary,
+      savePlatformWalletsConfig, saveNetworkDepositAddress, savePlatformFeesConfig, savePlatformEarnConfig, uploadReceiptToCloudinary,
       setTransactionPin, verifyTransactionPin,
       subscribeEarn, redeemEarn, takeCryptoLoan, repayCryptoLoan,
       seedInitialConfigIfMissing,

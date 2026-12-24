@@ -50,7 +50,7 @@ export const LandingView: React.FC<LandingViewProps> = ({ onOpenAuth }) => {
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-[#07111F] text-slate-900 dark:text-slate-100 transition-colors">
       {/* Top Bar */}
-      <header className="sticky top-0 z-40 bg-white/95 dark:bg-[#07111F]/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80">
+      <header className="sticky top-0 z-40 pt-[env(safe-area-inset-top)] bg-white/95 dark:bg-[#07111F]/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80">
         <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between gap-8">
           <a href="#top" className="whitespace-nowrap shrink-0">
             <BrandLogo />

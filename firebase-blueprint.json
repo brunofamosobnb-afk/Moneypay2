@@ -294,11 +294,28 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["name", "email", "role", "permissions", "active", "createdBy", "createdAt"]
+    },
+    "PlatformSettings": {
+      "title": "PlatformSettings",
+      "description": "Global platform wallets, network deposit addresses, fees, rates, and earn settings.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "networkAddresses": { "type": "object" },
+        "cryptoAddresses": { "type": "object" },
+        "trc20Address": { "type": "string", "maxLength": 140 },
+        "bep20Address": { "type": "string", "maxLength": 140 },
+        "erc20Address": { "type": "string", "maxLength": 140 },
+        "solanaAddress": { "type": "string", "maxLength": 140 },
+        "updatedBy": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      }
     }
   },
   "firestore": {
     "/config/exchange": { "schema": { "$ref": "#/entities/ExchangeConfig" }, "description": "Singleton exchange configuration." },
     "/config/bankDetails": { "schema": { "$ref": "#/entities/BankDetailsConfig" }, "description": "Provider bank transfer and SEPA details." },
+    "/platformSettings/{settingId}": { "schema": { "$ref": "#/entities/PlatformSettings" }, "description": "Platform wallets, network deposit addresses, fees, rates, and earn parameters." },
     "/integrations/{integrationId}": { "schema": { "$ref": "#/entities/Integration" }, "description": "External service integration configuration (no secrets stored)." },
     "/integrationLogs/{logId}": { "schema": { "type": "object" }, "description": "Immutable history log of integration configuration changes and connection tests." },
     "/blockchainWallets/{walletId}": { "schema": { "$ref": "#/entities/BlockchainWallet" }, "description": "Public deposit wallet configurations per crypto and network." },

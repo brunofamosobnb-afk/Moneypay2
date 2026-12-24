@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   CheckCircle2,
   Clock,
   Landmark,
@@ -13,7 +14,7 @@ import { EarnAsset, EarnPlanType, LoanCollateralAsset } from '../../types';
 import { CryptoLogo } from '../AssetLogos';
 import { formatDateTime } from '../../lib/format';
 
-export const EarnCreditView: React.FC = () => {
+export const EarnCreditView: React.FC<{ onBack?: () => void }> = ({ onBack }) => {
   const {
     profile,
     exchangeConfig,
@@ -134,7 +135,18 @@ export const EarnCreditView: React.FC = () => {
       {/* Header Banner */}
       <section className="rounded-2xl bg-[#0A192F] text-white p-6 lg:p-7 border border-slate-800 flex flex-wrap items-center justify-between gap-6">
         <div className="space-y-1.5 max-w-2xl">
-          <div className="flex items-center gap-2 text-emerald-400 text-xs font-semibold">
+          <div className="flex items-center gap-2.5 text-emerald-400 text-xs font-semibold">
+            {onBack && (
+              <button
+                type="button"
+                onClick={onBack}
+                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 border border-white/20 flex items-center justify-center text-white transition shrink-0"
+                aria-label="Voltar"
+                title="Voltar"
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+            )}
             <Landmark className="w-4 h-4" />
             <span>MONEY PAY Earn &amp; Crédito</span>
           </div>

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
+  ArrowLeft,
   CheckCircle2,
   Clock,
   FileText,
@@ -20,9 +21,10 @@ import { useLegalNav } from '../LegalDocumentsView';
 
 interface AccountSecurityViewProps {
   onNavigate?: (view: AppView) => void;
+  onBack?: () => void;
 }
 
-export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({ onNavigate }) => {
+export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({ onNavigate, onBack }) => {
   const {
     profile,
     user,
@@ -222,9 +224,22 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({ onNavi
       <div className="lg:col-span-7 space-y-6">
         {/* Profile Settings */}
         <section className="rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-6">
-          <h1 className="font-display text-lg font-bold text-[#0A192F] dark:text-white">
-            Perfil pessoal e preferências
-          </h1>
+          <div className="flex items-center gap-3">
+            {onBack && (
+              <button
+                type="button"
+                onClick={onBack}
+                className="w-9 h-9 rounded-full bg-slate-100 dark:bg-[#141414] hover:bg-slate-200 dark:hover:bg-[#1E1E1E] border border-slate-200 dark:border-[#2A2A2A] flex items-center justify-center text-slate-700 dark:text-zinc-200 transition shrink-0"
+                aria-label="Voltar"
+                title="Voltar"
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+            )}
+            <h1 className="font-display text-lg font-bold text-[#0A192F] dark:text-white">
+              Perfil pessoal e preferências
+            </h1>
+          </div>
           <form onSubmit={(e) => void handleSaveProfile(e)} className="mt-5 space-y-4">
             <div className="grid sm:grid-cols-2 gap-4">
               <div>

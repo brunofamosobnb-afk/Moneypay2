@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { collection, onSnapshot, orderBy, query } from 'firebase/firestore';
 import {
   AlertCircle,
+  ArrowLeft,
   Bot,
   CheckCircle2,
   ChevronDown,
@@ -104,7 +105,7 @@ function parseLegacyTicketThread(ticket: SupportTicket): ChatBubble[] {
   return bubbles;
 }
 
-export const SupportView: React.FC = () => {
+export const SupportView: React.FC<{ onBack?: () => void }> = ({ onBack }) => {
   const { profile, tickets, createSupportTicket, replyToSupportTicket } = useApp();
 
   const [supportTab, setSupportTab] = useState<'ai' | 'human'>('ai');
@@ -305,6 +306,23 @@ export const SupportView: React.FC = () => {
 
   return (
     <div className="space-y-5">
+      <div className="flex items-center gap-3">
+        {onBack && (
+          <button
+            type="button"
+            onClick={onBack}
+            className="w-9 h-9 rounded-full bg-slate-100 dark:bg-[#141414] hover:bg-slate-200 dark:hover:bg-[#1E1E1E] border border-slate-200 dark:border-[#2A2A2A] flex items-center justify-center text-slate-700 dark:text-zinc-200 transition shrink-0"
+            aria-label="Voltar"
+            title="Voltar"
+          >
+            <ArrowLeft className="w-4 h-4" />
+          </button>
+        )}
+        <h1 className="font-display text-xl sm:text-2xl font-bold text-[#0A192F] dark:text-white">
+          Suporte &amp; Apoio ao Cliente
+        </h1>
+      </div>
+
       {/* Top 2-Tab Bar — prominently visible above tickets and chat */}
       <div className="rounded-2xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-2 shadow-xs">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">

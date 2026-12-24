@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
   CheckCircle2,
   Copy,
@@ -35,6 +36,7 @@ import {
 
 interface CardViewProps {
   onNavigate: (view: AppView) => void;
+  onBack?: () => void;
 }
 
 const PRIORITY_ASSET_LABELS: Record<string, string> = {
@@ -48,7 +50,7 @@ const DEFAULT_PRIORITY = ['USDT', 'USDC', 'EUR', 'BTC'];
 
 type CardHistoryFilter = 'all' | 'authorized' | 'pending' | 'refunded' | 'declined';
 
-export const CardView: React.FC<CardViewProps> = ({ onNavigate }) => {
+export const CardView: React.FC<CardViewProps> = ({ onNavigate, onBack }) => {
   const {
     profile,
     environment,
@@ -274,13 +276,26 @@ export const CardView: React.FC<CardViewProps> = ({ onNavigate }) => {
     <div className="space-y-6">
       {/* Header & Card Type Selector */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div>
-          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
-            Cartão Cripto MONEY PAY
-          </h1>
-          <p className="text-sm text-zinc-400 mt-1">
-            Gaste diretamente do seu saldo cripto e fiduciário com liquidação instantânea em rede Visa.
-          </p>
+        <div className="flex items-start gap-3">
+          {onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              className="mt-0.5 w-9 h-9 rounded-full bg-[#141414] hover:bg-[#1E1E1E] border border-[#2A2A2A] flex items-center justify-center text-zinc-200 transition shrink-0"
+              aria-label="Voltar"
+              title="Voltar"
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </button>
+          )}
+          <div>
+            <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
+              Cartão Cripto MONEY PAY
+            </h1>
+            <p className="text-sm text-zinc-400 mt-1">
+              Gaste diretamente do seu saldo cripto e fiduciário com liquidação instantânea em rede Visa.
+            </p>
+          </div>
         </div>
 
         <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#141414] border border-[#262626] self-start">

@@ -32,6 +32,7 @@ import {
 
 interface DepositViewProps {
   onNavigate?: (view: AppView) => void;
+  onBack?: () => void;
 }
 
 type PayCurrency = 'EUR' | 'USD' | 'AOA';
@@ -52,7 +53,7 @@ function getSafeExternalUrl(raw?: string): string | null {
   }
 }
 
-export const DepositView: React.FC<DepositViewProps> = ({ onNavigate }) => {
+export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) => {
   const {
     user,
     profile,
@@ -96,7 +97,7 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate }) => {
   const [bankProofNote, setBankProofNote] = useState<string>('');
 
   // Crypto network state inside modal
-  const [selectedCryptoNet, setSelectedCryptoNet] = useState<CryptoDepositNetwork>('TRC20');
+  const [selectedCryptoNet, setSelectedCryptoNet] = useState<CryptoDepositNetwork | 'BTC'>('TRC20');
   const [cryptoTxid, setCryptoTxid] = useState<string>('');
   const [copiedCryptoAddr, setCopiedCryptoAddr] = useState<boolean>(false);
 
@@ -130,6 +131,14 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate }) => {
 
   const resolvedCryptoAddress = useMemo(() => {
     const norm = selectedCryptoNet === 'Solana' ? 'SPL' : selectedCryptoNet.toUpperCase();
+    const netMap = platformWallets.networkAddresses || {};
+    const fromNetMap =
+      netMap[selectedCryptoNet] ||
+      netMap[norm] ||
+      netMap[norm.toLowerCase()] ||
+      (norm === 'SPL' ? netMap.sol || netMap.Solana : undefined);
+    if (fromNetMap && fromNetMap.trim()) return fromNetMap.trim();
+
     const fromPlatform =
       norm === 'TRC20'
         ? platformWallets.trc20Address || platformWallets.cryptoAddresses?.TRC20
@@ -137,7 +146,9 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate }) => {
         ? platformWallets.bep20Address || platformWallets.cryptoAddresses?.BEP20
         : norm === 'ERC20'
         ? platformWallets.erc20Address || platformWallets.cryptoAddresses?.ERC20
-        : platformWallets.solanaAddress || platformWallets.cryptoAddresses?.Solana;
+        : norm === 'SPL'
+        ? platformWallets.solanaAddress || platformWallets.cryptoAddresses?.Solana
+        : '';
     if (fromPlatform && fromPlatform.trim()) return fromPlatform.trim();
 
     const fromBw = blockchainWallets.find(
@@ -174,14 +185,27 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate }) => {
     )?.depositAddress;
     if (anyBwAddr?.trim()) return anyBwAddr.trim();
 
+    const netMap = platformWallets.networkAddresses || {};
+    if (receiveAsset === 'BTC') {
+      const btcMapAddr = netMap.btc || netMap.BTC;
+      if (btcMapAddr?.trim()) return btcMapAddr.trim();
+    }
     if (receiveAsset === 'USDT' || receiveAsset === 'USDC') {
       const platformAddr =
+        netMap.TRC20 ||
+        netMap.trc20 ||
         platformWallets.trc20Address ||
         platformWallets.cryptoAddresses?.TRC20 ||
+        netMap.BEP20 ||
+        netMap.bep20 ||
         platformWallets.bep20Address ||
         platformWallets.cryptoAddresses?.BEP20 ||
+        netMap.ERC20 ||
+        netMap.erc20 ||
         platformWallets.erc20Address ||
         platformWallets.cryptoAddresses?.ERC20 ||
+        netMap.SPL ||
+        netMap.sol ||
         platformWallets.solanaAddress ||
         platformWallets.cryptoAddresses?.Solana;
       if (platformAddr?.trim()) return platformAddr.trim();
@@ -307,6 +331,11 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate }) => {
     if (selectedMethod === 'bank') {
       setBankSubRegion(payCurrency === 'AOA' ? 'angola' : 'europe');
     }
+    if (selectedMethod === 'crypto' && receiveAsset === 'BTC') {
+      setSelectedCryptoNet('BTC');
+    } else if (selectedMethod === 'crypto' && selectedCryptoNet === 'BTC') {
+      setSelectedCryptoNet('TRC20');
+    }
     setActiveModal(selectedMethod);
   };
 
@@ -404,7 +433,7 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate }) => {
       <div className="flex items-center justify-between pt-2 pb-1">
         <button
           type="button"
-          onClick={() => (onNavigate ? onNavigate('overview') : window.history.back())}
+          onClick={() => (onBack ? onBack() : onNavigate ? onNavigate('overview') : window.history.back())}
           className="w-10 h-10 rounded-full bg-[#141414] hover:bg-[#1C1C1C] border border-[#262626] flex items-center justify-center text-zinc-300 transition"
           aria-label="Voltar"
         >
@@ -663,14 +692,14 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate }) => {
       {/* ================================================================= */}
       {activeModal && (
         <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm p-0 sm:p-4"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm p-0 pt-[max(0.75rem,env(safe-area-inset-top))] sm:p-4"
           onClick={() => {
             setActiveModal(null);
             if (activeModal === 'card') setTransakWidgetUrl(null);
           }}
         >
           <div
-            className="w-full max-w-lg rounded-t-3xl sm:rounded-3xl bg-[#141414] border border-[#262626] shadow-2xl overflow-hidden p-6 space-y-5"
+            className="w-full max-w-lg max-h-full overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-[#141414] border border-[#262626] shadow-2xl p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:pb-6 space-y-5"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between pb-3 border-b border-[#202020]">
@@ -828,8 +857,8 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate }) => {
             {/* Modal Content: Crypto Multi-Network */}
             {activeModal === 'crypto' && (
               <div className="space-y-4 text-xs">
-                <div className="grid grid-cols-4 gap-1.5 p-1 rounded-xl bg-[#1A1A1A] border border-[#282828]">
-                  {(['TRC20', 'BEP20', 'ERC20', 'Solana'] as CryptoDepositNetwork[]).map((net) => (
+                <div className={`grid gap-1.5 p-1 rounded-xl bg-[#1A1A1A] border border-[#282828] ${receiveAsset === 'BTC' ? 'grid-cols-1' : 'grid-cols-4'}`}>
+                  {((receiveAsset === 'BTC' ? ['BTC'] : ['TRC20', 'BEP20', 'ERC20', 'Solana']) as (CryptoDepositNetwork | 'BTC')[]).map((net) => (
                     <button
                       key={net}
                       type="button"
@@ -838,7 +867,7 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate }) => {
                         selectedCryptoNet === net ? 'bg-white text-black shadow-sm' : 'text-zinc-400 hover:text-white'
                       }`}
                     >
-                      {net}
+                      {net === 'BTC' ? 'Bitcoin (BTC)' : net}
                     </button>
                   ))}
                 </div>

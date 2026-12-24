@@ -3,6 +3,7 @@ import { QRCodeSVG } from 'qrcode.react';
 import {
   AlertCircle,
   ArrowDownLeft,
+  ArrowLeft,
   ArrowUpRight,
   Camera,
   Check,
@@ -34,7 +35,7 @@ const PAY_CURRENCIES: { code: PayCurrency; label: string; isCrypto: boolean; fla
   { code: 'AOA', label: 'Kwanza Angolano (AOA)', isCrypto: false, flag: '🇦🇴' },
 ];
 
-export const PayView: React.FC = () => {
+export const PayView: React.FC<{ onBack?: () => void }> = ({ onBack }) => {
   const {
     profile,
     user,
@@ -328,7 +329,18 @@ export const PayView: React.FC = () => {
       {/* Header Banner */}
       <section className="rounded-2xl bg-[#121212] text-white p-6 lg:p-7 border border-[#242424] flex flex-wrap items-center justify-between gap-5 shadow-xl">
         <div className="space-y-1.5">
-          <div className="flex items-center gap-2 text-zinc-400 text-xs font-semibold">
+          <div className="flex items-center gap-2.5 text-zinc-400 text-xs font-semibold">
+            {onBack && (
+              <button
+                type="button"
+                onClick={onBack}
+                className="w-8 h-8 rounded-full bg-[#1C1C1C] hover:bg-[#262626] border border-[#2E2E2E] flex items-center justify-center text-zinc-200 transition shrink-0"
+                aria-label="Voltar"
+                title="Voltar"
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+            )}
             <QrCode className="w-4 h-4" />
             <span>MONEY PAY Pay · Transferência Instantânea Interna</span>
           </div>

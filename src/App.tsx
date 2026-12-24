@@ -32,11 +32,38 @@ import { ReferralsView } from './components/views/ReferralsView';
 function AppShell() {
   const { authReady, user, toasts, dismissToast, t } = useApp();
   const [activeView, setActiveView] = useState<AppView>('overview');
+  const [viewHistory, setViewHistory] = useState<AppView[]>([]);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<'login' | 'register'>('login');
   const [activeLegalDoc, setActiveLegalDoc] = useState<LegalDocId | null>(() =>
     typeof window !== 'undefined' ? resolveLegalDocFromPath(window.location.pathname) : null,
   );
+
+  const navigateTo = useCallback((nextView: AppView) => {
+    setActiveView((prev) => {
+      if (prev === nextView) return prev;
+      setViewHistory((hist) => [...hist.slice(-15), prev]);
+      return nextView;
+    });
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0 });
+    }
+  }, []);
+
+  const goBack = useCallback(() => {
+    setViewHistory((hist) => {
+      if (hist.length > 0) {
+        const target = hist[hist.length - 1];
+        setActiveView(target);
+        return hist.slice(0, -1);
+      }
+      setActiveView('overview');
+      return [];
+    });
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0 });
+    }
+  }, []);
 
   useEffect(() => {
     const onPopState = () => {
@@ -103,7 +130,7 @@ function AppShell() {
       {!user ? (
         <LandingView onOpenAuth={openAuth} />
       ) : !user.emailVerified ? (
-        <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-[#07111F] p-6">
+        <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-[#07111F] p-6 pt-[max(1.5rem,env(safe-area-inset-top))]">
           <div className="max-w-md w-full rounded-2xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-8 text-center space-y-4">
             <h1 className="font-display text-xl font-bold text-[#0A192F] dark:text-white">
               Confirma o teu email
@@ -120,23 +147,28 @@ function AppShell() {
           </div>
         </div>
       ) : (
-        <DashboardLayout activeView={activeView} onSelectView={setActiveView}>
-          {activeView === 'overview' && <OverviewView onNavigate={setActiveView} />}
-          {activeView === 'pay' && <PayView />}
-          {activeView === 'p2p' && <P2PMarketView />}
-          {activeView === 'lifestyle' && <LifestyleView />}
-          {activeView === 'earn' && <EarnCreditView />}
-          {activeView === 'referrals' && <ReferralsView />}
-          {activeView === 'buy' && <DepositView onNavigate={setActiveView} />}
-          {activeView === 'sell' && <SellCryptoView />}
-          {activeView === 'converter' && <ConverterView onNavigate={setActiveView} />}
-          {activeView === 'wallets' && <WalletsView onNavigate={setActiveView} />}
-          {activeView === 'card' && <CardView onNavigate={setActiveView} />}
-          {activeView === 'deposit' && <DepositView onNavigate={setActiveView} />}
-          {activeView === 'withdraw' && <WithdrawView />}
-          {activeView === 'security' && <AccountSecurityView onNavigate={setActiveView} />}
-          {activeView === 'support' && <SupportView />}
-          {activeView === 'admin' && <AdminView />}
+        <DashboardLayout
+          activeView={activeView}
+          onSelectView={navigateTo}
+          onBack={goBack}
+          canGoBack={activeView !== 'overview' || viewHistory.length > 0}
+        >
+          {activeView === 'overview' && <OverviewView onNavigate={navigateTo} />}
+          {activeView === 'pay' && <PayView onBack={goBack} />}
+          {activeView === 'p2p' && <P2PMarketView onBack={goBack} />}
+          {activeView === 'lifestyle' && <LifestyleView onBack={goBack} />}
+          {activeView === 'earn' && <EarnCreditView onBack={goBack} />}
+          {activeView === 'referrals' && <ReferralsView onBack={goBack} />}
+          {activeView === 'buy' && <DepositView onNavigate={navigateTo} onBack={goBack} />}
+          {activeView === 'sell' && <SellCryptoView onBack={goBack} />}
+          {activeView === 'converter' && <ConverterView onNavigate={navigateTo} onBack={goBack} />}
+          {activeView === 'wallets' && <WalletsView onNavigate={navigateTo} onBack={goBack} />}
+          {activeView === 'card' && <CardView onNavigate={navigateTo} onBack={goBack} />}
+          {activeView === 'deposit' && <DepositView onNavigate={navigateTo} onBack={goBack} />}
+          {activeView === 'withdraw' && <WithdrawView onBack={goBack} />}
+          {activeView === 'security' && <AccountSecurityView onNavigate={navigateTo} onBack={goBack} />}
+          {activeView === 'support' && <SupportView onBack={goBack} />}
+          {activeView === 'admin' && <AdminView onBack={goBack} />}
         </DashboardLayout>
       )}
 

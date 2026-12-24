@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   ArrowDownLeft,
+  ArrowLeft,
   ArrowLeftRight,
   ArrowUpRight,
   ChevronDown,
@@ -32,11 +33,12 @@ import {
 
 interface WalletsViewProps {
   onNavigate?: (view: AppView) => void;
+  onBack?: () => void;
 }
 
 const CRYPTO_CODES = new Set(['USDT', 'USDC', 'BTC', 'ETH', 'SOL', 'BNB', 'TRX', 'XRP']);
 
-export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
+export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate, onBack }) => {
   const {
     profile,
     exchangeConfig,
@@ -177,13 +179,26 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate }) => {
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div>
-          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
-            Carteira digital
-          </h1>
-          <p className="text-sm text-zinc-400 mt-1">
-            Cada moeda possui saldo disponível, saldo reservado e histórico totalmente independentes.
-          </p>
+        <div className="flex items-start gap-3">
+          {onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              className="mt-0.5 w-9 h-9 rounded-full bg-[#141414] hover:bg-[#1E1E1E] border border-[#2A2A2A] flex items-center justify-center text-zinc-200 transition shrink-0"
+              aria-label="Voltar"
+              title="Voltar"
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </button>
+          )}
+          <div>
+            <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
+              Carteira digital
+            </h1>
+            <p className="text-sm text-zinc-400 mt-1">
+              Cada moeda possui saldo disponível, saldo reservado e histórico totalmente independentes.
+            </p>
+          </div>
         </div>
 
         <button

@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
   Building2,
   CheckCircle2,
   Send,
@@ -22,7 +23,7 @@ import {
 
 type WithdrawTab = CryptoCode | 'EUR';
 
-export const WithdrawView: React.FC = () => {
+export const WithdrawView: React.FC<{ onBack?: () => void }> = ({ onBack }) => {
   const {
     profile,
     networks,
@@ -254,13 +255,26 @@ export const WithdrawView: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#0A192F] dark:text-white">
-          Levantar e enviar fundos
-        </h1>
-        <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-          Canais independentes para <strong className="text-[#0A192F] dark:text-white">USDT, USDC, BTC, ETH, SOL, BNB, TRX, XRP</strong> e <strong className="text-[#0A192F] dark:text-white">EUR (SEPA)</strong>.
-        </p>
+      <div className="flex items-start gap-3">
+        {onBack && (
+          <button
+            type="button"
+            onClick={onBack}
+            className="mt-0.5 w-9 h-9 rounded-full bg-slate-100 dark:bg-[#141414] hover:bg-slate-200 dark:hover:bg-[#1E1E1E] border border-slate-200 dark:border-[#2A2A2A] flex items-center justify-center text-slate-700 dark:text-zinc-200 transition shrink-0"
+            aria-label="Voltar"
+            title="Voltar"
+          >
+            <ArrowLeft className="w-4 h-4" />
+          </button>
+        )}
+        <div>
+          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#0A192F] dark:text-white">
+            Levantar e enviar fundos
+          </h1>
+          <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
+            Canais independentes para <strong className="text-[#0A192F] dark:text-white">USDT, USDC, BTC, ETH, SOL, BNB, TRX, XRP</strong> e <strong className="text-[#0A192F] dark:text-white">EUR (SEPA)</strong>.
+          </p>
+        </div>
       </div>
 
       {profile?.accountFrozen && <FrozenAccountBanner reason={profile.freezeReason} />}

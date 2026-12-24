@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowDown, CheckCircle2, ShieldAlert } from 'lucide-react';
+import { ArrowDown, ArrowLeft, CheckCircle2, ShieldAlert } from 'lucide-react';
 import { getWalletBalance, useApp } from '../../contexts/AppContext';
 import { CryptoCode, WalletCurrency } from '../../types';
 import { CryptoReceiveSelector } from '../CurrencySelector';
@@ -12,7 +12,7 @@ const PAYOUT_FIATS: { code: WalletCurrency; label: string; flag: string }[] = [
   { code: 'GBP', label: 'Libra esterlina', flag: '🇬🇧' },
 ];
 
-export const SellCryptoView: React.FC = () => {
+export const SellCryptoView: React.FC<{ onBack?: () => void }> = ({ onBack }) => {
   const { profile, exchangeConfig, environment, sellCryptoOrder } = useApp();
 
   const [cryptoCode, setCryptoCode] = useState<CryptoCode>('USDT');
@@ -56,13 +56,26 @@ export const SellCryptoView: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#0A192F] dark:text-white">
-          Vender criptomoedas
-        </h1>
-        <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-          Converte o saldo disponível de USDT, USDC ou ETH diretamente para as tuas carteiras internas em AOA, EUR, USD ou GBP.
-        </p>
+      <div className="flex items-start gap-3">
+        {onBack && (
+          <button
+            type="button"
+            onClick={onBack}
+            className="mt-0.5 w-9 h-9 rounded-full bg-slate-100 dark:bg-[#141414] hover:bg-slate-200 dark:hover:bg-[#1E1E1E] border border-slate-200 dark:border-[#2A2A2A] flex items-center justify-center text-slate-700 dark:text-zinc-200 transition shrink-0"
+            aria-label="Voltar"
+            title="Voltar"
+          >
+            <ArrowLeft className="w-4 h-4" />
+          </button>
+        )}
+        <div>
+          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#0A192F] dark:text-white">
+            Vender criptomoedas
+          </h1>
+          <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
+            Converte o saldo disponível de USDT, USDC ou ETH diretamente para as tuas carteiras internas em AOA, EUR, USD ou GBP.
+          </p>
+        </div>
       </div>
 
       {environment === 'production' && (

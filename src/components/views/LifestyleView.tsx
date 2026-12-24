@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   Check,
   CheckCircle2,
   Clock,
@@ -171,7 +172,7 @@ const LIFESTYLE_CATALOG: LifestyleCatalogItem[] = [
 
 const PAYMENT_CURRENCIES: LifestyleCurrency[] = ['USDT', 'USDC', 'EUR', 'AOA'];
 
-export const LifestyleView: React.FC = () => {
+export const LifestyleView: React.FC<{ onBack?: () => void }> = ({ onBack }) => {
   const {
     profile,
     exchangeConfig,
@@ -272,9 +273,22 @@ export const LifestyleView: React.FC = () => {
       <div className="rounded-2xl bg-gradient-to-br from-[#0A192F] via-[#0F2544] to-[#081528] p-6 lg:p-7 text-white border border-slate-800 shadow-lg">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
           <div className="space-y-2 max-w-2xl">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-md text-xs font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/25">
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>Loja Lifestyle — Débito Atómico via Ledger</span>
+            <div className="flex items-center gap-2.5">
+              {onBack && (
+                <button
+                  type="button"
+                  onClick={onBack}
+                  className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 border border-white/20 flex items-center justify-center text-white transition shrink-0"
+                  aria-label="Voltar"
+                  title="Voltar"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                </button>
+              )}
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-md text-xs font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/25">
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Loja Lifestyle — Débito Atómico via Ledger</span>
+              </div>
             </div>
             <h1 className="text-2xl lg:text-3xl font-display font-bold tracking-tight">
               Gift Cards &amp; eSIM Internacional

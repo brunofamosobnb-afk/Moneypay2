@@ -103,7 +103,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, initialMode = 'login
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs p-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))]">
       <div className="w-full max-w-md rounded-2xl bg-[#141414] border border-[#262626] overflow-hidden shadow-2xl text-white">
         <div className="flex items-center justify-between px-6 pt-6 pb-4 border-b border-[#222222]">
           <BrandLogo inverted />

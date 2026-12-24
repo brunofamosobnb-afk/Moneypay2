@@ -209,7 +209,7 @@ export const LegalDocModal: React.FC<LegalDocModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[80] flex items-center justify-center bg-black/85 backdrop-blur-xs p-3 sm:p-6"
+      className="fixed inset-0 z-[80] flex items-center justify-center bg-black/85 backdrop-blur-xs p-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:p-6"
       role="dialog"
       aria-modal="true"
       aria-labelledby="legal-modal-title"
@@ -335,8 +335,8 @@ export const LegalDocumentsView: React.FC<LegalDocumentsViewProps> = ({
   return (
     <div className="min-h-screen flex flex-col bg-black text-white">
       {/* Public Institutional Header */}
-      <header className="sticky top-0 z-30 h-16 bg-black/95 backdrop-blur-md border-b border-[#1E1E1E]">
-        <div className="max-w-5xl mx-auto h-full px-6 flex items-center justify-between gap-4">
+      <header className="sticky top-0 z-30 pt-[env(safe-area-inset-top)] bg-black/95 backdrop-blur-md border-b border-[#1E1E1E]">
+        <div className="max-w-5xl mx-auto h-16 px-6 flex items-center justify-between gap-4">
           <div className="flex items-center gap-4 min-w-0">
             <a
               href="/"

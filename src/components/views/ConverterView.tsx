@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowLeftRight, Repeat, ShieldAlert } from 'lucide-react';
+import { ArrowLeft, ArrowLeftRight, Repeat, ShieldAlert } from 'lucide-react';
 import { getWalletBalance, useApp } from '../../contexts/AppContext';
 import { AppView, CryptoCode, WalletCurrency } from '../../types';
 import { FEATURED_FIAT_CODES } from '../../lib/constants';
@@ -7,12 +7,13 @@ import { formatCrypto, formatFiat, getCrossRate } from '../../lib/format';
 
 interface ConverterViewProps {
   onNavigate: (view: AppView) => void;
+  onBack?: () => void;
 }
 
 const ALL_WALLETS: WalletCurrency[] = [...FEATURED_FIAT_CODES, 'USDT', 'USDC', 'ETH'];
 const isCrypto = (c: WalletCurrency) => c === 'USDT' || c === 'USDC' || c === 'ETH';
 
-export const ConverterView: React.FC<ConverterViewProps> = ({ onNavigate }) => {
+export const ConverterView: React.FC<ConverterViewProps> = ({ onNavigate, onBack }) => {
   const { profile, exchangeConfig, environment, executeUniversalConvert } = useApp();
   const [fromCurrency, setFromCurrency] = useState<WalletCurrency>('AOA');
   const [toCurrency, setToCurrency] = useState<WalletCurrency>('USDT');
@@ -62,13 +63,26 @@ export const ConverterView: React.FC<ConverterViewProps> = ({ onNavigate }) => {
 
   return (
     <div className="max-w-3xl mx-auto space-y-6">
-      <div>
-        <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
-          Conversor universal multi-ativo
-        </h1>
-        <p className="text-sm text-zinc-400 mt-1">
-          Converte entre AOA, EUR, USD, GBP, BRL, MZN, ZAR, CAD, CHF, CNY, JPY, USDT, USDC e ETH com transparência de taxa e cotação.
-        </p>
+      <div className="flex items-start gap-3">
+        {onBack && (
+          <button
+            type="button"
+            onClick={onBack}
+            className="mt-0.5 w-9 h-9 rounded-full bg-[#141414] hover:bg-[#1E1E1E] border border-[#2A2A2A] flex items-center justify-center text-zinc-200 transition shrink-0"
+            aria-label="Voltar"
+            title="Voltar"
+          >
+            <ArrowLeft className="w-4 h-4" />
+          </button>
+        )}
+        <div>
+          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
+            Conversor universal multi-ativo
+          </h1>
+          <p className="text-sm text-zinc-400 mt-1">
+            Converte entre AOA, EUR, USD, GBP, BRL, MZN, ZAR, CAD, CHF, CNY, JPY, USDT, USDC e ETH com transparência de taxa e cotação.
+          </p>
+        </div>
       </div>
 
       {environment === 'production' && (

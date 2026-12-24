@@ -21,6 +21,7 @@ import {
   YAxis,
 } from 'recharts';
 import {
+  ArrowLeft,
   Check,
   Download,
   ExternalLink,
@@ -28,6 +29,7 @@ import {
   KeyRound,
   Landmark,
   LifeBuoy,
+  Loader2,
   Lock,
   MessageSquare,
   Plus,
@@ -102,7 +104,7 @@ type AdminTab =
   | 'staff'
   | 'copilot';
 
-export const AdminView: React.FC = () => {
+export const AdminView: React.FC<{ onBack?: () => void }> = ({ onBack }) => {
   const {
     user,
     isAdmin,
@@ -131,6 +133,7 @@ export const AdminView: React.FC = () => {
     updateExchangeConfig,
     updatePlatformRates,
     savePlatformWalletsConfig,
+    saveNetworkDepositAddress,
     savePlatformFeesConfig,
     savePlatformEarnConfig,
     updateNetworkConfig,
@@ -212,6 +215,8 @@ export const AdminView: React.FC = () => {
   // Bank & SEPA Details state (no fake IBANs)
   const [bankForm, setBankForm] = useState<BankDetailsConfig>(bankDetails);
   const [networkAddrDraft, setNetworkAddrDraft] = useState<Record<string, string>>({});
+  const [savingNetId, setSavingNetId] = useState<string | null>(null);
+  const [netFeedback, setNetFeedback] = useState<Record<string, { ok: boolean; msg: string }>>({});
 
   // Platform Wallets, Fees & Earn Config state (platformSettings/wallets, fees, earn)
   const [walletsForm, setWalletsForm] = useState<PlatformWalletsConfig>(platformWallets);
@@ -344,6 +349,10 @@ export const AdminView: React.FC = () => {
   useEffect(() => {
     setWalletsForm(platformWallets);
   }, [platformWallets]);
+
+  useEffect(() => {
+    setBankForm(bankDetails);
+  }, [bankDetails]);
 
   useEffect(() => {
     setFeesForm(platformFees);
@@ -889,15 +898,28 @@ export const AdminView: React.FC = () => {
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="font-display text-2xl font-bold text-[#0A192F] dark:text-white">
-            Painel Master Admin
-          </h1>
-          <p className="text-xs text-slate-500 mt-0.5">
-            {isSuperAdmin
-              ? 'Super Administrador · Controlo total de câmbios, clientes, KYC, bancos, redes e equipa.'
-              : `Acesso de equipa: ${staffRole ? roleLabelPt(staffRole) : 'Funcionário'} · Apenas áreas autorizadas são exibidas.`}
-          </p>
+        <div className="flex items-start gap-3">
+          {onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              className="mt-0.5 w-9 h-9 rounded-full bg-[#141414] hover:bg-[#1E1E1E] border border-[#2A2A2A] flex items-center justify-center text-zinc-200 transition shrink-0"
+              aria-label="Voltar"
+              title="Voltar"
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </button>
+          )}
+          <div>
+            <h1 className="font-display text-2xl font-bold text-[#0A192F] dark:text-white">
+              Painel Master Admin
+            </h1>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {isSuperAdmin
+                ? 'Super Administrador · Controlo total de câmbios, clientes, KYC, bancos, redes e equipa.'
+                : `Acesso de equipa: ${staffRole ? roleLabelPt(staffRole) : 'Funcionário'} · Apenas áreas autorizadas são exibidas.`}
+            </p>
+          </div>
         </div>
         <button
           onClick={() => void refreshAdminData()}
@@ -1433,56 +1455,121 @@ export const AdminView: React.FC = () => {
             <div className="rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-6">
               <h2 className="font-display text-base font-semibold mb-1">Redes Blockchain e Endereços de Depósito</h2>
               <p className="text-xs text-slate-500 mb-4">
-                Deixar vazio até integrar custódia real. Quando preenchido, gera o QR Code oficial em Adicionar fundos.
+                Deixar vazio até integrar custódia real. Quando preenchido, gera o QR Code oficial em Compre criptomoedas / Adicionar fundos.
               </p>
               <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-                {networks.map((n: NetworkConfig) => (
-                  <div key={n.id} className="py-3 space-y-2">
-                    <div className="flex items-center justify-between gap-3">
-                      <div>
-                        <p className="font-semibold text-sm text-[#0A192F] dark:text-white">{n.name} ({n.code})</p>
-                        <p className="text-slate-500">
-                          Ativos: {(n.supportedAssets || ['USDT']).join(', ')} · {n.estimatedTime}
-                        </p>
-                      </div>
-                      <button
-                        disabled={!canManageRates}
-                        onClick={() => void updateNetworkConfig({ ...n, enabled: !n.enabled })}
-                        className={`px-3 py-1.5 rounded-lg font-medium transition disabled:opacity-50 ${
-                          n.enabled
-                            ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300'
-                            : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
-                        }`}
-                      >
-                        {n.enabled ? 'Ativa' : 'Desativada'}
-                      </button>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="text"
-                        value={networkAddrDraft[n.id] ?? n.depositAddress ?? ''}
-                        onChange={(e) => setNetworkAddrDraft({ ...networkAddrDraft, [n.id]: e.target.value })}
-                        placeholder={`Endereço real ${n.code} (vazio se não configurado)`}
-                        disabled={!canManageRates}
-                        className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#07111F] font-mono text-[11px] disabled:opacity-60"
-                      />
-                      {canManageRates && (
+                {networks.map((n: NetworkConfig) => {
+                  const codeUpper = n.code.toUpperCase();
+                  const savedAddr =
+                    platformWallets.networkAddresses?.[n.id] ??
+                    platformWallets.networkAddresses?.[n.code] ??
+                    (codeUpper === 'TRC20'
+                      ? platformWallets.trc20Address || platformWallets.cryptoAddresses?.TRC20
+                      : codeUpper === 'BEP20'
+                      ? platformWallets.bep20Address || platformWallets.cryptoAddresses?.BEP20
+                      : codeUpper === 'ERC20'
+                      ? platformWallets.erc20Address || platformWallets.cryptoAddresses?.ERC20
+                      : codeUpper === 'SPL' || codeUpper === 'SOLANA'
+                      ? platformWallets.solanaAddress || platformWallets.cryptoAddresses?.Solana
+                      : undefined) ??
+                    n.depositAddress ??
+                    '';
+                  const currentInputValue = networkAddrDraft[n.id] ?? savedAddr;
+                  const canEditAddresses = canManageRates || hasPermission('manage_wallets') || isSuperAdmin || isAdmin;
+                  const isSavingThis = savingNetId === n.id;
+                  const feedback = netFeedback[n.id];
+
+                  return (
+                    <div key={n.id} className="py-3 space-y-2">
+                      <div className="flex items-center justify-between gap-3">
+                        <div>
+                          <p className="font-semibold text-sm text-[#0A192F] dark:text-white">{n.name} ({n.code})</p>
+                          <p className="text-slate-500">
+                            Ativos: {(n.supportedAssets || ['USDT']).join(', ')} · {n.estimatedTime}
+                          </p>
+                        </div>
                         <button
-                          type="button"
-                          onClick={() =>
-                            void updateNetworkConfig({
-                              ...n,
-                              depositAddress: (networkAddrDraft[n.id] ?? n.depositAddress ?? '').trim(),
-                            })
-                          }
-                          className="px-3 py-1.5 rounded-lg bg-[#0A192F] dark:bg-emerald-600 text-white font-semibold whitespace-nowrap"
+                          disabled={!canEditAddresses}
+                          onClick={() => void updateNetworkConfig({ ...n, enabled: !n.enabled })}
+                          className={`px-3 py-1.5 rounded-lg font-medium transition disabled:opacity-50 ${
+                            n.enabled
+                              ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300'
+                              : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+                          }`}
                         >
-                          Guardar endereço
+                          {n.enabled ? 'Ativa' : 'Desativada'}
                         </button>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={currentInputValue}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setNetworkAddrDraft((prev) => ({ ...prev, [n.id]: val }));
+                            if (netFeedback[n.id]) {
+                              setNetFeedback((prev) => {
+                                const next = { ...prev };
+                                delete next[n.id];
+                                return next;
+                              });
+                            }
+                          }}
+                          placeholder={`Endereço real ${n.code} (vazio se não configurado)`}
+                          disabled={!canEditAddresses || isSavingThis}
+                          className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#07111F] font-mono text-[11px] disabled:opacity-60"
+                        />
+                        {canEditAddresses && (
+                          <button
+                            type="button"
+                            disabled={isSavingThis}
+                            onClick={async () => {
+                              const trimmed = currentInputValue.trim();
+                              setSavingNetId(n.id);
+                              setNetFeedback((prev) => {
+                                const next = { ...prev };
+                                delete next[n.id];
+                                return next;
+                              });
+                              try {
+                                const res = await saveNetworkDepositAddress(n, trimmed);
+                                if (res.ok) {
+                                  setNetworkAddrDraft((prev) => ({ ...prev, [n.id]: trimmed }));
+                                  setNetFeedback((prev) => ({
+                                    ...prev,
+                                    [n.id]: { ok: true, msg: 'Endereço guardado com sucesso!' },
+                                  }));
+                                } else {
+                                  setNetFeedback((prev) => ({
+                                    ...prev,
+                                    [n.id]: { ok: false, msg: res.error || 'Erro ao guardar endereço.' },
+                                  }));
+                                }
+                              } finally {
+                                setSavingNetId(null);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0A192F] dark:bg-emerald-600 hover:opacity-90 text-white font-semibold whitespace-nowrap disabled:opacity-60 transition"
+                          >
+                            {isSavingThis ? (
+                              <>
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                                <span>A guardar...</span>
+                              </>
+                            ) : (
+                              <span>Guardar endereço</span>
+                            )}
+                          </button>
+                        )}
+                      </div>
+                      {feedback && (
+                        <p className={`text-[11px] font-medium ${feedback.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-500'}`}>
+                          {feedback.msg}
+                        </p>
                       )}
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
 

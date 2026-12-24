@@ -1,9 +1,9 @@
 import React, { useState } from 'react';
-import { Check, Copy, Gift, Share2, Users } from 'lucide-react';
+import { ArrowLeft, Check, Copy, Gift, Share2, Users } from 'lucide-react';
 import { useApp } from '../../contexts/AppContext';
 import { formatDateTime } from '../../lib/format';
 
-export const ReferralsView: React.FC = () => {
+export const ReferralsView: React.FC<{ onBack?: () => void }> = ({ onBack }) => {
   const { profile, referrals, pushToast } = useApp();
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
@@ -41,7 +41,18 @@ export const ReferralsView: React.FC = () => {
       {/* Banner */}
       <section className="rounded-2xl bg-gradient-to-r from-[#161616] via-[#1C1C1C] to-[#141414] text-white p-6 lg:p-8 border border-[#262626] flex flex-wrap items-center justify-between gap-6">
         <div className="space-y-2 max-w-2xl">
-          <div className="flex items-center gap-2 text-zinc-300 text-xs font-semibold">
+          <div className="flex items-center gap-2.5 text-zinc-300 text-xs font-semibold">
+            {onBack && (
+              <button
+                type="button"
+                onClick={onBack}
+                className="w-8 h-8 rounded-full bg-[#222222] hover:bg-[#2C2C2C] border border-[#333333] flex items-center justify-center text-white transition shrink-0"
+                aria-label="Voltar"
+                title="Voltar"
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+            )}
             <Gift className="w-4 h-4 text-zinc-300" />
             <span>Programa de Afiliados MONEY PAY</span>
           </div>

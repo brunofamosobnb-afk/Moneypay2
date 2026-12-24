@@ -3,6 +3,7 @@ import { collection, onSnapshot, orderBy, query } from 'firebase/firestore';
 import {
   AlertTriangle,
   ArrowDownLeft,
+  ArrowLeft,
   ArrowUpRight,
   Check,
   CheckCircle2,
@@ -65,7 +66,7 @@ const LOCAL_PAYMENT_METHODS: {
 
 const AOA_BANKS = ['BAI', 'BFA', 'Banco Millennium Atlântico'];
 
-export const P2PMarketView: React.FC = () => {
+export const P2PMarketView: React.FC<{ onBack?: () => void }> = ({ onBack }) => {
   const {
     profile,
     user,
@@ -543,9 +544,22 @@ export const P2PMarketView: React.FC = () => {
       <div className="rounded-2xl bg-gradient-to-br from-[#0A192F] via-[#0E2442] to-[#081528] p-6 lg:p-7 text-white border border-slate-800 shadow-lg">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
           <div className="space-y-2 max-w-2xl">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-md text-xs font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/25">
-              <ShieldCheck className="w-3.5 h-3.5" />
-              <span>Escrow Automático Firestore + Ledger Imutável</span>
+            <div className="flex items-center gap-2.5">
+              {onBack && (
+                <button
+                  type="button"
+                  onClick={onBack}
+                  className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 border border-white/20 flex items-center justify-center text-white transition shrink-0"
+                  aria-label="Voltar"
+                  title="Voltar"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                </button>
+              )}
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-md text-xs font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/25">
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>Escrow Automático Firestore + Ledger Imutável</span>
+              </div>
             </div>
             <h1 className="text-2xl lg:text-3xl font-display font-bold tracking-tight">
               Mercado P2P — Compra e Venda Direta
@@ -1004,7 +1018,7 @@ export const P2PMarketView: React.FC = () => {
       {/* REAL-TIME ORDER ROOM                                              */}
       {/* ================================================================= */}
       {activeOrder && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-3 sm:p-6 overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:p-6 overflow-y-auto">
           <div className="bg-white dark:bg-[#0A192F] rounded-2xl border border-slate-200 dark:border-slate-800 max-w-4xl w-full p-5 sm:p-7 shadow-2xl space-y-5 max-h-[92vh] overflow-y-auto">
             {/* Order Header */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100 dark:border-slate-800">

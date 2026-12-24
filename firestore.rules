@@ -68,6 +68,21 @@ service cloud.firestore {
       return isActiveStaff();
     }
 
+    function isPlatformAdmin() {
+      return isBootstrappedAdmin()
+        || isSuperAdmin()
+        || (
+          isVerified() && adminDocExists()
+          && adminDocData().role in ['admin', 'super_admin']
+          && (!('active' in adminDocData()) || adminDocData().active == true)
+        )
+        || (
+          isVerified()
+          && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['admin', 'super_admin']
+        );
+    }
+
     function isOwner(uid) {
       return isVerified() && request.auth.uid == uid;
     }
@@ -1009,10 +1024,10 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // --- Platform Settings (Rates & Card Engine Spread, super admin writes only) ---
+    // --- Platform Settings (Wallets, Network Deposit Addresses, Fees, Earn & Card Engine Spread) ---
     match /platformSettings/{settingId} {
-      allow get, list: if isSignedIn();
-      allow write: if isBootstrappedAdmin();
+      allow get, list: if isSignedIn() || isPlatformAdmin();
+      allow write: if isValidId(settingId) && isPlatformAdmin();
     }
 
     // --- Antifraud & Sanctions Blocked Addresses ---

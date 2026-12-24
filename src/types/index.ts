@@ -880,6 +880,7 @@ export interface PlatformWalletsConfig {
   bep20Address?: string;
   erc20Address?: string;
   solanaAddress?: string;
+  networkAddresses?: Record<string, string>;
   cryptoAddresses: {
     TRC20: string;
     BEP20: string;
