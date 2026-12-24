@@ -1482,14 +1482,161 @@ app.post('/api/ai/admin-copilot', requireFirebaseAuth, async (req: Request, res:
   });
 });
 
+const TRANSAK_EVM_ADDRESS_RE = /^0x[a-fA-F0-9]{40}$/;
+const TRANSAK_TRON_ADDRESS_RE = /^T[1-9A-HJ-NP-Za-km-z]{33}$/;
+
+function pickValidTransakEvm(candidates: Array<unknown>): string {
+  for (const raw of candidates) {
+    const val = typeof raw === 'string' ? raw.trim() : '';
+    if (val && !TRANSAK_TRON_ADDRESS_RE.test(val) && TRANSAK_EVM_ADDRESS_RE.test(val)) {
+      return val;
+    }
+  }
+  return '';
+}
+
+function pickValidTransakBtc(candidates: Array<unknown>): string {
+  for (const raw of candidates) {
+    const val = typeof raw === 'string' ? raw.trim() : '';
+    if (val && !TRANSAK_TRON_ADDRESS_RE.test(val) && !TRANSAK_EVM_ADDRESS_RE.test(val)) {
+      return val;
+    }
+  }
+  return '';
+}
+
+async function fetchPlatformWalletsForTransak(authHeader?: string): Promise<{
+  bep20: string;
+  polygon: string;
+  btc: string;
+}> {
+  const empty = { bep20: '', polygon: '', btc: '' };
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return empty;
+
+  let projectId = process.env.FIREBASE_PROJECT_ID?.trim() || process.env.VITE_FIREBASE_PROJECT_ID?.trim() || '';
+  let databaseId = process.env.FIREBASE_DATABASE_ID?.trim() || process.env.VITE_FIREBASE_DATABASE_ID?.trim() || '';
+  try {
+    const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as {
+        projectId?: string;
+        firestoreDatabaseId?: string;
+      };
+      if (!projectId && cfg.projectId) projectId = cfg.projectId.trim();
+      if (!databaseId && cfg.firestoreDatabaseId) databaseId = cfg.firestoreDatabaseId.trim();
+    }
+  } catch {
+    // Use fallback below
+  }
+
+  const finalProjectId = projectId || 'waking-veld-qm2sj';
+  const finalDatabaseId = databaseId || 'ai-studio-71bce536-f7c7-45de-a434-a75306490956';
+
+  try {
+    const restUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      finalProjectId,
+    )}/databases/${encodeURIComponent(finalDatabaseId)}/documents/platformSettings/wallets`;
+    const docRes = await fetch(restUrl, {
+      headers: { Authorization: authHeader },
+    });
+    if (!docRes.ok) return empty;
+    const docJson = (await docRes.json().catch(() => ({}))) as {
+      fields?: Record<string, any>;
+    };
+    const fields = docJson.fields || {};
+    const netFields = fields.networkAddresses?.mapValue?.fields || {};
+    const cryptoFields = fields.cryptoAddresses?.mapValue?.fields || {};
+
+    return {
+      bep20: pickValidTransakEvm([
+        netFields.bep20?.stringValue,
+        netFields.BEP20?.stringValue,
+        netFields.bsc?.stringValue,
+        netFields.BSC?.stringValue,
+        fields.bep20Address?.stringValue,
+        cryptoFields.BEP20?.stringValue,
+      ]),
+      polygon: pickValidTransakEvm([
+        netFields.polygon?.stringValue,
+        netFields.POLYGON?.stringValue,
+        netFields.matic?.stringValue,
+        netFields.MATIC?.stringValue,
+        fields.polygonAddress?.stringValue,
+        cryptoFields.Polygon?.stringValue,
+        cryptoFields.POLYGON?.stringValue,
+      ]),
+      btc: pickValidTransakBtc([
+        netFields.btc?.stringValue,
+        netFields.BTC?.stringValue,
+        fields.btcAddress?.stringValue,
+      ]),
+    };
+  } catch {
+    return empty;
+  }
+}
+
 // POST /api/transak/create-session - Create Transak secure widget checkout session
 app.post('/api/transak/create-session', async (req: Request, res: Response) => {
   try {
-    const { uid, email, fiatCurrency, fiatAmount, cryptoCurrency, walletAddress } = req.body || {};
+    const { uid, email, fiatCurrency, fiatAmount, cryptoCurrency, network, walletAddress } = req.body || {};
 
-    if (!uid || !fiatAmount || !cryptoCurrency || !walletAddress) {
+    if (!uid || !fiatAmount || !cryptoCurrency) {
       res.status(400).json({ error: 'Parâmetros obrigatórios em falta.' });
       return;
+    }
+
+    const cryptoUpper = String(cryptoCurrency).trim().toUpperCase();
+    const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined;
+    const platformWallets = await fetchPlatformWalletsForTransak(authHeader);
+
+    let resolvedNetwork: 'bsc' | 'polygon' | 'mainnet' = 'bsc';
+    let resolvedWalletAddress = '';
+
+    if (cryptoUpper === 'BTC') {
+      resolvedNetwork = 'mainnet';
+      resolvedWalletAddress = pickValidTransakBtc([platformWallets.btc, walletAddress]);
+      if (!resolvedWalletAddress) {
+        res.status(400).json({ error: 'Endereço Bitcoin inválido ou não configurado em platformSettings/wallets.' });
+        return;
+      }
+    } else {
+      const reqNet = String(network || '').trim().toLowerCase();
+      resolvedNetwork = reqNet === 'polygon' || reqNet === 'matic' ? 'polygon' : 'bsc';
+
+      const clientEvmAddress = pickValidTransakEvm([walletAddress]);
+
+      if (resolvedNetwork === 'polygon') {
+        if (platformWallets.polygon) {
+          resolvedWalletAddress = platformWallets.polygon;
+        } else if (platformWallets.bep20) {
+          resolvedNetwork = 'bsc';
+          resolvedWalletAddress = platformWallets.bep20;
+        } else {
+          resolvedWalletAddress = clientEvmAddress;
+        }
+      } else {
+        if (platformWallets.bep20) {
+          resolvedWalletAddress = platformWallets.bep20;
+        } else if (platformWallets.polygon) {
+          resolvedNetwork = 'polygon';
+          resolvedWalletAddress = platformWallets.polygon;
+        } else {
+          resolvedWalletAddress = clientEvmAddress;
+        }
+      }
+
+      if (
+        !resolvedWalletAddress ||
+        TRANSAK_TRON_ADDRESS_RE.test(resolvedWalletAddress) ||
+        !TRANSAK_EVM_ADDRESS_RE.test(resolvedWalletAddress)
+      ) {
+        res.status(400).json({
+          error:
+            'Endereço EVM (0x...) BEP20/Polygon inválido ou não configurado em platformSettings/wallets. Endereços TRON (T...) não são compatíveis com a rede selecionada.',
+        });
+        return;
+      }
     }
 
     const apiKey = process.env.VITE_TRANSAK_API_KEY;
@@ -1542,8 +1689,10 @@ app.post('/api/transak/create-session', async (req: Request, res: Response) => {
           referrerDomain: hostHeader || 'usemoneypay.site',
           fiatCurrency: normalizedFiat,
           fiatAmount: Number(fiatAmount),
-          cryptoCurrency,
-          walletAddress,
+          cryptoCurrency: cryptoUpper,
+          network: resolvedNetwork,
+          walletAddress: resolvedWalletAddress,
+          disableWalletAddressForm: true,
           email: email || undefined,
           partnerCustomerId: uid,
           defaultPaymentMethod: 'credit_debit_card',
@@ -1563,7 +1712,11 @@ app.post('/api/transak/create-session', async (req: Request, res: Response) => {
       return;
     }
 
-    res.status(200).json({ widgetUrl });
+    res.status(200).json({
+      widgetUrl,
+      network: resolvedNetwork,
+      walletAddress: resolvedWalletAddress,
+    });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Erro interno no servidor.';
     res.status(500).json({ error: message });

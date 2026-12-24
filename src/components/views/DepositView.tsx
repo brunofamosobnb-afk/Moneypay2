@@ -39,6 +39,9 @@ type PayCurrency = 'EUR' | 'USD' | 'AOA';
 type ReceiveAsset = 'USDT' | 'USDC' | 'BTC';
 type PaymentMethodType = 'card' | 'crypto' | 'bank';
 
+const EVM_ADDRESS_RE = /^0x[a-fA-F0-9]{40}$/;
+const TRON_ADDRESS_RE = /^T[1-9A-HJ-NP-Za-km-z]{33}$/;
+
 function getSafeExternalUrl(raw?: string): string | null {
   const trimmed = (raw || '').trim();
   if (!trimmed) return null;
@@ -169,67 +172,115 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
     return (fromNet || '').trim();
   }, [selectedCryptoNet, receiveAsset, platformWallets, blockchainWallets, networks]);
 
-  const resolvedTransakWalletAddress = useMemo(() => {
-    const userDepositAddr = depositAddresses.find(
-      (d) => d.asset === receiveAsset && d.status === 'active' && d.address?.trim(),
-    )?.address;
-    if (userDepositAddr?.trim()) return userDepositAddr.trim();
-
-    const enabledBwAddr = blockchainWallets.find(
-      (w) => w.asset === receiveAsset && w.enabled && w.depositAddress?.trim(),
-    )?.depositAddress;
-    if (enabledBwAddr?.trim()) return enabledBwAddr.trim();
-
-    const anyBwAddr = blockchainWallets.find(
-      (w) => w.asset === receiveAsset && w.depositAddress?.trim(),
-    )?.depositAddress;
-    if (anyBwAddr?.trim()) return anyBwAddr.trim();
-
+  const resolvedTransakTarget = useMemo<{
+    network: 'bsc' | 'polygon' | 'mainnet';
+    networkLabel: string;
+    walletAddress: string;
+  }>(() => {
     const netMap = platformWallets.networkAddresses || {};
+    const pickEvm = (candidates: Array<string | undefined>): string => {
+      for (const raw of candidates) {
+        const trimmed = (raw || '').trim();
+        if (trimmed && !TRON_ADDRESS_RE.test(trimmed) && EVM_ADDRESS_RE.test(trimmed)) {
+          return trimmed;
+        }
+      }
+      return '';
+    };
+
     if (receiveAsset === 'BTC') {
-      const btcMapAddr = netMap.btc || netMap.BTC;
-      if (btcMapAddr?.trim()) return btcMapAddr.trim();
-    }
-    if (receiveAsset === 'USDT' || receiveAsset === 'USDC') {
-      const platformAddr =
-        netMap.TRC20 ||
-        netMap.trc20 ||
-        platformWallets.trc20Address ||
-        platformWallets.cryptoAddresses?.TRC20 ||
-        netMap.BEP20 ||
-        netMap.bep20 ||
-        platformWallets.bep20Address ||
-        platformWallets.cryptoAddresses?.BEP20 ||
-        netMap.ERC20 ||
-        netMap.erc20 ||
-        platformWallets.erc20Address ||
-        platformWallets.cryptoAddresses?.ERC20 ||
-        netMap.SPL ||
-        netMap.sol ||
-        platformWallets.solanaAddress ||
-        platformWallets.cryptoAddresses?.Solana;
-      if (platformAddr?.trim()) return platformAddr.trim();
+      const btcCandidates = [
+        netMap.btc,
+        netMap.BTC,
+        networks.find((n) => n.enabled && (n.id === 'btc' || n.code.toUpperCase() === 'BTC'))?.depositAddress,
+        blockchainWallets.find((w) => w.asset === 'BTC' && w.enabled)?.depositAddress,
+        blockchainWallets.find((w) => w.asset === 'BTC')?.depositAddress,
+        depositAddresses.find((d) => d.asset === 'BTC' && d.status === 'active')?.address,
+        custodyWallets.find((v) => v.active && v.asset === 'BTC')?.publicAddress,
+        savedWallets.find((w) => w.asset === 'BTC')?.address,
+      ];
+      const btcAddr =
+        btcCandidates
+          .map((c) => (c || '').trim())
+          .find((c) => Boolean(c) && !TRON_ADDRESS_RE.test(c) && !EVM_ADDRESS_RE.test(c)) || '';
+      return {
+        network: 'mainnet',
+        networkLabel: 'Bitcoin',
+        walletAddress: btcAddr,
+      };
     }
 
-    const netAddr = networks.find(
-      (n) =>
-        n.enabled &&
-        n.depositAddress?.trim() &&
-        (!n.supportedAssets || n.supportedAssets.includes(receiveAsset)),
-    )?.depositAddress;
-    if (netAddr?.trim()) return netAddr.trim();
+    // For USDT / USDC via Transak Card Checkout: use low-fee EVM network (bsc first, polygon fallback).
+    // Never pick a TRON (T...) address for EVM checkout.
+    const bep20Addr = pickEvm([
+      netMap.bep20,
+      netMap.BEP20,
+      netMap.bsc,
+      netMap.BSC,
+      platformWallets.bep20Address,
+      platformWallets.cryptoAddresses?.BEP20,
+      networks.find((n) => n.enabled && (n.id === 'bep20' || n.code.toUpperCase() === 'BEP20'))?.depositAddress,
+      networks.find((n) => n.id === 'bep20' || n.code.toUpperCase() === 'BEP20')?.depositAddress,
+      blockchainWallets.find(
+        (w) => w.asset === receiveAsset && ['BEP20', 'BSC'].includes(w.networkCode.toUpperCase()) && w.enabled,
+      )?.depositAddress,
+      blockchainWallets.find(
+        (w) => w.asset === receiveAsset && ['BEP20', 'BSC'].includes(w.networkCode.toUpperCase()),
+      )?.depositAddress,
+      depositAddresses.find(
+        (d) => d.asset === receiveAsset && d.status === 'active' && ['BEP20', 'BSC'].includes((d.networkCode || '').toUpperCase()),
+      )?.address,
+      custodyWallets.find(
+        (v) => v.active && v.asset === receiveAsset && ['BEP20', 'BSC'].includes((v.networkCode || '').toUpperCase()),
+      )?.publicAddress,
+      savedWallets.find(
+        (w) => (!w.asset || w.asset === receiveAsset) && ['BEP20', 'BSC'].includes((w.networkCode || '').toUpperCase()),
+      )?.address,
+    ]);
+    if (bep20Addr) {
+      return {
+        network: 'bsc',
+        networkLabel: 'BEP20 (BSC)',
+        walletAddress: bep20Addr,
+      };
+    }
 
-    const vaultAddr = custodyWallets.find(
-      (v) => v.active && v.asset === receiveAsset && v.publicAddress?.trim(),
-    )?.publicAddress;
-    if (vaultAddr?.trim()) return vaultAddr.trim();
+    const polygonAddr = pickEvm([
+      netMap.polygon,
+      netMap.POLYGON,
+      netMap.matic,
+      netMap.MATIC,
+      networks.find((n) => n.enabled && (n.id === 'polygon' || n.code.toUpperCase() === 'POLYGON'))?.depositAddress,
+      networks.find((n) => n.id === 'polygon' || n.code.toUpperCase() === 'POLYGON')?.depositAddress,
+      blockchainWallets.find(
+        (w) => w.asset === receiveAsset && ['POLYGON', 'MATIC'].includes(w.networkCode.toUpperCase()) && w.enabled,
+      )?.depositAddress,
+      blockchainWallets.find(
+        (w) => w.asset === receiveAsset && ['POLYGON', 'MATIC'].includes(w.networkCode.toUpperCase()),
+      )?.depositAddress,
+      depositAddresses.find(
+        (d) => d.asset === receiveAsset && d.status === 'active' && ['POLYGON', 'MATIC'].includes((d.networkCode || '').toUpperCase()),
+      )?.address,
+      custodyWallets.find(
+        (v) => v.active && v.asset === receiveAsset && ['POLYGON', 'MATIC'].includes((v.networkCode || '').toUpperCase()),
+      )?.publicAddress,
+      savedWallets.find(
+        (w) => (!w.asset || w.asset === receiveAsset) && ['POLYGON', 'MATIC'].includes((w.networkCode || '').toUpperCase()),
+      )?.address,
+    ]);
+    if (polygonAddr) {
+      return {
+        network: 'polygon',
+        networkLabel: 'Polygon',
+        walletAddress: polygonAddr,
+      };
+    }
 
-    const savedAddr = savedWallets.find(
-      (w) => (!w.asset || w.asset === receiveAsset) && w.address?.trim(),
-    )?.address;
-    if (savedAddr?.trim()) return savedAddr.trim();
-
-    return '';
+    return {
+      network: 'bsc',
+      networkLabel: 'BEP20 (BSC)',
+      walletAddress: '',
+    };
   }, [
     receiveAsset,
     depositAddresses,
@@ -250,10 +301,15 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
       return;
     }
 
-    if (!resolvedTransakWalletAddress) {
-      const msg = `Endereço de carteira para ${receiveAsset} não configurado. Configure o endereço no Painel Admin ou guarde uma carteira nas suas definições.`;
+    const { network: transakNetwork, walletAddress } = resolvedTransakTarget;
+
+    if (!walletAddress || (receiveAsset !== 'BTC' && !EVM_ADDRESS_RE.test(walletAddress))) {
+      const msg =
+        receiveAsset === 'BTC'
+          ? 'Endereço Bitcoin não configurado. Configure o endereço BTC em Redes Blockchain no Painel Admin.'
+          : `Endereço BEP20/Polygon (0x...) não configurado no Painel Admin para compras de ${receiveAsset} por cartão. Configure a rede BEP20 (BSC) ou Polygon em Redes Blockchain.`;
       setTransakError(msg);
-      pushToast({ type: 'error', title: 'Carteira de destino em falta', description: msg });
+      pushToast({ type: 'error', title: 'Carteira EVM de destino em falta', description: msg });
       return;
     }
 
@@ -266,11 +322,13 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
           ? Number((numericPay * payToUsdRate).toFixed(2))
           : Number(numericPay.toFixed(2));
       const fiatCurrencyForSession = payCurrency === 'AOA' ? 'USD' : payCurrency;
+      const idToken = await user.getIdToken().catch(() => undefined);
 
       const response = await fetch('/api/transak/create-session', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
         },
         body: JSON.stringify({
           uid: user.uid,
@@ -278,7 +336,9 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
           fiatCurrency: fiatCurrencyForSession,
           fiatAmount: fiatAmountForSession,
           cryptoCurrency: receiveAsset,
-          walletAddress: resolvedTransakWalletAddress,
+          network: transakNetwork,
+          walletAddress,
+          disableWalletAddressForm: true,
         }),
       });
 
@@ -737,7 +797,7 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
                   <span className="flex items-center gap-2 text-zinc-400">
                     <Lock className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                     <span>
-                      {numericPay.toFixed(2)} {payCurrency} → {receiveAsset}
+                      {numericPay.toFixed(2)} {payCurrency} → {receiveAsset} ({resolvedTransakTarget.networkLabel})
                     </span>
                   </span>
                   <a
