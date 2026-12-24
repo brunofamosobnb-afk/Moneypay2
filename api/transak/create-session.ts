@@ -14,37 +14,46 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     const apiKey = process.env.VITE_TRANSAK_API_KEY;
     const apiSecret = process.env.TRANSAK_API_SECRET;
-    const isProd = process.env.VITE_TRANSAK_ENV === 'PRODUCTION';
-    const baseUrl = isProd ? 'https://transak.com' : 'https://transak.com';
+    const isProd = String(process.env.VITE_TRANSAK_ENV || 'STAGING').toUpperCase() === 'PRODUCTION';
+    const apiBaseUrl = isProd ? 'https://api.transak.com' : 'https://api-stg.transak.com';
+    const gatewayBaseUrl = isProd ? 'https://api-gateway.transak.com' : 'https://api-gateway-stg.transak.com';
 
     if (!apiKey || !apiSecret) {
-      return res.status(500).json({ error: 'Credenciais Transak não configuradas na Vercel.' });
+      return res.status(500).json({ error: 'Credenciais Transak não configuradas no servidor.' });
     }
 
-    const tokenRes = await fetch(`${baseUrl}/partners/api/v2/refresh-token`, {
+    const tokenRes = await fetch(`${apiBaseUrl}/partners/api/v2/refresh-token`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        'x-api-key': apiKey,
         'api-secret': apiSecret,
       },
       body: JSON.stringify({ apiKey }),
     });
 
-    const tokenData = await tokenRes.json();
+    const tokenData = await tokenRes.json().catch(() => ({}));
     const accessToken = tokenData?.data?.accessToken;
 
-    if (!accessToken) {
+    if (!tokenRes.ok || !accessToken) {
       return res.status(502).json({ error: 'Falha ao autenticar na Transak.', details: tokenData });
     }
 
     const normalizedFiat = fiatCurrency === 'AOA' ? 'USD' : (fiatCurrency || 'USD');
+    const forwardedIp = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
 
-    const widgetRes = await fetch(`${baseUrl}/api/v2/gateway/create-widget-url`, {
+    const widgetHeaders: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'access-token': accessToken,
+      'x-api-key': apiKey,
+    };
+    if (forwardedIp) {
+      widgetHeaders['x-user-ip'] = forwardedIp;
+    }
+
+    const widgetRes = await fetch(`${gatewayBaseUrl}/api/v2/auth/session`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'access-token': accessToken,
-      },
+      headers: widgetHeaders,
       body: JSON.stringify({
         widgetParams: {
           apiKey,
@@ -61,10 +70,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }),
     });
 
-    const widgetData = await widgetRes.json();
+    const widgetData = await widgetRes.json().catch(() => ({}));
     const widgetUrl = widgetData?.data?.widgetUrl || widgetData?.widgetUrl;
 
-    if (!widgetUrl) {
+    if (!widgetRes.ok || !widgetUrl) {
       return res.status(502).json({ error: 'Falha ao gerar URL do checkout.', details: widgetData });
     }
 

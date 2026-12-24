@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
+  AlertCircle,
   ArrowLeft,
   Building2,
   Check,
@@ -10,10 +11,9 @@ import {
   CreditCard,
   ExternalLink,
   HelpCircle,
+  Loader2,
   Lock,
   QrCode,
-  ShieldCheck,
-  Upload,
   X,
 } from 'lucide-react';
 import { useApp } from '../../contexts/AppContext';
@@ -54,6 +54,11 @@ function getSafeExternalUrl(raw?: string): string | null {
 
 export const DepositView: React.FC<DepositViewProps> = ({ onNavigate }) => {
   const {
+    user,
+    profile,
+    depositAddresses,
+    savedWallets,
+    custodyWallets,
     platformWallets,
     bankDetails,
     blockchainWallets,
@@ -77,11 +82,14 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate }) => {
   const [uploading, setUploading] = useState<boolean>(false);
   const [lastTx, setLastTx] = useState<TransactionRecord | null>(null);
 
-  // Card form state (PCI-DSS compliant: only last 4 and brand stored)
-  const [cardNumber, setCardNumber] = useState<string>('');
-  const [cardExpiry, setCardExpiry] = useState<string>('');
-  const [cardCvv, setCardCvv] = useState<string>('');
-  const [cardHolder, setCardHolder] = useState<string>('');
+  // Transak Card Checkout Session state
+  const [cardSessionLoading, setCardSessionLoading] = useState<boolean>(false);
+  const [transakWidgetUrl, setTransakWidgetUrl] = useState<string | null>(null);
+  const [transakError, setTransakError] = useState<string | null>(null);
+  const transakEnv =
+    String(import.meta.env.VITE_TRANSAK_ENV || 'STAGING').toUpperCase() === 'PRODUCTION'
+      ? 'PRODUCTION'
+      : 'STAGING';
 
   // Bank Transfer state inside modal
   const [bankSubRegion, setBankSubRegion] = useState<'angola' | 'europe'>('europe');
@@ -150,11 +158,152 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate }) => {
     return (fromNet || '').trim();
   }, [selectedCryptoNet, receiveAsset, platformWallets, blockchainWallets, networks]);
 
-  const handleContinue = () => {
+  const resolvedTransakWalletAddress = useMemo(() => {
+    const userDepositAddr = depositAddresses.find(
+      (d) => d.asset === receiveAsset && d.status === 'active' && d.address?.trim(),
+    )?.address;
+    if (userDepositAddr?.trim()) return userDepositAddr.trim();
+
+    const enabledBwAddr = blockchainWallets.find(
+      (w) => w.asset === receiveAsset && w.enabled && w.depositAddress?.trim(),
+    )?.depositAddress;
+    if (enabledBwAddr?.trim()) return enabledBwAddr.trim();
+
+    const anyBwAddr = blockchainWallets.find(
+      (w) => w.asset === receiveAsset && w.depositAddress?.trim(),
+    )?.depositAddress;
+    if (anyBwAddr?.trim()) return anyBwAddr.trim();
+
+    if (receiveAsset === 'USDT' || receiveAsset === 'USDC') {
+      const platformAddr =
+        platformWallets.trc20Address ||
+        platformWallets.cryptoAddresses?.TRC20 ||
+        platformWallets.bep20Address ||
+        platformWallets.cryptoAddresses?.BEP20 ||
+        platformWallets.erc20Address ||
+        platformWallets.cryptoAddresses?.ERC20 ||
+        platformWallets.solanaAddress ||
+        platformWallets.cryptoAddresses?.Solana;
+      if (platformAddr?.trim()) return platformAddr.trim();
+    }
+
+    const netAddr = networks.find(
+      (n) =>
+        n.enabled &&
+        n.depositAddress?.trim() &&
+        (!n.supportedAssets || n.supportedAssets.includes(receiveAsset)),
+    )?.depositAddress;
+    if (netAddr?.trim()) return netAddr.trim();
+
+    const vaultAddr = custodyWallets.find(
+      (v) => v.active && v.asset === receiveAsset && v.publicAddress?.trim(),
+    )?.publicAddress;
+    if (vaultAddr?.trim()) return vaultAddr.trim();
+
+    const savedAddr = savedWallets.find(
+      (w) => (!w.asset || w.asset === receiveAsset) && w.address?.trim(),
+    )?.address;
+    if (savedAddr?.trim()) return savedAddr.trim();
+
+    return '';
+  }, [
+    receiveAsset,
+    depositAddresses,
+    blockchainWallets,
+    platformWallets,
+    networks,
+    custodyWallets,
+    savedWallets,
+  ]);
+
+  const startTransakCardCheckout = async () => {
+    if (cardSessionLoading) return;
+
+    if (!user?.uid) {
+      const msg = 'Inicie sessão na sua conta para continuar com a compra por cartão.';
+      setTransakError(msg);
+      pushToast({ type: 'error', title: 'Sessão necessária', description: msg });
+      return;
+    }
+
+    if (!resolvedTransakWalletAddress) {
+      const msg = `Endereço de carteira para ${receiveAsset} não configurado. Configure o endereço no Painel Admin ou guarde uma carteira nas suas definições.`;
+      setTransakError(msg);
+      pushToast({ type: 'error', title: 'Carteira de destino em falta', description: msg });
+      return;
+    }
+
+    setTransakError(null);
+    setCardSessionLoading(true);
+
+    try {
+      const fiatAmountForSession =
+        payCurrency === 'AOA'
+          ? Number((numericPay * payToUsdRate).toFixed(2))
+          : Number(numericPay.toFixed(2));
+      const fiatCurrencyForSession = payCurrency === 'AOA' ? 'USD' : payCurrency;
+
+      const response = await fetch('/api/transak/create-session', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          uid: user.uid,
+          email: user.email || profile?.email || undefined,
+          fiatCurrency: fiatCurrencyForSession,
+          fiatAmount: fiatAmountForSession,
+          cryptoCurrency: receiveAsset,
+          walletAddress: resolvedTransakWalletAddress,
+        }),
+      });
+
+      const payload = (await response.json().catch(() => ({}))) as {
+        widgetUrl?: string;
+        error?: string;
+      };
+
+      if (!response.ok) {
+        throw new Error(payload?.error || `Falha no servidor ao iniciar checkout (${response.status}).`);
+      }
+
+      const safeUrl = getSafeExternalUrl(payload?.widgetUrl);
+      if (!safeUrl) {
+        throw new Error('A API não devolveu uma URL segura válida para o checkout Transak.');
+      }
+
+      setTransakWidgetUrl(safeUrl);
+      setActiveModal('card');
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Não foi possível iniciar o checkout por cartão. Tente novamente.';
+      setTransakError(msg);
+      pushToast({
+        type: 'error',
+        title: 'Erro ao iniciar checkout com cartão',
+        description: msg,
+      });
+    } finally {
+      setCardSessionLoading(false);
+    }
+  };
+
+  const handleContinue = async () => {
+    if (cardSessionLoading) return;
+    setTransakError(null);
+
     if (numericPay <= 0) {
       pushToast({ type: 'warning', title: 'Insira um valor válido para continuar.' });
       return;
     }
+
+    if (selectedMethod === 'card') {
+      await startTransakCardCheckout();
+      return;
+    }
+
     if (selectedMethod === 'bank') {
       setBankSubRegion(payCurrency === 'AOA' ? 'angola' : 'europe');
     }
@@ -170,75 +319,6 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate }) => {
     }
     setReceiptFile(file);
     setReceiptPreview(URL.createObjectURL(file));
-  };
-
-  const formatCardNumberInput = (val: string) => {
-    const digits = val.replace(/\D/g, '').slice(0, 16);
-    return digits.replace(/(\d{4})(?=\d)/g, '$1 ');
-  };
-
-  const detectCardBrand = (num: string): 'Visa' | 'Mastercard' | 'Cartão' => {
-    const clean = num.replace(/\D/g, '');
-    if (clean.startsWith('4')) return 'Visa';
-    if (/^5[1-5]/.test(clean) || /^2[2-7]/.test(clean)) return 'Mastercard';
-    return 'Cartão';
-  };
-
-  const formatExpiryInput = (val: string) => {
-    const digits = val.replace(/\D/g, '').slice(0, 4);
-    if (digits.length >= 2) {
-      return `${digits.slice(0, 2)}/${digits.slice(2)}`;
-    }
-    return digits;
-  };
-
-  // Card Checkout Submit ("Pagar agora")
-  const handleCardPaymentSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanNum = cardNumber.replace(/\D/g, '');
-    if (cleanNum.length < 13) {
-      pushToast({ type: 'warning', title: 'Número de cartão inválido.' });
-      return;
-    }
-
-    const brand = detectCardBrand(cardNumber);
-    const last4 = cleanNum.slice(-4);
-    const holderName = cardHolder.trim() || 'Titular MONEY PAY';
-
-    setUploading(true);
-    try {
-      // If external checkout URL / PayPal.Me configured, open in new tab
-      const externalUrl = getSafeExternalUrl(platformWallets.visaCheckoutUrl);
-      if (externalUrl) {
-        const fullUrl = `${externalUrl.replace(/\/+$/, '')}/${numericPay}${payCurrency}`;
-        window.open(fullUrl, '_blank');
-      }
-
-      // Submit transaction to Firestore with card metadata (PCI-DSS compliant: NO full card number or CVV)
-      const tx = await createDeposit({
-        method: 'visa',
-        currency: payCurrency,
-        amount: numericPay,
-        cardBrandLabel: brand,
-        cardLast4: last4,
-        proofNote: `Cartão ${brand} (*${last4}) · Titular: ${holderName} · Recebe ≈ ${cryptoReceiveAmount} ${receiveAsset}`.slice(0, 300),
-      });
-
-      if (tx) {
-        setLastTx(tx);
-        setActiveModal(null);
-        setCardNumber('');
-        setCardExpiry('');
-        setCardCvv('');
-        setCardHolder('');
-        pushToast({ type: 'success', title: 'Pagamento submetido! Em análise de segurança (Quarentena).' });
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Falha ao processar cartão.';
-      pushToast({ type: 'error', title: 'Erro no pagamento com cartão', description: msg });
-    } finally {
-      setUploading(false);
-    }
   };
 
   // Bank Transfer Submit
@@ -533,19 +613,48 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate }) => {
         </div>
       </div>
 
-      {/* 3. BOTÃO INFERIOR FIXO */}
-      <div className="pt-4">
+      {/* 3. ALERTA DE ERRO DISCRETO & BOTÃO INFERIOR FIXO */}
+      <div className="pt-4 space-y-3">
+        {transakError && selectedMethod === 'card' && (
+          <div
+            role="alert"
+            className="rounded-2xl bg-[#141414] border border-red-500/40 px-4 py-3 flex items-start justify-between gap-3 text-xs"
+          >
+            <div className="flex items-start gap-2.5 text-red-300">
+              <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+              <span>{transakError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setTransakError(null)}
+              className="text-zinc-500 hover:text-white shrink-0"
+              aria-label="Fechar alerta"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
         <button
           type="button"
-          onClick={handleContinue}
-          disabled={numericPay <= 0}
-          className={`w-full py-4 rounded-2xl text-sm font-bold transition shadow-lg ${
-            numericPay > 0
+          onClick={() => {
+            void handleContinue();
+          }}
+          disabled={numericPay <= 0 || cardSessionLoading}
+          className={`w-full py-4 rounded-2xl text-sm font-bold transition shadow-lg flex items-center justify-center gap-2 ${
+            numericPay > 0 && !cardSessionLoading
               ? 'bg-white hover:bg-zinc-200 text-black shadow-white/10 active:scale-95'
               : 'bg-[#262626] text-[#666666] cursor-not-allowed'
           }`}
         >
-          Continuar
+          {cardSessionLoading ? (
+            <>
+              <Loader2 className="w-4 h-4 animate-spin" />
+              <span>A iniciar checkout seguro...</span>
+            </>
+          ) : (
+            <span>Continuar</span>
+          )}
         </button>
       </div>
 
@@ -555,117 +664,77 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate }) => {
       {activeModal && (
         <div
           className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm p-0 sm:p-4"
-          onClick={() => setActiveModal(null)}
+          onClick={() => {
+            setActiveModal(null);
+            if (activeModal === 'card') setTransakWidgetUrl(null);
+          }}
         >
           <div
             className="w-full max-w-lg rounded-t-3xl sm:rounded-3xl bg-[#141414] border border-[#262626] shadow-2xl overflow-hidden p-6 space-y-5"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between pb-3 border-b border-[#202020]">
-              <h3 className="font-display font-bold text-base text-white">
-                {activeModal === 'card'
-                  ? 'Checkout com Cartão Visa / Mastercard'
-                  : activeModal === 'bank'
-                  ? 'Transferência Bancária'
-                  : 'Depósito Cripto Multi-Rede'}
-              </h3>
+              <div className="flex items-center gap-2">
+                <h3 className="font-display font-bold text-base text-white">
+                  {activeModal === 'card'
+                    ? 'Checkout Seguro · Cartão'
+                    : activeModal === 'bank'
+                    ? 'Transferência Bancária'
+                    : 'Depósito Cripto Multi-Rede'}
+                </h3>
+                {activeModal === 'card' && transakEnv === 'STAGING' && (
+                  <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase bg-[#1F1F1F] text-amber-400 border border-amber-500/30">
+                    STAGING
+                  </span>
+                )}
+              </div>
               <button
                 type="button"
-                onClick={() => setActiveModal(null)}
+                onClick={() => {
+                  setActiveModal(null);
+                  if (activeModal === 'card') setTransakWidgetUrl(null);
+                }}
                 className="p-2 rounded-xl text-zinc-400 hover:text-white hover:bg-[#1E1E1E]"
+                aria-label="Fechar"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            {/* Modal Content: Card Form */}
-            {activeModal === 'card' && (
-              <form onSubmit={handleCardPaymentSubmit} className="space-y-4 text-xs">
-                <div className="p-4 rounded-2xl bg-[#1A1A1A] border border-[#282828] space-y-2 text-zinc-300">
-                  <div className="flex justify-between items-center text-xs">
-                    <span className="text-zinc-400">Total a pagar:</span>
-                    <strong className="font-mono text-white text-sm">{numericPay.toFixed(2)} {payCurrency}</strong>
-                  </div>
-                  <div className="flex justify-between items-center text-xs">
-                    <span className="text-zinc-400">Líquido a receber:</span>
-                    <strong className="font-mono text-emerald-400 text-sm">
-                      ≈ {cryptoReceiveAmount.toFixed(receiveAsset === 'BTC' ? 6 : 2)} {receiveAsset}
-                    </strong>
-                  </div>
+            {/* Modal Content: Transak Card Checkout Iframe */}
+            {activeModal === 'card' && transakWidgetUrl && (
+              <div className="space-y-3 text-xs">
+                <div className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[#1A1A1A] border border-[#262626] text-zinc-300">
+                  <span className="flex items-center gap-2 text-zinc-400">
+                    <Lock className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span>
+                      {numericPay.toFixed(2)} {payCurrency} → {receiveAsset}
+                    </span>
+                  </span>
+                  <a
+                    href={transakWidgetUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-semibold text-white hover:text-zinc-300 underline"
+                  >
+                    <span>Abrir em nova janela</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
                 </div>
 
-                <div className="space-y-3">
-                  <div className="space-y-1">
-                    <label className="block text-zinc-400">Número do cartão</label>
-                    <div className="relative">
-                      <input
-                        type="text"
-                        required
-                        value={cardNumber}
-                        onChange={(e) => setCardNumber(formatCardNumberInput(e.target.value))}
-                        placeholder="0000 0000 0000 0000"
-                        maxLength={19}
-                        className="w-full px-3.5 py-3 rounded-xl border border-[#282828] bg-[#1A1A1A] text-white font-mono text-sm tracking-wider focus:outline-none focus:border-zinc-500 pr-16"
-                      />
-                      <span className="absolute right-3 top-1/2 -translate-y-1/2 font-bold text-[11px] text-zinc-400 uppercase">
-                        {detectCardBrand(cardNumber)}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-3">
-                    <div className="space-y-1">
-                      <label className="block text-zinc-400">Validade (MM/AA)</label>
-                      <input
-                        type="text"
-                        required
-                        value={cardExpiry}
-                        onChange={(e) => setCardExpiry(formatExpiryInput(e.target.value))}
-                        placeholder="MM/AA"
-                        maxLength={5}
-                        className="w-full px-3.5 py-3 rounded-xl border border-[#282828] bg-[#1A1A1A] text-white font-mono text-sm focus:outline-none focus:border-zinc-500"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <label className="block text-zinc-400">CVV</label>
-                      <input
-                        type="password"
-                        required
-                        value={cardCvv}
-                        onChange={(e) => setCardCvv(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                        placeholder="123"
-                        maxLength={4}
-                        className="w-full px-3.5 py-3 rounded-xl border border-[#282828] bg-[#1A1A1A] text-white font-mono text-sm focus:outline-none focus:border-zinc-500"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="block text-zinc-400">Nome no cartão (Titular)</label>
-                    <input
-                      type="text"
-                      required
-                      value={cardHolder}
-                      onChange={(e) => setCardHolder(e.target.value)}
-                      placeholder="Nome completo impresso no cartão"
-                      className="w-full px-3.5 py-3 rounded-xl border border-[#282828] bg-[#1A1A1A] text-white uppercase text-xs focus:outline-none focus:border-zinc-500"
-                    />
-                  </div>
+                <div className="w-full rounded-2xl overflow-hidden border border-[#262626] bg-black">
+                  <iframe
+                    src={transakWidgetUrl}
+                    title="Checkout Transak"
+                    allow="camera; microphone; fullscreen; payment"
+                    className="w-full h-[560px] max-h-[68vh] border-0 bg-black"
+                  />
                 </div>
 
-                <div className="flex items-center gap-2 text-[11px] text-zinc-500 pt-1">
-                  <Lock className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-                  <span>Ambiente seguro PCI-DSS. Apenas os últimos 4 dígitos são guardados para quarentena anti-fraude.</span>
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={uploading}
-                  className="w-full py-4 rounded-xl bg-white text-black font-bold text-xs hover:bg-zinc-200 transition shadow-md disabled:opacity-50"
-                >
-                  {uploading ? 'A processar pagamento...' : `Pagar agora (${numericPay.toFixed(2)} ${payCurrency})`}
-                </button>
-              </form>
+                <p className="text-[11px] text-zinc-500 text-center">
+                  O crédito em carteira é processado automaticamente após a confirmação do pagamento (sujeito à quarentena anti-fraude, se aplicável).
+                </p>
+              </div>
             )}
 
             {/* Modal Content: Bank Transfer */}
