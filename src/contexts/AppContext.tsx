@@ -4404,6 +4404,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [hasPermission, writeAuditLog, pushToast],
   );
 
+  const triggerAdminNotificationEmail = useCallback(
+    async (payload: Record<string, unknown>) => {
+      try {
+        const currentUser = auth.currentUser;
+        if (!currentUser) return;
+        const idToken = await currentUser.getIdToken();
+        if (!idToken) return;
+        await fetch('/api/notifications/send-admin-email', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify(payload),
+        });
+      } catch {
+        // Non-blocking notification: never interrupt financial operations
+      }
+    },
+    [],
+  );
+
   const adminUpdateTransactionStatus = useCallback(
     async (
       tx: TransactionRecord,
@@ -4415,6 +4437,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return;
       }
       let quarantinedInfo: { amount: number; currency: string; hours: number } | null = null;
+      let emailPayload: Record<string, unknown> | null = null;
       try {
         await runTransaction(db, async (trx) => {
           const txRef = doc(db, 'transactions', tx.id);
@@ -4573,6 +4596,55 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
         });
 
+        if (nextStatus === 'completed' && tx.status !== 'completed') {
+          if (tx.type.startsWith('withdrawal_')) {
+            const wdCurrency = tx.type.replace('withdrawal_', '').toUpperCase();
+            const wdAmount = Number(tx.amountFrom || tx.amountUsdt || tx.netAmount || 0);
+            const wdDestination =
+              tx.destinationAddress ||
+              tx.iban ||
+              tx.beneficiaryName ||
+              tx.bankName ||
+              tx.proofNote ||
+              tx.reference ||
+              'Conta / Carteira de destino';
+            if (wdAmount > 0 && wdCurrency) {
+              emailPayload = {
+                type: 'withdrawal_completed',
+                targetUid: tx.ownerId,
+                amount: wdAmount,
+                currency: wdCurrency,
+                destination: wdDestination,
+                txHash: options?.txid || tx.txid || tx.reference || tx.id,
+              };
+            }
+          } else if (tx.type === 'deposit' || tx.type === 'buy_crypto') {
+            const depCurrency = (tx.toCurrency || (tx.type === 'deposit' ? 'AOA' : 'USDT')).toUpperCase();
+            if (quarantinedInfo) {
+              const qInfo = quarantinedInfo as { amount: number; currency: string; hours: number };
+              emailPayload = {
+                type: 'quarantine_alert',
+                targetUid: tx.ownerId,
+                amount: qInfo.amount,
+                currency: qInfo.currency,
+                reason: `Depósito via cartão sujeito a verificação preventiva de segurança (${qInfo.hours}h).`,
+              };
+            } else if (Number(tx.netAmount) > 0) {
+              emailPayload = {
+                type: 'deposit_confirmed',
+                targetUid: tx.ownerId,
+                amount: Number(tx.netAmount),
+                currency: depCurrency,
+                txId: tx.reference || tx.id,
+              };
+            }
+          }
+        }
+
+        if (emailPayload) {
+          void triggerAdminNotificationEmail(emailPayload);
+        }
+
         await createNotification(
           tx.ownerId,
           quarantinedInfo
@@ -4601,7 +4673,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         handleFirestoreError(error, OperationType.UPDATE, `transactions/${tx.id}`);
       }
     },
-    [hasPermission, user, platformFees, exchangeConfig, environment, createNotification, writeAuditLog, refreshAdminData, pushToast],
+    [hasPermission, user, platformFees, exchangeConfig, environment, createNotification, writeAuditLog, refreshAdminData, pushToast, triggerAdminNotificationEmail],
   );
 
   const adminUpdateRefundStatus = useCallback(
@@ -4683,6 +4755,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           updatePayload.cardStatus = 'pending_issuance';
         }
         await updateDoc(doc(db, 'users', targetUid), updatePayload);
+        if (isApproved || status === 'rejected') {
+          void triggerAdminNotificationEmail({
+            type: 'kyc_status',
+            targetUid,
+            status: isApproved ? 'approved' : 'rejected',
+            ...(status === 'rejected'
+              ? {
+                  reason:
+                    'Os documentos submetidos não puderam ser validados. Verifica a legibilidade e validade do documento no teu perfil.',
+                }
+              : {}),
+          });
+        }
         await createNotification(
           targetUid,
           isApproved ? 'KYC aprovado' : 'Atualização KYC',
@@ -4698,7 +4783,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         handleFirestoreError(error, OperationType.UPDATE, `users/${targetUid}`);
       }
     },
-    [isAdmin, createNotification, writeAuditLog, refreshAdminData, pushToast],
+    [isAdmin, createNotification, writeAuditLog, refreshAdminData, pushToast, triggerAdminNotificationEmail],
   );
 
   const adminUpdateUserCard = useCallback(

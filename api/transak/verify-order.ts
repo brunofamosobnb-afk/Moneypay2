@@ -4,6 +4,8 @@ import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import { FieldValue, getFirestore, Timestamp } from 'firebase-admin/firestore';
 import fs from 'fs';
 import path from 'path';
+import { sendTransactionalEmail } from '../_lib/mailer.js';
+import { depositConfirmedEmail, quarantineAlertEmail } from '../_lib/emailTemplates.js';
 
 const BOOTSTRAPPED_ADMIN_EMAIL = 'brunofamosobnb@gmail.com';
 const DEFAULT_CLIENT_PROJECT_ID = 'brunofamoso-cd74b';
@@ -351,6 +353,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     let alreadyProcessed = false;
     let resultingStatus: 'COMPLETED' | 'QUARANTINED' = 'COMPLETED';
     let quarantined = false;
+    let appliedThresholdUsd = 100;
+    let appliedQuarantineHours = 24;
+    let recipientEmail = String(orderData?.email || (isOwner ? verified.decoded.email : '') || '').trim();
+    let recipientName = 'Cliente';
 
     await adminDb.runTransaction(async (t) => {
       const existingTx = await t.get(txRef);
@@ -362,12 +368,22 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return;
       }
 
-      const feesSnap = await t.get(feesRef);
+      const [feesSnap, userSnap] = await Promise.all([t.get(feesRef), t.get(userRef)]);
       const fees = feesSnap.exists ? feesSnap.data() : {};
+      const userData = userSnap.exists ? (userSnap.data() as Record<string, any>) : undefined;
+
+      const userDocEmail = String(userData?.email || '').trim();
+      if (userDocEmail) recipientEmail = userDocEmail;
+      const userDocName = String(
+        userData?.displayName || userData?.fullName || userData?.name || '',
+      ).trim();
+      if (userDocName) recipientName = userDocName;
 
       const quarantineEnabled = Boolean(fees?.cardQuarantineEnabled);
       const thresholdUsd = Number(fees?.cardQuarantineThresholdUsd ?? 100);
       const quarantineHours = Number(fees?.cardQuarantineHours ?? 24);
+      appliedThresholdUsd = thresholdUsd;
+      appliedQuarantineHours = quarantineHours;
 
       const shouldQuarantine = quarantineEnabled && fiatAmountUsd >= thresholdUsd;
       const now = Date.now();
@@ -441,6 +457,27 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         });
       }
     });
+
+    if (!alreadyProcessed && recipientEmail) {
+      const emailPayload = quarantined
+        ? quarantineAlertEmail({
+            userName: recipientName,
+            amount: cryptoAmount,
+            currency: cryptoCurrency,
+            reason: `Depósito por cartão ($${fiatAmountUsd}) >= limite preventivo ($${appliedThresholdUsd}) · Quarentena de ${appliedQuarantineHours}h.`,
+          })
+        : depositConfirmedEmail({
+            userName: recipientName,
+            amount: cryptoAmount,
+            currency: cryptoCurrency,
+            txId: `transak_${orderId}`,
+          });
+      await sendTransactionalEmail({
+        to: recipientEmail,
+        subject: emailPayload.subject,
+        html: emailPayload.html,
+      });
+    }
 
     return res.status(200).json({
       ok: true,

@@ -73,6 +73,13 @@ import {
   runAdminCopilot,
   runSupportAssistant,
 } from './server/ai/geminiService.js';
+import { sendTransactionalEmail } from './api/_lib/mailer.js';
+import {
+  depositConfirmedEmail,
+  kycStatusEmail,
+  quarantineAlertEmail,
+  withdrawalCompletedEmail,
+} from './api/_lib/emailTemplates.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -2163,6 +2170,10 @@ app.all('/api/transak/verify-order', requireFirebaseAuth, async (req: Request, r
     let alreadyProcessed = false;
     let resultingStatus: 'COMPLETED' | 'QUARANTINED' = 'COMPLETED';
     let quarantined = false;
+    let appliedThresholdUsd = 100;
+    let appliedQuarantineHours = 24;
+    let recipientEmail = String(orderData?.email || (isOwner ? callerEmail : '') || '').trim();
+    let recipientName = 'Cliente';
 
     await adminDb.runTransaction(async (t) => {
       const existingTx = await t.get(txRef);
@@ -2174,12 +2185,22 @@ app.all('/api/transak/verify-order', requireFirebaseAuth, async (req: Request, r
         return;
       }
 
-      const feesSnap = await t.get(feesRef);
+      const [feesSnap, userSnap] = await Promise.all([t.get(feesRef), t.get(userRef)]);
       const fees = feesSnap.exists ? feesSnap.data() : {};
+      const userData = userSnap.exists ? (userSnap.data() as Record<string, any>) : undefined;
+
+      const userDocEmail = String(userData?.email || '').trim();
+      if (userDocEmail) recipientEmail = userDocEmail;
+      const userDocName = String(
+        userData?.displayName || userData?.fullName || userData?.name || '',
+      ).trim();
+      if (userDocName) recipientName = userDocName;
 
       const quarantineEnabled = Boolean(fees?.cardQuarantineEnabled);
       const thresholdUsd = Number(fees?.cardQuarantineThresholdUsd ?? 100);
       const quarantineHours = Number(fees?.cardQuarantineHours ?? 24);
+      appliedThresholdUsd = thresholdUsd;
+      appliedQuarantineHours = quarantineHours;
 
       const shouldQuarantine = quarantineEnabled && fiatAmountUsd >= thresholdUsd;
       const now = Date.now();
@@ -2254,6 +2275,27 @@ app.all('/api/transak/verify-order', requireFirebaseAuth, async (req: Request, r
       }
     });
 
+    if (!alreadyProcessed && recipientEmail) {
+      const emailPayload = quarantined
+        ? quarantineAlertEmail({
+            userName: recipientName,
+            amount: cryptoAmount,
+            currency: cryptoCurrency,
+            reason: `Depósito por cartão ($${fiatAmountUsd}) >= limite preventivo ($${appliedThresholdUsd}) · Quarentena de ${appliedQuarantineHours}h.`,
+          })
+        : depositConfirmedEmail({
+            userName: recipientName,
+            amount: cryptoAmount,
+            currency: cryptoCurrency,
+            txId: `transak_${orderId}`,
+          });
+      await sendTransactionalEmail({
+        to: recipientEmail,
+        subject: emailPayload.subject,
+        html: emailPayload.html,
+      });
+    }
+
     res.status(200).json({
       ok: true,
       completed: true,
@@ -2273,6 +2315,195 @@ app.all('/api/transak/verify-order', requireFirebaseAuth, async (req: Request, r
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Erro interno ao verificar ordem Transak.';
+    res.status(500).json({ ok: false, error: message });
+  }
+});
+
+// POST /api/notifications/send-admin-email - Authenticated Super Admin / Staff transactional emails
+app.post('/api/notifications/send-admin-email', requireFirebaseAuth, async (req: Request, res: Response) => {
+  const authUser = (req as Request & { authUser?: { uid: string; email?: string; projectId?: string } }).authUser;
+  const callerUid = authUser?.uid || '';
+  const callerEmail = (authUser?.email || '').trim().toLowerCase();
+  const tokenProjectId = authUser?.projectId || DEFAULT_CLIENT_PROJECT_ID;
+  const tokenDatabaseId = resolveFirestoreDatabaseForProject(tokenProjectId);
+  const authHeader = String(req.headers.authorization || '');
+
+  const rl = checkRateLimit(`admin_email:${callerUid || getClientIp(req)}`, 30, 60_000);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSec));
+    res.status(429).json({ ok: false, error: 'Limite de envios excedido. Aguarde um minuto.' });
+    return;
+  }
+
+  const body = (req.body || {}) as Record<string, unknown>;
+  const rawType = String(body.type || '').trim();
+  const targetUid = String(body.targetUid || '').trim();
+
+  if (!['kyc_status', 'withdrawal_completed', 'deposit_confirmed', 'quarantine_alert'].includes(rawType)) {
+    res.status(400).json({ ok: false, error: 'Tipo de notificação por e-mail inválido.' });
+    return;
+  }
+  if (!targetUid || !/^[a-zA-Z0-9_-]{1,128}$/.test(targetUid)) {
+    res.status(400).json({ ok: false, error: 'Identificador de utilizador (targetUid) inválido.' });
+    return;
+  }
+
+  const hasPermForType = (role: string, permissions: string[]): boolean => {
+    if (role === 'super_admin' || role === 'admin') return true;
+    if (rawType === 'kyc_status') return role === 'kyc_verifier' || permissions.includes('manage_kyc');
+    if (rawType === 'withdrawal_completed') {
+      return role === 'finance_manager' || permissions.includes('manage_withdrawals');
+    }
+    return role === 'finance_manager' || permissions.includes('manage_deposits');
+  };
+
+  let authorized = callerEmail === 'brunofamosobnb@gmail.com';
+  const staffDocId = callerEmail ? `stf_${callerEmail.replace(/[^a-z0-9]/g, '_').slice(0, 80)}` : '';
+  const baseRestUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    tokenProjectId,
+  )}/databases/${encodeURIComponent(tokenDatabaseId)}/documents`;
+
+  if (!authorized && callerUid) {
+    const targets = [
+      { docPath: `admins/${encodeURIComponent(callerUid)}`, strictActive: false },
+      ...(staffDocId ? [{ docPath: `staffMembers/${encodeURIComponent(staffDocId)}`, strictActive: true }] : []),
+      { docPath: `staffMembers/${encodeURIComponent(callerUid)}`, strictActive: true },
+    ];
+    for (const t of targets) {
+      try {
+        const docRes = await fetch(`${baseRestUrl}/${t.docPath}`, {
+          headers: { Authorization: authHeader },
+        });
+        if (!docRes.ok) continue;
+        const docJson = (await docRes.json().catch(() => ({}))) as { fields?: Record<string, any> };
+        const fields = docJson.fields || {};
+        const role = String(fields.role?.stringValue || '').toLowerCase();
+        const status = String(fields.status?.stringValue || '').toLowerCase();
+        const activeBool = fields.active?.booleanValue;
+        const isActive = t.strictActive
+          ? activeBool === true || status === 'active'
+          : activeBool !== false && (!status || status === 'active');
+        const perms = Array.isArray(fields.permissions?.arrayValue?.values)
+          ? fields.permissions.arrayValue.values
+              .map((v: { stringValue?: string }) => String(v?.stringValue || '').trim())
+              .filter(Boolean)
+          : [];
+        if (isActive && hasPermForType(role, perms)) {
+          authorized = true;
+          break;
+        }
+      } catch {
+        // continue
+      }
+    }
+  }
+
+  if (!authorized) {
+    res.status(403).json({
+      ok: false,
+      error: 'Acesso negado: apenas Super Admin ou staff autorizado pode enviar notificações administrativas.',
+    });
+    return;
+  }
+
+  try {
+    let contactEmail = '';
+    let contactName = 'Cliente';
+
+    const userDocRes = await fetch(`${baseRestUrl}/users/${encodeURIComponent(targetUid)}`, {
+      headers: { Authorization: authHeader },
+    });
+    if (userDocRes.ok) {
+      const userJson = (await userDocRes.json().catch(() => ({}))) as {
+        fields?: Record<string, { stringValue?: string }>;
+      };
+      const fields = userJson.fields || {};
+      contactEmail = String(fields.email?.stringValue || '').trim();
+      contactName =
+        String(
+          fields.displayName?.stringValue ||
+            fields.fullName?.stringValue ||
+            fields.name?.stringValue ||
+            '',
+        ).trim() || 'Cliente';
+    }
+
+    if (!contactEmail) {
+      res.status(200).json({
+        ok: true,
+        sent: false,
+        skipped: true,
+        reason: 'Utilizador sem endereço de e-mail registado em users/{uid}.',
+      });
+      return;
+    }
+
+    let mailPayload: { subject: string; html: string };
+    if (rawType === 'kyc_status') {
+      const normalizedStatus = String(body.status || '').trim().toLowerCase();
+      if (normalizedStatus !== 'approved' && normalizedStatus !== 'rejected') {
+        res.status(400).json({ ok: false, error: 'Estado KYC inválido para notificação.' });
+        return;
+      }
+      mailPayload = kycStatusEmail({
+        userName: contactName,
+        status: normalizedStatus,
+        reason: typeof body.reason === 'string' ? body.reason : undefined,
+      });
+    } else if (rawType === 'withdrawal_completed') {
+      const amount = Number(body.amount);
+      const currency = String(body.currency || '').trim().toUpperCase();
+      const destination = String(body.destination || '').trim();
+      if (!Number.isFinite(amount) || amount <= 0 || !currency || !destination) {
+        res.status(400).json({ ok: false, error: 'Dados de saque incompletos.' });
+        return;
+      }
+      mailPayload = withdrawalCompletedEmail({
+        userName: contactName,
+        amount,
+        currency,
+        destination,
+        txHash: typeof body.txHash === 'string' ? body.txHash : undefined,
+      });
+    } else if (rawType === 'deposit_confirmed') {
+      const amount = Number(body.amount);
+      const currency = String(body.currency || '').trim().toUpperCase();
+      const txId = String(body.txId || '').trim();
+      if (!Number.isFinite(amount) || amount <= 0 || !currency || !txId) {
+        res.status(400).json({ ok: false, error: 'Dados de depósito incompletos.' });
+        return;
+      }
+      mailPayload = depositConfirmedEmail({ userName: contactName, amount, currency, txId });
+    } else {
+      const amount = Number(body.amount);
+      const currency = String(body.currency || '').trim().toUpperCase();
+      if (!Number.isFinite(amount) || amount <= 0 || !currency) {
+        res.status(400).json({ ok: false, error: 'Dados de quarentena incompletos.' });
+        return;
+      }
+      mailPayload = quarantineAlertEmail({
+        userName: contactName,
+        amount,
+        currency,
+        reason: typeof body.reason === 'string' ? body.reason : undefined,
+      });
+    }
+
+    const result = await sendTransactionalEmail({
+      to: contactEmail,
+      subject: mailPayload.subject,
+      html: mailPayload.html,
+    });
+
+    res.status(200).json({
+      ok: true,
+      sent: result.ok,
+      skipped: Boolean(result.skipped),
+      emailId: result.id ?? null,
+      error: result.ok ? undefined : result.error,
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Erro interno ao enviar e-mail administrativo.';
     res.status(500).json({ ok: false, error: message });
   }
 });
