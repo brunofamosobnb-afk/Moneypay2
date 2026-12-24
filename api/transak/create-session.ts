@@ -430,6 +430,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const widgetHeaders: Record<string, string> = {
       ...TRANSAK_SERVER_HEADERS,
       'access-token': accessToken,
+      'x-api-key': apiKey,
       'x-user-ip': clientIp,
     };
 

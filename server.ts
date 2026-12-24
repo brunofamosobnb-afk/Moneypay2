@@ -1867,6 +1867,7 @@ app.post('/api/transak/create-session', async (req: Request, res: Response) => {
     const widgetHeaders: Record<string, string> = {
       ...TRANSAK_COMMON_HEADERS,
       'access-token': accessToken,
+      'x-api-key': apiKey,
       'x-user-ip': clientIp,
     };
 
