@@ -9,6 +9,7 @@ import {
   Clock,
   Copy,
   CreditCard,
+  Globe,
   HelpCircle,
   Loader2,
   QrCode,
@@ -35,27 +36,45 @@ interface DepositViewProps {
 type PayCurrency = 'EUR' | 'USD' | 'AOA';
 type ReceiveAsset = 'USDT' | 'USDC' | 'BTC';
 type PaymentMethodType = 'card' | 'crypto' | 'bank';
+type CardProvider = 'moonpay' | 'transak';
 
 const EVM_ADDRESS_RE = /^0x[a-fA-F0-9]{40}$/;
 const TRON_ADDRESS_RE = /^T[1-9A-HJ-NP-Za-km-z]{33}$/;
-const BTC_ADDRESS_RE = /^(bc1[a-zA-HJ-NP-Z0-9]{25,87}|[13][a-km-zA-HJ-NP-Z1-9]{25,34})$/;
 const MOONPAY_WIDGET_ORIGINS = new Set([
   'https://buy.moonpay.com',
   'https://buy-sandbox.moonpay.com',
 ]);
+const TRANSAK_WIDGET_ORIGINS = new Set([
+  'https://global.transak.com',
+  'https://global-stg.transak.com',
+]);
 
-function getSafeMoonpayUrl(raw?: string): string | null {
-  const trimmed = (raw || '').trim();
-  if (!trimmed) return null;
+function getAllowedWidgetUrl(raw: unknown, allowedOrigins: Set<string>): string | null {
+  if (typeof raw !== 'string' || !raw) return null;
   try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol === 'https:' && MOONPAY_WIDGET_ORIGINS.has(parsed.origin)) {
-      return parsed.toString();
+    const parsed = new URL(raw);
+    if (parsed.protocol === 'https:' && allowedOrigins.has(parsed.origin)) {
+      return raw;
     }
     return null;
   } catch {
     return null;
   }
+}
+
+function toSafeErrorString(value: unknown, fallback: string): string {
+  if (typeof value === 'string' && value.trim()) return value.trim();
+  if (value instanceof Error && value.message.trim()) return value.message.trim();
+  if (value && typeof value === 'object') {
+    const maybeMsg = (value as { message?: unknown }).message;
+    if (typeof maybeMsg === 'string' && maybeMsg.trim()) return maybeMsg.trim();
+    try {
+      return JSON.stringify(value);
+    } catch {
+      return fallback;
+    }
+  }
+  return fallback;
 }
 
 export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) => {
@@ -85,28 +104,36 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
   const [uploading, setUploading] = useState<boolean>(false);
   const [lastTx, setLastTx] = useState<TransactionRecord | null>(null);
 
-  // MoonPay Card Checkout Session state
+  // Card Checkout Session state (MoonPay & Transak)
+  const [cardProvider, setCardProvider] = useState<CardProvider>('moonpay');
   const [cardSessionLoading, setCardSessionLoading] = useState<boolean>(false);
-  const [moonpayWidgetUrl, setMoonpayWidgetUrl] = useState<string | null>(null);
+  const [activeCardCheckout, setActiveCardCheckout] = useState<{
+    provider: CardProvider;
+    url: string;
+  } | null>(null);
   const [cardError, setCardError] = useState<string | null>(null);
   const moonpayEnv =
     String(import.meta.env.VITE_MOONPAY_ENV || 'SANDBOX').toUpperCase() === 'SANDBOX'
       ? 'SANDBOX'
       : 'PRODUCTION';
+  const transakEnv =
+    String(import.meta.env.VITE_TRANSAK_ENV || 'STAGING').toUpperCase() === 'PRODUCTION'
+      ? 'PRODUCTION'
+      : 'STAGING';
 
-  const closeMoonpayModal = useCallback(() => {
-    setMoonpayWidgetUrl(null);
+  const closeCardModal = useCallback(() => {
+    setActiveCardCheckout(null);
     setActiveModal((prev) => (prev === 'card' ? null : prev));
   }, []);
 
   useEffect(() => {
-    if (activeModal !== 'card' || !moonpayWidgetUrl) return;
+    if (activeModal !== 'card' || !activeCardCheckout) return;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => {
       document.body.style.overflow = prevOverflow;
     };
-  }, [activeModal, moonpayWidgetUrl]);
+  }, [activeModal, activeCardCheckout]);
 
   // Bank Transfer state inside modal
   const [bankSubRegion, setBankSubRegion] = useState<'angola' | 'europe'>('europe');
@@ -185,60 +212,40 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
     return (fromNet || '').trim();
   }, [selectedCryptoNet, receiveAsset, platformWallets, blockchainWallets, networks]);
 
-  const resolvedMoonpayTarget = useMemo<{
-    currencyCode: 'usdt_trc20' | 'usdc' | 'btc';
-    walletAddress: string;
-  }>(() => {
+  const resolvedTransakNetwork = useMemo<'bsc' | 'polygon' | 'mainnet'>(() => {
+    if (receiveAsset === 'BTC') return 'mainnet';
     const netMap = platformWallets.networkAddresses || {};
-    if (receiveAsset === 'BTC') {
-      const btcAddr =
-        [
-          netMap.btc,
-          netMap.BTC,
-          networks.find((n) => n.enabled && (n.id === 'btc' || n.code.toUpperCase() === 'BTC'))?.depositAddress,
-          blockchainWallets.find((w) => w.asset === 'BTC' && w.enabled)?.depositAddress,
-        ]
-          .map((c) => (c || '').trim())
-          .find((c) => Boolean(c) && BTC_ADDRESS_RE.test(c)) || '';
-      return { currencyCode: 'btc', walletAddress: btcAddr };
-    }
-    if (receiveAsset === 'USDC') {
-      const evmAddr =
-        [
-          netMap.erc20,
-          netMap.ERC20,
-          netMap.polygon,
-          netMap.POLYGON,
-          platformWallets.erc20Address,
-          platformWallets.cryptoAddresses?.ERC20,
-          blockchainWallets.find((w) => w.asset === 'USDC' && w.enabled)?.depositAddress,
-        ]
-          .map((c) => (c || '').trim())
-          .find((c) => Boolean(c) && EVM_ADDRESS_RE.test(c)) || '';
-      return { currencyCode: 'usdc', walletAddress: evmAddr };
-    }
-    const trc20Addr =
-      [
-        netMap.trc20,
-        netMap.TRC20,
-        platformWallets.trc20Address,
-        platformWallets.cryptoAddresses?.TRC20,
-        networks.find((n) => n.enabled && (n.id === 'trc20' || n.code.toUpperCase() === 'TRC20'))?.depositAddress,
-        blockchainWallets.find((w) => w.asset === 'USDT' && w.networkCode.toUpperCase() === 'TRC20' && w.enabled)?.depositAddress,
-      ]
-        .map((c) => (c || '').trim())
-        .find((c) => Boolean(c) && TRON_ADDRESS_RE.test(c)) || '';
-    return { currencyCode: 'usdt_trc20', walletAddress: trc20Addr };
-  }, [receiveAsset, blockchainWallets, platformWallets, networks]);
+    const hasBep20 = [
+      netMap.bep20,
+      netMap.BEP20,
+      netMap.bsc,
+      netMap.BSC,
+      platformWallets.bep20Address,
+      platformWallets.cryptoAddresses?.BEP20,
+    ].some((c) => {
+      const val = (c || '').trim();
+      return Boolean(val) && !TRON_ADDRESS_RE.test(val) && EVM_ADDRESS_RE.test(val);
+    });
+    if (hasBep20) return 'bsc';
+    const hasPolygon = [
+      netMap.polygon,
+      netMap.POLYGON,
+      netMap.matic,
+      netMap.MATIC,
+    ].some((c) => {
+      const val = (c || '').trim();
+      return Boolean(val) && !TRON_ADDRESS_RE.test(val) && EVM_ADDRESS_RE.test(val);
+    });
+    if (hasPolygon) return 'polygon';
+    return 'bsc';
+  }, [receiveAsset, platformWallets]);
 
-  const startMoonpayCardCheckout = async () => {
-    if (cardSessionLoading) return;
-
+  const validateCardPreconditions = () => {
     if (!user?.uid) {
       const msg = 'Inicie sessão na sua conta para continuar com a compra por cartão.';
       setCardError(msg);
       pushToast({ type: 'error', title: 'Sessão necessária', description: msg });
-      return;
+      return null;
     }
 
     const usdEquivalent = Number((numericPay * payToUsdRate).toFixed(2));
@@ -251,8 +258,16 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
         title: 'Valor mínimo para cartão',
         description: msg,
       });
-      return;
+      return null;
     }
+
+    return { usdEquivalent };
+  };
+
+  const startMoonpayCardCheckout = async () => {
+    if (cardSessionLoading) return;
+    const check = validateCardPreconditions();
+    if (!check || !user?.uid) return;
 
     setCardError(null);
     setCardSessionLoading(true);
@@ -271,44 +286,111 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
         },
         body: JSON.stringify({
           externalCustomerId: user.uid,
-          email: user.email || profile?.email || undefined,
-          baseCurrencyAmount: usdEquivalent,
-          currencyCode: resolvedMoonpayTarget.currencyCode,
-          ...(resolvedMoonpayTarget.walletAddress
-            ? { walletAddress: resolvedMoonpayTarget.walletAddress }
-            : {}),
         }),
       });
 
       const payload = (await response.json().catch(() => ({}))) as {
         url?: string;
-        error?: string;
+        error?: unknown;
       };
 
       if (!response.ok || !payload?.url) {
         throw new Error(
-          typeof payload?.error === 'string' && payload.error.trim()
-            ? payload.error
-            : `Falha ao gerar checkout MoonPay (HTTP ${response.status}).`,
+          toSafeErrorString(
+            payload?.error,
+            `Falha ao gerar checkout MoonPay (HTTP ${response.status}).`,
+          ),
         );
       }
 
-      const safeUrl = getSafeMoonpayUrl(payload.url);
+      // Pass exact unmodified backend-signed URL directly into the iframe src
+      const safeUrl = getAllowedWidgetUrl(payload.url, MOONPAY_WIDGET_ORIGINS);
       if (!safeUrl) {
         throw new Error('A API não devolveu uma URL segura válida para o checkout MoonPay.');
       }
 
-      setMoonpayWidgetUrl(safeUrl);
+      setActiveCardCheckout({ provider: 'moonpay', url: safeUrl });
       setActiveModal('card');
     } catch (err) {
-      const msg =
-        err instanceof Error && err.message
-          ? err.message
-          : 'Não foi possível iniciar o checkout por cartão. Tente novamente.';
+      const msg = toSafeErrorString(
+        err,
+        'Não foi possível iniciar o checkout MoonPay. Tente novamente.',
+      );
       setCardError(msg);
       pushToast({
         type: 'error',
-        title: 'Erro ao iniciar checkout com cartão',
+        title: 'Erro ao iniciar checkout MoonPay',
+        description: msg,
+      });
+    } finally {
+      setCardSessionLoading(false);
+    }
+  };
+
+  const startTransakCardCheckout = async () => {
+    if (cardSessionLoading) return;
+    const check = validateCardPreconditions();
+    if (!check || !user?.uid) return;
+
+    setCardError(null);
+    setCardSessionLoading(true);
+
+    try {
+      const idToken = await user.getIdToken(true);
+      if (!idToken) {
+        throw new Error('Não foi possível obter o token de sessão Firebase. Recarregue a página e tente novamente.');
+      }
+
+      const fiatCurrency = payCurrency === 'AOA' ? 'USD' : payCurrency;
+      const fiatAmount =
+        payCurrency === 'AOA' ? check.usdEquivalent : Number(numericPay.toFixed(2));
+
+      const response = await fetch('/api/transak/create-session', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          uid: user.uid,
+          email: user.email || profile?.email || undefined,
+          fiatCurrency,
+          fiatAmount,
+          cryptoCurrencyCode: receiveAsset,
+          network: resolvedTransakNetwork,
+        }),
+      });
+
+      const payload = (await response.json().catch(() => ({}))) as {
+        widgetUrl?: string;
+        error?: unknown;
+      };
+
+      if (!response.ok || !payload?.widgetUrl) {
+        throw new Error(
+          toSafeErrorString(
+            payload?.error,
+            `Falha ao gerar checkout Transak (HTTP ${response.status}).`,
+          ),
+        );
+      }
+
+      const safeUrl = getAllowedWidgetUrl(payload.widgetUrl, TRANSAK_WIDGET_ORIGINS);
+      if (!safeUrl) {
+        throw new Error('A API não devolveu uma URL segura válida para o checkout Transak.');
+      }
+
+      setActiveCardCheckout({ provider: 'transak', url: safeUrl });
+      setActiveModal('card');
+    } catch (err) {
+      const msg = toSafeErrorString(
+        err,
+        'Não foi possível iniciar o checkout Transak. Tente novamente.',
+      );
+      setCardError(msg);
+      pushToast({
+        type: 'error',
+        title: 'Erro ao iniciar checkout Transak',
         description: msg,
       });
     } finally {
@@ -326,7 +408,11 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
     }
 
     if (selectedMethod === 'card') {
-      await startMoonpayCardCheckout();
+      if (cardProvider === 'transak') {
+        await startTransakCardCheckout();
+      } else {
+        await startMoonpayCardCheckout();
+      }
       return;
     }
 
@@ -556,35 +642,107 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
         <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-400 px-1">Método de pagamento</h3>
 
         <div className="rounded-3xl bg-[#141414] border border-[#262626] divide-y divide-[#1F1F1F] overflow-hidden shadow-xl">
-          {/* Opção 1: Credit / Debit Card */}
-          <button
-            type="button"
-            onClick={() => setSelectedMethod('card')}
-            className={`w-full p-4 flex items-center justify-between text-left transition ${
-              selectedMethod === 'card' ? 'bg-[#1C1C1C]/60' : 'hover:bg-[#1A1A1A]/40'
-            }`}
-          >
-            <div className="flex items-center gap-3.5 min-w-0">
-              <div className="w-11 h-11 rounded-2xl bg-rose-950/40 border border-rose-500/30 flex items-center justify-center text-rose-400 shrink-0">
-                <CreditCard className="w-5 h-5" />
-              </div>
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <p className="text-sm font-bold text-white truncate">Credit/Debit Card</p>
-                  <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-[#262626] text-zinc-300 border border-[#333333]">
-                    Recente
-                  </span>
+          {/* Opção 1: Credit / Debit Card (MoonPay & Transak) */}
+          <div className={selectedMethod === 'card' ? 'bg-[#1C1C1C]/60' : ''}>
+            <button
+              type="button"
+              onClick={() => setSelectedMethod('card')}
+              className={`w-full p-4 flex items-center justify-between text-left transition ${
+                selectedMethod === 'card' ? '' : 'hover:bg-[#1A1A1A]/40'
+              }`}
+            >
+              <div className="flex items-center gap-3.5 min-w-0">
+                <div className="w-11 h-11 rounded-2xl bg-rose-950/40 border border-rose-500/30 flex items-center justify-center text-rose-400 shrink-0">
+                  <CreditCard className="w-5 h-5" />
                 </div>
-                <p className="text-xs text-zinc-400 truncate">Visa / Mastercard via MoonPay (Angola &amp; Internacional)</p>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <p className="text-sm font-bold text-white truncate">Credit/Debit Card</p>
+                    <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-[#262626] text-zinc-300 border border-[#333333]">
+                      2 Opções
+                    </span>
+                  </div>
+                  <p className="text-xs text-zinc-400 truncate">Visa / Mastercard via MoonPay ou Transak</p>
+                </div>
               </div>
-            </div>
 
-            <div className={`w-5 h-5 rounded-full border flex items-center justify-center shrink-0 ${
-              selectedMethod === 'card' ? 'border-white bg-white text-black' : 'border-[#333333] bg-[#1A1A1A]'
-            }`}>
-              {selectedMethod === 'card' && <Check className="w-3 h-3 stroke-[3]" />}
-            </div>
-          </button>
+              <div className={`w-5 h-5 rounded-full border flex items-center justify-center shrink-0 ${
+                selectedMethod === 'card' ? 'border-white bg-white text-black' : 'border-[#333333] bg-[#1A1A1A]'
+              }`}>
+                {selectedMethod === 'card' && <Check className="w-3 h-3 stroke-[3]" />}
+              </div>
+            </button>
+
+            {selectedMethod === 'card' && (
+              <div className="px-4 pb-4 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCardProvider('moonpay');
+                    setCardError(null);
+                  }}
+                  className={`p-3.5 rounded-2xl border text-left transition flex flex-col justify-between gap-2 ${
+                    cardProvider === 'moonpay'
+                      ? 'bg-[#141414] border-white ring-1 ring-white/20'
+                      : 'bg-[#111111] border-[#262626] hover:border-[#3A3A3A]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-bold text-white">
+                      <CreditCard className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+                      MoonPay
+                    </span>
+                    <div className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
+                      cardProvider === 'moonpay' ? 'border-white bg-white text-black' : 'border-[#3A3A3A] bg-[#1A1A1A]'
+                    }`}>
+                      {cardProvider === 'moonpay' && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                    </div>
+                  </div>
+                  <div className="space-y-0.5">
+                    <p className="text-[11px] font-semibold text-zinc-100">
+                      Cartão Internacional / Angola
+                    </p>
+                    <p className="text-[10px] leading-snug text-zinc-400">
+                      Aceita KYC de residentes em Angola e cartões virtuais/internacionais.
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCardProvider('transak');
+                    setCardError(null);
+                  }}
+                  className={`p-3.5 rounded-2xl border text-left transition flex flex-col justify-between gap-2 ${
+                    cardProvider === 'transak'
+                      ? 'bg-[#141414] border-white ring-1 ring-white/20'
+                      : 'bg-[#111111] border-[#262626] hover:border-[#3A3A3A]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-bold text-white">
+                      <Globe className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                      Transak
+                    </span>
+                    <div className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
+                      cardProvider === 'transak' ? 'border-white bg-white text-black' : 'border-[#3A3A3A] bg-[#1A1A1A]'
+                    }`}>
+                      {cardProvider === 'transak' && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                    </div>
+                  </div>
+                  <div className="space-y-0.5">
+                    <p className="text-[11px] font-semibold text-zinc-100">
+                      Cartão Global / Exterior
+                    </p>
+                    <p className="text-[10px] leading-snug text-zinc-400">
+                      Ideal para clientes na diáspora ou cartões emitidos fora de Angola.
+                    </p>
+                  </div>
+                </button>
+              </div>
+            )}
+          </div>
 
           {/* Opção 2: Cripto Multi-Rede */}
           <button
@@ -681,28 +839,42 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
           {cardSessionLoading ? (
             <>
               <Loader2 className="w-4 h-4 animate-spin" />
-              <span>A iniciar checkout seguro...</span>
+              <span>
+                {cardProvider === 'transak'
+                  ? 'A iniciar checkout Transak...'
+                  : 'A iniciar checkout MoonPay...'}
+              </span>
             </>
           ) : (
-            <span>Continuar</span>
+            <span>
+              {selectedMethod === 'card'
+                ? cardProvider === 'transak'
+                  ? 'Continuar com Transak'
+                  : 'Continuar com MoonPay'
+                : 'Continuar'}
+            </span>
           )}
         </button>
       </div>
 
       {/* ================================================================= */}
-      {/* MODAL FULL-SCREEN MOBILE-SAFE PARA CHECKOUT MOONPAY (CARTÃO)      */}
+      {/* MODAL FULL-SCREEN MOBILE-SAFE PARA CHECKOUT CARTÃO (MOONPAY/TRANSAK) */}
       {/* ================================================================= */}
-      {activeModal === 'card' && moonpayWidgetUrl && (
+      {activeModal === 'card' && activeCardCheckout && (
         <div
           className="fixed inset-0 z-50 flex flex-col h-[100dvh] w-full bg-[#0B0E14] overflow-hidden"
           role="dialog"
           aria-modal="true"
-          aria-label="Checkout Seguro MoonPay"
+          aria-label={
+            activeCardCheckout.provider === 'moonpay'
+              ? 'Checkout Seguro MoonPay'
+              : 'Checkout Seguro Transak'
+          }
         >
           <header className="shrink-0 flex items-center justify-between gap-3 px-4 py-3 pt-[max(0.75rem,env(safe-area-inset-top))] border-b border-white/10 bg-[#0B0E14]">
             <button
               type="button"
-              onClick={closeMoonpayModal}
+              onClick={closeCardModal}
               className="inline-flex items-center gap-1.5 px-3 py-2 -ml-1 rounded-xl text-sm font-semibold text-white bg-white/10 hover:bg-white/15 active:scale-95 transition shrink-0"
               aria-label="Voltar à carteira"
             >
@@ -712,18 +884,25 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
 
             <div className="flex items-center gap-2 min-w-0">
               <span className="font-display font-bold text-sm text-white truncate">
-                Checkout MoonPay
+                {activeCardCheckout.provider === 'moonpay'
+                  ? 'Checkout MoonPay'
+                  : 'Checkout Transak'}
               </span>
-              {moonpayEnv === 'SANDBOX' && (
+              {activeCardCheckout.provider === 'moonpay' && moonpayEnv === 'SANDBOX' && (
                 <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase bg-amber-500/15 text-amber-400 border border-amber-500/30 shrink-0">
                   SANDBOX
+                </span>
+              )}
+              {activeCardCheckout.provider === 'transak' && transakEnv === 'STAGING' && (
+                <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase bg-amber-500/15 text-amber-400 border border-amber-500/30 shrink-0">
+                  STAGING
                 </span>
               )}
             </div>
 
             <button
               type="button"
-              onClick={closeMoonpayModal}
+              onClick={closeCardModal}
               className="p-2 -mr-1 rounded-xl text-zinc-400 hover:text-white hover:bg-white/10 transition shrink-0"
               aria-label="Fechar"
             >
@@ -732,8 +911,12 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
           </header>
 
           <iframe
-            src={moonpayWidgetUrl}
-            title="Checkout MoonPay"
+            src={activeCardCheckout.url}
+            title={
+              activeCardCheckout.provider === 'moonpay'
+                ? 'Checkout MoonPay'
+                : 'Checkout Transak'
+            }
             allow="accelerometer; autoplay; camera; gyroscope; payment"
             className="flex-1 min-h-0 w-full border-0 bg-[#0B0E14] pb-[env(safe-area-inset-bottom)]"
           />

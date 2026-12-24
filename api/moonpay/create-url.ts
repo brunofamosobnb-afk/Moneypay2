@@ -4,7 +4,6 @@ import fs from 'fs';
 import path from 'path';
 
 const DEFAULT_CLIENT_PROJECT_ID = 'brunofamoso-cd74b';
-const ALLOWED_MOONPAY_CURRENCIES = new Set(['usdt_trc20', 'usdt', 'usdt_bsc', 'usdt_polygon', 'usdc', 'btc']);
 
 function getFirebaseTargets(): {
   allowedProjects: string[];
@@ -94,9 +93,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const {
       externalCustomerId,
       uid,
-      email,
-      baseCurrencyAmount,
-      currencyCode,
     } = req.body || {};
 
     const requestedUid = String(externalCustomerId || uid || '').trim();
@@ -106,15 +102,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       });
     }
 
-    const amountUsd = Number(baseCurrencyAmount);
-    if (!Number.isFinite(amountUsd) || amountUsd <= 0) {
-      return res.status(400).json({
-        error: 'Valor baseCurrencyAmount inválido (deve ser superior a 0 USD).',
-      });
-    }
-
-    const apiKey = (process.env.VITE_MOONPAY_API_KEY || '').trim();
-    const secretKey = (process.env.MOONPAY_SECRET_KEY || '').trim();
+    const cleanEnv = (val?: string) => (val || '').replace(/['"]/g, '').trim();
+    const apiKey = cleanEnv(process.env.VITE_MOONPAY_API_KEY);
+    const secretKey = cleanEnv(process.env.MOONPAY_SECRET_KEY);
     if (!apiKey || !secretKey) {
       console.error('[MOONPAY_CREATE_URL] Credenciais MoonPay em falta:', {
         hasApiKey: Boolean(apiKey),
@@ -125,31 +115,58 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       });
     }
 
-    const isSandbox = String(process.env.VITE_MOONPAY_ENV || 'SANDBOX').trim().toUpperCase() === 'SANDBOX';
+    const rawEnv = cleanEnv(process.env.VITE_MOONPAY_ENV) || 'SANDBOX';
+    const isSandbox = rawEnv.toUpperCase() === 'SANDBOX';
+
+    if (secretKey.startsWith('wk_')) {
+      return res.status(500).json({
+        error: 'MOONPAY_SECRET_KEY contém uma Webhook Key (wk_...). Use a Secret Key (sk_test_... ou sk_live_...) do painel da MoonPay.',
+      });
+    }
+    if (apiKey.startsWith('sk_')) {
+      return res.status(500).json({
+        error: 'VITE_MOONPAY_API_KEY contém uma Secret Key (sk_...). Use a Publishable Key (pk_test_... ou pk_live_...).',
+      });
+    }
+    if (!secretKey.startsWith('sk_test_') && !secretKey.startsWith('sk_live_')) {
+      return res.status(500).json({
+        error: 'MOONPAY_SECRET_KEY inválida: deve começar por sk_test_ (Sandbox) ou sk_live_ (Produção).',
+      });
+    }
+    if (
+      (apiKey.startsWith('pk_test_') && !secretKey.startsWith('sk_test_')) ||
+      (apiKey.startsWith('pk_live_') && !secretKey.startsWith('sk_live_'))
+    ) {
+      return res.status(500).json({
+        error: 'VITE_MOONPAY_API_KEY e MOONPAY_SECRET_KEY pertencem a ambientes diferentes (test vs live).',
+      });
+    }
+    if (
+      (isSandbox && apiKey.startsWith('pk_live_')) ||
+      (!isSandbox && apiKey.startsWith('pk_test_'))
+    ) {
+      return res.status(500).json({
+        error: `VITE_MOONPAY_ENV (${rawEnv}) não corresponde ao prefixo da VITE_MOONPAY_API_KEY (${apiKey.slice(0, 8)}...).`,
+      });
+    }
+
     const baseUrl = isSandbox ? 'https://buy-sandbox.moonpay.com' : 'https://buy.moonpay.com';
 
-    const requestedCurrency = String(currencyCode || 'usdt_trc20').trim().toLowerCase();
-    const resolvedCurrency = ALLOWED_MOONPAY_CURRENCIES.has(requestedCurrency)
-      ? requestedCurrency
-      : 'usdt_trc20';
-
-    const resolvedEmail =
-      verifiedUser.email || (typeof email === 'string' ? email.trim() : '');
-
-    const treasuryWalletAddress = (process.env.MOONPAY_TREASURY_WALLET_ADDRESS || '').trim();
+    const wallets = {
+      usdt_trx:
+        cleanEnv(process.env.MOONPAY_WALLET_USDT_TRX) ||
+        cleanEnv(process.env.MOONPAY_TREASURY_WALLET_ADDRESS) ||
+        'TTEqC77hENdo3gQ9kZMW3z2oA3iYaWCqv2',
+      usdt_bsc:
+        cleanEnv(process.env.MOONPAY_WALLET_USDT_BSC) ||
+        '0xee7ba2c6540e126a1a4de3b7558f621052d89b60',
+    };
 
     const url = new URL(baseUrl);
     url.searchParams.set('apiKey', apiKey);
-    url.searchParams.set('currencyCode', resolvedCurrency);
+    url.searchParams.set('defaultCurrencyCode', 'usdt_trx');
     url.searchParams.set('externalCustomerId', verifiedUser.uid);
-    if (resolvedEmail) {
-      url.searchParams.set('email', resolvedEmail);
-    }
-    url.searchParams.set('baseCurrencyCode', 'usd');
-    url.searchParams.set('baseCurrencyAmount', amountUsd.toFixed(2));
-    if (treasuryWalletAddress) {
-      url.searchParams.set('walletAddress', treasuryWalletAddress);
-    }
+    url.searchParams.set('walletAddresses', JSON.stringify(wallets));
 
     // MoonPay official signing rule: HMAC-SHA256 (Base64) over exact url.search starting with '?'
     const signature = crypto
@@ -158,12 +175,20 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       .digest('base64');
     url.searchParams.set('signature', signature);
 
+    console.info('[MOONPAY_CREATE_URL] URL assinada:', {
+      env: isSandbox ? 'SANDBOX' : 'PRODUCTION',
+      apiKeyPrefix: apiKey.slice(0, 8),
+      apiKeyLen: apiKey.length,
+      secretKeyPrefix: secretKey.slice(0, 8),
+      secretKeyLen: secretKey.length,
+      paramKeys: Array.from(url.searchParams.keys()),
+    });
+
     return res.status(200).json({
       url: url.toString(),
       environment: isSandbox ? 'SANDBOX' : 'PRODUCTION',
-      currencyCode: resolvedCurrency,
+      defaultCurrencyCode: 'usdt_trx',
       externalCustomerId: verifiedUser.uid,
-      baseCurrencyAmount: Number(amountUsd.toFixed(2)),
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Erro interno ao gerar URL da MoonPay.';
