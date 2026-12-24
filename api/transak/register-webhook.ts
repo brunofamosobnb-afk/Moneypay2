@@ -230,46 +230,77 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       body: JSON.stringify({ apiKey }),
     });
 
-    const tokenData = (await tokenRes.json().catch(() => ({}))) as {
+    const tokenRawText = await tokenRes.text();
+    let tokenData: {
       data?: { accessToken?: string };
       message?: string;
       error?: { message?: string };
-    };
+    } = {};
+    try {
+      tokenData = tokenRawText ? JSON.parse(tokenRawText) : {};
+    } catch {
+      tokenData = {};
+    }
     const accessToken = tokenData?.data?.accessToken;
 
     if (!tokenRes.ok || !accessToken) {
+      const exactTokenErr =
+        tokenData?.error?.message ||
+        tokenData?.message ||
+        tokenRawText.trim() ||
+        tokenRes.statusText ||
+        'Falha ao obter access-token da Transak.';
       return res.status(502).json({
         ok: false,
         environment,
-        error: tokenData?.error?.message || tokenData?.message || 'Falha ao obter access-token da Transak.',
+        transakStatus: tokenRes.status,
+        error: `Transak refresh-token HTTP ${tokenRes.status}: ${exactTokenErr}`,
+        transakResponse: tokenRawText || tokenData,
       });
     }
 
-    const updateRes = await fetch(`${apiBaseUrl}/partners/api/v2/update-webhook-url`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'access-token': accessToken,
-        'x-api-key': apiKey,
-      },
-      body: JSON.stringify({
-        webhookURL: TRANSAK_WEBHOOK_URL,
-      }),
-    });
-
-    const updateData = (await updateRes.json().catch(() => ({}))) as {
-      message?: string;
-      error?: { message?: string };
-      data?: unknown;
+    const callTransakUpdate = async (method: 'POST' | 'PATCH') => {
+      const resp = await fetch(`${apiBaseUrl}/partners/api/v2/update-webhook-url`, {
+        method,
+        headers: {
+          'Content-Type': 'application/json',
+          'access-token': accessToken,
+        },
+        body: JSON.stringify({
+          webhookURL: TRANSAK_WEBHOOK_URL,
+        }),
+      });
+      const rawText = await resp.text();
+      let parsed: Record<string, any> = {};
+      try {
+        parsed = rawText ? (JSON.parse(rawText) as Record<string, any>) : {};
+      } catch {
+        parsed = {};
+      }
+      return { resp, rawText, parsed, method };
     };
 
-    if (!updateRes.ok) {
-      return res.status(updateRes.status >= 400 && updateRes.status < 500 ? updateRes.status : 502).json({
+    let attempt = await callTransakUpdate('POST');
+    if (attempt.resp.status === 404 || attempt.resp.status === 405) {
+      attempt = await callTransakUpdate('PATCH');
+    }
+
+    if (!attempt.resp.ok) {
+      const exactMsg =
+        attempt.parsed?.error?.message ||
+        attempt.parsed?.message ||
+        attempt.rawText.trim() ||
+        attempt.resp.statusText ||
+        'Falha ao atualizar Webhook URL na Transak.';
+      return res.status(attempt.resp.status >= 400 && attempt.resp.status < 500 ? attempt.resp.status : 502).json({
         ok: false,
         environment,
         webhookURL: TRANSAK_WEBHOOK_URL,
-        error: updateData?.error?.message || updateData?.message || 'Falha ao atualizar Webhook URL na Transak.',
-        details: updateData,
+        transakStatus: attempt.resp.status,
+        methodUsed: attempt.method,
+        error: `Transak HTTP ${attempt.resp.status} (${attempt.method}): ${exactMsg}`,
+        transakResponse: attempt.rawText || attempt.parsed,
+        details: attempt.parsed,
       });
     }
 
@@ -277,8 +308,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       ok: true,
       environment,
       webhookURL: TRANSAK_WEBHOOK_URL,
-      message: updateData?.message || `Webhook Transak (${environment}) ativado com sucesso.`,
-      data: updateData?.data ?? updateData,
+      transakStatus: attempt.resp.status,
+      methodUsed: attempt.method,
+      message:
+        attempt.parsed?.message ||
+        `Webhook Transak (${environment}) ativado com sucesso via ${attempt.method} (HTTP ${attempt.resp.status}).`,
+      data: attempt.parsed?.data ?? attempt.parsed,
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Erro interno ao registar webhook da Transak.';

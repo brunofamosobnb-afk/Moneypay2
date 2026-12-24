@@ -7,8 +7,11 @@ interface RegisterWebhookResponse {
   ok?: boolean;
   environment?: string;
   webhookURL?: string;
+  transakStatus?: number;
+  methodUsed?: string;
   message?: string;
   error?: string;
+  transakResponse?: unknown;
 }
 
 export const TransakWebhookPanel: React.FC = () => {
@@ -49,15 +52,24 @@ export const TransakWebhookPanel: React.FC = () => {
         }),
       });
 
-      const payload = (await res.json().catch(() => ({}))) as RegisterWebhookResponse;
+      const rawText = await res.text();
+      let payload: RegisterWebhookResponse = {};
+      try {
+        payload = rawText ? (JSON.parse(rawText) as RegisterWebhookResponse) : {};
+      } catch {
+        payload = { error: rawText || `Resposta inesperada (HTTP ${res.status})` };
+      }
 
       if (!res.ok || !payload.ok) {
-        const errMsg = payload.error || `Falha ao ativar webhook (${res.status}).`;
+        const errMsg = payload.error || `Falha ao ativar webhook (HTTP ${res.status}).`;
         setResult({
           ok: false,
           environment: payload.environment || currentEnv,
           webhookURL: payload.webhookURL,
+          transakStatus: payload.transakStatus ?? res.status,
+          methodUsed: payload.methodUsed,
           error: errMsg,
+          transakResponse: payload.transakResponse,
         });
         pushToast({
           type: 'error',
@@ -71,6 +83,8 @@ export const TransakWebhookPanel: React.FC = () => {
         ok: true,
         environment: payload.environment || currentEnv,
         webhookURL: payload.webhookURL || 'https://usemoneypay.site/api/webhooks/transak',
+        transakStatus: payload.transakStatus ?? res.status,
+        methodUsed: payload.methodUsed,
         message: payload.message || 'Webhook Transak ativado com sucesso.',
       });
       pushToast({
@@ -139,14 +153,23 @@ export const TransakWebhookPanel: React.FC = () => {
           ) : (
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600 dark:text-red-400" />
           )}
-          <div className="space-y-0.5 min-w-0">
-            <p className="font-bold">
+          <div className="space-y-1 min-w-0 flex-1">
+            <p className="font-bold break-words">
               {result.ok ? result.message : result.error}
             </p>
             {result.webhookURL && (
               <p className="font-mono text-[11px] opacity-90 break-all">
                 URL: {result.webhookURL} · Ambiente: {result.environment || currentEnv}
+                {result.transakStatus ? ` · HTTP ${result.transakStatus}` : ''}
+                {result.methodUsed ? ` (${result.methodUsed})` : ''}
               </p>
+            )}
+            {!result.ok && result.transakResponse != null && (
+              <pre className="mt-1 p-2 rounded-lg bg-black/10 dark:bg-black/30 font-mono text-[10px] whitespace-pre-wrap break-all">
+                {typeof result.transakResponse === 'string'
+                  ? result.transakResponse
+                  : JSON.stringify(result.transakResponse, null, 2)}
+              </pre>
             )}
           </div>
         </div>
