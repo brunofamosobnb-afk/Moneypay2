@@ -5,8 +5,9 @@ import { getFirestore } from 'firebase-admin/firestore';
 import fs from 'fs';
 import path from 'path';
 
+import { hasAnyPermission, resolveAuthorizedPrincipal } from '../_lib/authRbac.js';
+
 const TRANSAK_WEBHOOK_URL = 'https://usemoneypay.site/api/webhooks/transak';
-const BOOTSTRAPPED_ADMIN_EMAIL = 'brunofamosobnb@gmail.com';
 const DEFAULT_CLIENT_PROJECT_ID = 'brunofamoso-cd74b';
 
 function getFirebaseConfigs(): {
@@ -105,103 +106,25 @@ async function verifyBearerWithFirebaseAdmin(
   }
 }
 
-async function verifyAdminAccess(params: {
-  uid: string;
-  email: string;
-  authHeader: string;
-  projectId: string;
-  appletProjectId: string;
-  appletDatabaseId: string;
-}): Promise<boolean> {
-  const { uid, email, authHeader, projectId, appletProjectId, appletDatabaseId } = params;
-  if (email.trim().toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL) return true;
-
-  const databaseId =
-    projectId === DEFAULT_CLIENT_PROJECT_ID
-      ? '(default)'
-      : projectId === appletProjectId
-      ? appletDatabaseId
-      : process.env.FIREBASE_DATABASE_ID?.trim() || '(default)';
-
-  if (process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
-    try {
-      const adminApp = getOrCreateAdminApp(projectId);
-      const fsDb =
-        databaseId && databaseId !== '(default)' ? getFirestore(adminApp, databaseId) : getFirestore(adminApp);
-      for (const col of ['admins', 'users']) {
-        const snap = await fsDb.collection(col).doc(uid).get();
-        if (!snap.exists) continue;
-        const data = snap.data() as { role?: string; status?: string } | undefined;
-        const role = (data?.role || '').toLowerCase();
-        const status = (data?.status || '').toLowerCase();
-        if (col === 'admins' ? (role === 'admin' || role === 'super_admin') && status === 'active' : role === 'admin' || role === 'super_admin') {
-          return true;
-        }
-      }
-    } catch {
-      // Fallback to Firestore REST API with caller Bearer token
-    }
-  }
-
-  const base = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-    projectId,
-  )}/databases/${encodeURIComponent(databaseId)}/documents`;
-
-  for (const col of ['admins', 'users']) {
-    try {
-      const docRes = await fetch(`${base}/${col}/${encodeURIComponent(uid)}`, {
-        headers: { Authorization: authHeader },
-      });
-      if (!docRes.ok) continue;
-      const docJson = (await docRes.json().catch(() => ({}))) as {
-        fields?: Record<string, { stringValue?: string }>;
-      };
-      const role = (docJson.fields?.role?.stringValue || '').toLowerCase();
-      const status = (docJson.fields?.status?.stringValue || '').toLowerCase();
-      if (col === 'admins') {
-        if ((role === 'admin' || role === 'super_admin') && status === 'active') return true;
-      } else if (role === 'admin' || role === 'super_admin') {
-        return true;
-      }
-    } catch {
-      // continue check
-    }
-  }
-
-  return false;
-}
-
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'POST') {
     return res.status(405).json({ ok: false, error: 'Method not allowed' });
   }
 
   try {
-    const { allowedProjects, defaultProjectId, appletProjectId, appletDatabaseId } = getFirebaseConfigs();
     const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
-
-    const verified = await verifyBearerWithFirebaseAdmin(authHeader, allowedProjects, defaultProjectId);
-    if (!verified) {
+    const principal = await resolveAuthorizedPrincipal(authHeader);
+    if (!principal) {
       return res.status(401).json({
         ok: false,
         error: 'Autenticação obrigatória com sessão Firebase verificada.',
       });
     }
 
-    const decodedEmail = (verified.decoded.email || '').trim().toLowerCase();
-    const isAdmin = await verifyAdminAccess({
-      uid: verified.decoded.uid,
-      email: decodedEmail,
-      authHeader,
-      projectId: verified.projectId,
-      appletProjectId,
-      appletDatabaseId,
-    });
-
-    if (!isAdmin) {
+    if (!hasAnyPermission(principal, ['manage_integrations'])) {
       return res.status(403).json({
         ok: false,
-        error: 'Acesso negado: apenas administradores podem registar o webhook da Transak.',
+        error: 'Acesso negado: apenas administradores autorizados podem registar o webhook da Transak.',
       });
     }
 

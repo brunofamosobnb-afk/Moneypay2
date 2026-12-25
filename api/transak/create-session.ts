@@ -5,7 +5,6 @@ import path from 'path';
 const EVM_ADDRESS_RE = /^0x[a-fA-F0-9]{40}$/;
 const TRON_ADDRESS_RE = /^T[1-9A-HJ-NP-Za-km-z]{33}$/;
 const BTC_ADDRESS_RE = /^(bc1[a-zA-HJ-NP-Z0-9]{25,87}|[13][a-km-zA-HJ-NP-Z1-9]{25,34})$/;
-const DEFAULT_EVM_TREASURY_ADDRESS = '0xee7ba2c6540e126a1a4de3b7558f621052d89b60';
 
 interface ResolvedPlatformEvmWallets {
   bep20: string;
@@ -343,40 +342,59 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       });
     }
 
-    let resolvedNetwork: 'bsc' | 'polygon' | 'mainnet' = 'polygon';
+    if (!['USDT', 'USDC', 'BTC'].includes(cryptoUpper)) {
+      return res.status(400).json({
+        error: `Ativo não autorizado para compra por cartão: ${cryptoUpper}. Permitidos: USDT, USDC ou BTC.`,
+      });
+    }
+
+    let resolvedNetwork: 'bsc' | 'polygon' | 'ethereum' | 'mainnet' = 'polygon';
     let resolvedWalletAddress = '';
 
     if (cryptoUpper === 'BTC') {
       resolvedNetwork = 'mainnet';
-      resolvedWalletAddress = platformWallets.btc;
+      resolvedWalletAddress =
+        (process.env.TRANSAK_ALLOWED_WALLET_BTC || '').trim() || platformWallets.btc;
       if (!resolvedWalletAddress || !BTC_ADDRESS_RE.test(resolvedWalletAddress)) {
         return res.status(400).json({
           error:
-            'Carteira de custódia da plataforma para Bitcoin (mainnet) não configurada. Peça ao Admin para guardar um endereço Bitcoin válido em Configurações > Redes Blockchain (platformSettings/wallets).',
+            'Carteira de custódia da plataforma para Bitcoin (mainnet) não configurada. Configure um endereço BTC válido em platformSettings/wallets (ou TRANSAK_ALLOWED_WALLET_BTC).',
         });
       }
     } else {
       const reqNet = String(network || '').trim().toLowerCase();
-      const explicitBsc = reqNet === 'bsc' || reqNet === 'bep20';
-      const fallbackEvmAddress =
-        platformWallets.polygon || platformWallets.bep20 || DEFAULT_EVM_TREASURY_ADDRESS;
+      const envPolygon = (process.env.TRANSAK_ALLOWED_WALLET_POLYGON || '').trim();
+      const envBsc = (process.env.TRANSAK_ALLOWED_WALLET_BSC || '').trim();
+      const envEth = (process.env.TRANSAK_ALLOWED_WALLET_ETHEREUM || '').trim();
+      const configuredPolygon = envPolygon || platformWallets.polygon;
+      const configuredBsc = envBsc || platformWallets.bep20;
+      const configuredEth = envEth;
 
-      if (explicitBsc && platformWallets.bep20) {
+      if (reqNet === 'bsc' || reqNet === 'bep20') {
         resolvedNetwork = 'bsc';
-        resolvedWalletAddress = platformWallets.bep20;
+        resolvedWalletAddress = configuredBsc;
+      } else if (reqNet === 'ethereum' || reqNet === 'erc20' || reqNet === 'eth') {
+        resolvedNetwork = 'ethereum';
+        resolvedWalletAddress = configuredEth;
       } else {
         resolvedNetwork = 'polygon';
-        resolvedWalletAddress = fallbackEvmAddress;
+        resolvedWalletAddress = configuredPolygon;
+      }
+
+      if (!resolvedWalletAddress) {
+        return res.status(400).json({
+          error:
+            `Carteira de custódia autorizada para a rede ${resolvedNetwork} não configurada em platformSettings/wallets (ou variável TRANSAK_ALLOWED_WALLET_${resolvedNetwork.toUpperCase()}). Por segurança, nenhum endereço fixo é utilizado como fallback.`,
+        });
       }
 
       if (
-        !resolvedWalletAddress ||
         TRON_ADDRESS_RE.test(resolvedWalletAddress) ||
         !EVM_ADDRESS_RE.test(resolvedWalletAddress)
       ) {
         return res.status(400).json({
           error:
-            'Endereço EVM (0x...) Polygon/BEP20 inválido em platformSettings/wallets. Endereços TRON (T...) não são compatíveis com a rede selecionada.',
+            `Endereço EVM (0x...) inválido configurado para a rede ${resolvedNetwork}. Endereços TRON (T...) não são compatíveis.`,
         });
       }
     }
@@ -473,7 +491,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       fiatCurrency: normalizedFiat,
       fiatAmount: numericFiatAmount,
       cryptoCurrencyCode: cryptoUpper,
-      ...(cryptoUpper !== 'BTC' ? { cryptoCurrencyList: 'USDT,USDC' } : {}),
+      cryptoCurrencyList: cryptoUpper,
       network: resolvedNetwork,
       walletAddress: resolvedWalletAddress,
       partnerCustomerId: cleanUid,

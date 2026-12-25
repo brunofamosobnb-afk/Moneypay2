@@ -931,85 +931,71 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return;
       }
 
-      const bootstrapped =
-        firebaseUser.emailVerified &&
-        firebaseUser.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
-
-      if (bootstrapped) {
-        setIsSuperAdmin(true);
-        setIsActiveStaff(true);
-        setStaffRole('super_admin');
-        setStaffPermissions(ALL_PERMS);
-      } else if (firebaseUser.emailVerified) {
+      let resolvedIsMasterAdmin = false;
+      if (firebaseUser.emailVerified) {
         try {
-          const adminDoc = await getDoc(doc(db, 'admins', firebaseUser.uid));
-          if (adminDoc.exists()) {
-            const data = adminDoc.data() as AdminMemberRecord;
-            const active = data.active !== false;
-            const role: StaffRole =
-              data.role === 'super_admin' ||
-              data.role === 'admin' ||
-              data.role === 'finance_manager' ||
-              data.role === 'support_agent' ||
-              data.role === 'auditor' ||
-              data.role === 'kyc_verifier'
-                ? data.role
-                : 'finance_manager';
-            const perms =
-              role === 'super_admin'
-                ? ALL_PERMS
-                : Array.isArray(data.permissions) && data.permissions.length > 0
-                ? data.permissions
-                : STAFF_ROLES.find((r) => r.id === role)?.defaultPermissions || [];
-            setIsSuperAdmin(active && role === 'super_admin');
-            setIsActiveStaff(active);
-            setStaffRole(active ? role : null);
-            setStaffPermissions(active ? perms : []);
-          } else {
-            const cleanEmail = (firebaseUser.email || '').trim().toLowerCase();
-            let matchedStaffMember = false;
-            if (cleanEmail) {
-              try {
-                const staffMemberSnap = await getDocs(
-                  query(
-                    collection(db, 'staffMembers'),
-                    where('email', '==', cleanEmail),
-                    limit(1),
-                  ),
-                );
-                if (!staffMemberSnap.empty) {
-                  const member = staffMemberSnap.docs[0].data() as {
-                    role?: StaffRole;
-                    permissions?: StaffPermission[];
-                    active?: boolean;
-                  };
-                  const active = member.active === true;
-                  const role: StaffRole =
-                    member.role === 'super_admin' ||
-                    member.role === 'admin' ||
-                    member.role === 'finance_manager' ||
-                    member.role === 'support_agent' ||
-                    member.role === 'auditor' ||
-                    member.role === 'kyc_verifier'
-                      ? member.role
-                      : 'support_agent';
-                  const perms =
-                    role === 'super_admin'
-                      ? ALL_PERMS
-                      : Array.isArray(member.permissions) && member.permissions.length > 0
-                      ? member.permissions
-                      : STAFF_ROLES.find((r) => r.id === role)?.defaultPermissions || [];
-                  setIsSuperAdmin(active && role === 'super_admin');
-                  setIsActiveStaff(active);
-                  setStaffRole(active ? role : null);
-                  setStaffPermissions(active ? perms : []);
-                  matchedStaffMember = true;
-                }
-              } catch {
-                // staffMembers lookup unavailable or denied
-              }
+          const idToken = await firebaseUser.getIdToken();
+          const rbacRes = await fetch('/api/admin/rbac/me', {
+            headers: { Authorization: `Bearer ${idToken}` },
+          });
+          if (rbacRes.ok) {
+            const rbac = (await rbacRes.json()) as {
+              ok?: boolean;
+              isMasterAdmin?: boolean;
+              isActiveAdminOrStaff?: boolean;
+              role?: StaffRole | 'master_admin' | 'ops_admin' | 'customer';
+              permissions?: StaffPermission[];
+            };
+            if (rbac.ok && rbac.isMasterAdmin) {
+              resolvedIsMasterAdmin = true;
+              setIsSuperAdmin(true);
+              setIsActiveStaff(true);
+              setStaffRole('super_admin');
+              setStaffPermissions(ALL_PERMS);
+            } else if (rbac.ok && rbac.isActiveAdminOrStaff && rbac.role && rbac.role !== 'customer') {
+              const safeRole: StaffRole =
+                rbac.role === 'master_admin' || rbac.role === 'super_admin' || rbac.role === 'ops_admin'
+                  ? 'admin'
+                  : (rbac.role as StaffRole);
+              const safePerms = (Array.isArray(rbac.permissions) ? rbac.permissions : []).filter(
+                (p) => p !== 'manage_staff',
+              );
+              setIsSuperAdmin(false);
+              setIsActiveStaff(true);
+              setStaffRole(safeRole);
+              setStaffPermissions(safePerms);
+            } else {
+              setIsSuperAdmin(false);
+              setIsActiveStaff(false);
+              setStaffRole(null);
+              setStaffPermissions([]);
             }
-            if (!matchedStaffMember) {
+          } else {
+            // Fallback read-only check against protected admins/{uid} (never grants Master Admin via email).
+            const adminDoc = await getDoc(doc(db, 'admins', firebaseUser.uid));
+            if (adminDoc.exists()) {
+              const data = adminDoc.data() as AdminMemberRecord & { status?: string };
+              const statusLower = String(data.status || '').toLowerCase();
+              const active =
+                data.active !== false &&
+                !['disabled', 'blocked', 'suspended', 'revoked', 'inactive'].includes(statusLower);
+              const role: StaffRole =
+                data.role === 'finance_manager' ||
+                data.role === 'support_agent' ||
+                data.role === 'auditor' ||
+                data.role === 'kyc_verifier'
+                  ? data.role
+                  : 'admin';
+              const perms = (
+                Array.isArray(data.permissions) && data.permissions.length > 0
+                  ? data.permissions
+                  : STAFF_ROLES.find((r) => r.id === role)?.defaultPermissions || []
+              ).filter((p) => p !== 'manage_staff');
+              setIsSuperAdmin(false);
+              setIsActiveStaff(active);
+              setStaffRole(active ? role : null);
+              setStaffPermissions(active ? perms : []);
+            } else {
               setIsSuperAdmin(false);
               setIsActiveStaff(false);
               setStaffRole(null);
@@ -1028,6 +1014,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setStaffRole(null);
         setStaffPermissions([]);
       }
+      const bootstrapped = resolvedIsMasterAdmin;
 
       if (firebaseUser.emailVerified) {
         try {
@@ -3914,8 +3901,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         onProgress?.('A guardar verificação KYC no Firestore...');
         const userRef = doc(db, 'users', activeUser.uid);
-        const bootstrapped =
-          resolvedEmail.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
+        const bootstrapped = isSuperAdmin;
         const safeLang: LanguageCode =
           profile?.preferredLang === 'en' ? 'en' : lang === 'en' ? 'en' : 'pt';
         const safeDob = (dateOfBirth || '').trim().slice(0, 32);
@@ -5028,11 +5014,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       amount: number;
       reason: string;
     }): Promise<{ ok: boolean; note: string }> => {
-      const MASTER_ADMIN_EMAIL = 'brunofamosobnb@gmail.com';
       if (!isSuperAdmin || !user) {
         return {
           ok: false,
-          note: `Apenas o Super Administrador (${MASTER_ADMIN_EMAIL}) pode executar apreensão de saldo (FRAUD_SEIZURE).`,
+          note: 'Apenas o Master Admin autenticado pode executar apreensão de saldo (FRAUD_SEIZURE).',
         };
       }
       const cleanReason = reason.trim().slice(0, 180);
@@ -5053,22 +5038,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const refCode = `FSEIZ-${Date.now().toString(36).toUpperCase()}`.slice(0, 80);
 
       try {
-        let masterAdminUid =
-          allUsers.find((u) => (u.email || '').trim().toLowerCase() === MASTER_ADMIN_EMAIL)?.uid ||
-          (user.email?.trim().toLowerCase() === MASTER_ADMIN_EMAIL ? user.uid : '');
-
-        if (!masterAdminUid) {
-          const snap = await getDocs(
-            query(collection(db, 'users'), where('email', '==', MASTER_ADMIN_EMAIL), limit(1)),
-          );
-          if (!snap.empty) {
-            masterAdminUid = snap.docs[0].id;
-          }
-        }
+        const masterAdminUid = user.uid;
+        const MASTER_ADMIN_EMAIL = staffEmail;
         if (!masterAdminUid) {
           return {
             ok: false,
-            note: `Conta mestra (${MASTER_ADMIN_EMAIL}) não encontrada na coleção users.`,
+            note: 'UID do Master Admin não disponível na sessão atual.',
           };
         }
         if (targetUid === masterAdminUid) {
@@ -5086,7 +5061,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
           if (!suspectSnap.exists()) throw new Error('Utilizador suspeito não encontrado.');
           if (!masterSnap.exists()) {
-            throw new Error(`Conta mestra (${MASTER_ADMIN_EMAIL}) não encontrada no Firestore.`);
+            throw new Error('Conta do Master Admin não encontrada no Firestore.');
           }
 
           const suspect = suspectSnap.data() as UserProfile;
@@ -5362,7 +5337,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }): Promise<{ ok: boolean; note: string }> => {
       const currentUser = auth.currentUser || user;
       if (!isSuperAdmin || !currentUser) {
-        return { ok: false, note: 'Apenas o Super Administrador pode adicionar funcionários.' };
+        return { ok: false, note: 'Apenas o Master Admin pode adicionar funcionários.' };
+      }
+      if (role === 'super_admin') {
+        return { ok: false, note: 'Não é permitido atribuir a função de Master Admin / Super Admin a outra conta.' };
       }
       const cleanName = fullName.trim().slice(0, 120);
       const cleanEmail = email.trim().toLowerCase().slice(0, 160);
@@ -5372,13 +5350,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       const memberId = `stf_${cleanEmail.replace(/[^a-z0-9]/g, '_').slice(0, 80)}`;
       const isActive = status !== 'blocked';
+      const safePerms = permissions.filter((p) => p !== 'manage_staff');
 
       try {
         const payload: Record<string, unknown> = {
           name: cleanName,
           email: cleanEmail,
           role,
-          permissions,
+          permissions: safePerms,
           active: isActive,
           createdAt: serverTimestamp(),
           createdBy: (currentUser.email || currentUser.uid).slice(0, 160),
@@ -5418,6 +5397,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!isSuperAdmin || !user) return;
       const target = staffList.find((s) => s.id === staffId);
       if (!target) return;
+      if (patch.role === 'super_admin') {
+        pushToast({ type: 'error', title: 'Não é permitido promover outra conta para Master Admin / Super Admin.' });
+        return;
+      }
+      if (target.role === 'super_admin' || target.linkedUid === user.uid) {
+        pushToast({ type: 'error', title: 'Não é permitido alterar ou suspender o Master Admin.' });
+        return;
+      }
       try {
         await updateDoc(doc(db, 'staff', staffId), {
           ...(patch.fullName !== undefined ? { fullName: patch.fullName.trim().slice(0, 120) } : {}),
@@ -5457,6 +5444,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const target = staffList.find((s) => s.id === staffId);
       const cleanUid = targetUid.trim();
       if (!target || !cleanUid) return;
+      if (target.role === 'super_admin' || cleanUid === user.uid) {
+        pushToast({ type: 'error', title: 'Não é permitido sobrescrever o acesso do Master Admin.' });
+        return;
+      }
       try {
         await updateDoc(doc(db, 'staff', staffId), {
           linkedUid: cleanUid,
@@ -5490,8 +5481,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!isSuperAdmin || !user) return;
       const target = staffList.find((s) => s.id === staffId);
       if (!target) return;
-      if (target.linkedUid === user.uid || target.email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()) {
-        pushToast({ type: 'error', title: 'Não é possível remover o Super Administrador principal.' });
+      if (target.linkedUid === user.uid || target.role === 'super_admin') {
+        pushToast({ type: 'error', title: 'Não é possível remover o Master Admin principal.' });
         return;
       }
       try {

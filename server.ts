@@ -81,6 +81,27 @@ import {
   quarantineAlertEmail,
   withdrawalCompletedEmail,
 } from './api/_lib/emailTemplates.js';
+import {
+  createTransakApiClient,
+  reconcileTransakOrders,
+  settleTransakOrder,
+  verifyTransakWebhookJwt,
+  type TransakDbAdapter,
+} from './api/_lib/transakCore.js';
+import {
+  canManageAdminTarget,
+  canResolveP2PDispute,
+  canViewAllP2POrders,
+  evaluateAdminAccess,
+  fetchProtectedMemberDocs,
+  getRbacAdminFirestoreApp,
+  hasAnyPermission,
+  hasEmailNotificationPermission,
+  resolveAuthorizedPrincipal,
+  sanitizeAssignablePermissions,
+  type AdminPermission,
+  type AuthPrincipal,
+} from './api/_lib/authRbac.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -187,6 +208,11 @@ function getClientIp(req: Request): string {
 /**
  * Middleware: require valid Firebase Auth Bearer ID token on sensitive custody endpoints.
  */
+type AuthedRequest = Request & {
+  authUser?: { uid: string; email: string; emailVerified: boolean; projectId?: string };
+  authPrincipal?: AuthPrincipal;
+};
+
 async function requireFirebaseAuth(req: Request, res: Response, next: NextFunction) {
   const verified = await verifyFirebaseBearerToken(req.headers.authorization, allowedFirebaseProjectIds);
   if (!verified || !verified.uid) {
@@ -196,9 +222,223 @@ async function requireFirebaseAuth(req: Request, res: Response, next: NextFuncti
     });
     return;
   }
-  (req as Request & { authUser?: typeof verified }).authUser = verified;
+  (req as AuthedRequest).authUser = verified;
   next();
 }
+
+async function resolvePrincipalForRequest(req: Request): Promise<AuthPrincipal | null> {
+  const authed = req as AuthedRequest;
+  if (authed.authPrincipal) return authed.authPrincipal;
+  const authHeader = String(req.headers.authorization || '');
+  const principal = await resolveAuthorizedPrincipal(authHeader, {
+    allowedProjects: allowedFirebaseProjectIds,
+    defaultProjectId:
+      process.env.FIREBASE_PROJECT_ID?.trim() ||
+      process.env.VITE_FIREBASE_PROJECT_ID?.trim() ||
+      DEFAULT_CLIENT_PROJECT_ID,
+    appletProjectId: firebaseProjectId,
+    appletDatabaseId: firebaseDatabaseId,
+  });
+  if (principal) {
+    authed.authPrincipal = principal;
+    authed.authUser = {
+      uid: principal.uid,
+      email: principal.email,
+      emailVerified: principal.emailVerified,
+      projectId: principal.projectId,
+    };
+  }
+  return principal;
+}
+
+function requirePermission(...perms: AdminPermission[]) {
+  return async (req: Request, res: Response, next: NextFunction) => {
+    const principal = await resolvePrincipalForRequest(req);
+    if (!principal) {
+      res.status(401).json({
+        ok: false,
+        error: 'Autenticação obrigatória com sessão Firebase verificada.',
+      });
+      return;
+    }
+    if (!hasAnyPermission(principal, perms)) {
+      res.status(403).json({
+        ok: false,
+        error: 'Acesso negado: permissões administrativas insuficientes para esta operação.',
+      });
+      return;
+    }
+    next();
+  };
+}
+
+async function requireMasterAdmin(req: Request, res: Response, next: NextFunction) {
+  const principal = await resolvePrincipalForRequest(req);
+  if (!principal) {
+    res.status(401).json({
+      ok: false,
+      error: 'Autenticação obrigatória com sessão Firebase verificada.',
+    });
+    return;
+  }
+  if (!principal.isMasterAdmin) {
+    res.status(403).json({
+      ok: false,
+      error: 'Acesso restrito exclusivamente ao Master Admin autorizado.',
+    });
+    return;
+  }
+  next();
+}
+
+/**
+ * GET /api/admin/rbac/me
+ * Returns authoritative backend-verified role and permissions for the signed-in principal.
+ */
+app.get('/api/admin/rbac/me', async (req: Request, res: Response) => {
+  const principal = await resolvePrincipalForRequest(req);
+  if (!principal) {
+    res.status(401).json({ ok: false, error: 'Autenticação obrigatória.' });
+    return;
+  }
+  res.status(200).json({
+    ok: true,
+    uid: principal.uid,
+    emailVerified: principal.emailVerified,
+    isMasterAdmin: principal.isMasterAdmin,
+    isActiveAdminOrStaff: principal.isActiveAdminOrStaff,
+    role: principal.effectiveRole,
+    permissions: principal.permissions,
+    source: principal.source,
+  });
+});
+
+/**
+ * POST /api/admin/members - Master Admin only: create or link admin/staff member.
+ */
+app.post('/api/admin/members', requireMasterAdmin, async (req: Request, res: Response) => {
+  const actor = (req as AuthedRequest).authPrincipal!;
+  const body = (req.body || {}) as {
+    uid?: string;
+    fullName?: string;
+    email?: string;
+    phone?: string;
+    role?: string;
+    permissions?: unknown;
+    active?: boolean;
+  };
+  const targetUid = String(body.uid || '').trim();
+  const requestedRole = String(body.role || '').trim().toLowerCase();
+  const guard = canManageAdminTarget({
+    actor,
+    targetUid,
+    action: 'create',
+    requestedRole,
+  });
+  if (!guard.allowed) {
+    res.status(403).json({ ok: false, error: guard.reason });
+    return;
+  }
+  const dbId = resolveFirestoreDatabaseForProject(actor.projectId);
+  const adminDb = getRbacAdminFirestoreApp(actor.projectId, dbId);
+  if (!adminDb) {
+    res.status(503).json({
+      ok: false,
+      error: 'FIREBASE_SERVICE_ACCOUNT_JSON não configurado no servidor para gravação administrativa.',
+    });
+    return;
+  }
+  const perms = sanitizeAssignablePermissions(body.permissions);
+  const now = new Date();
+  await adminDb.collection('admins').doc(targetUid).set({
+    uid: targetUid,
+    fullName: String(body.fullName || '').trim().slice(0, 120),
+    email: String(body.email || '').trim().toLowerCase().slice(0, 160),
+    phone: String(body.phone || '').trim().slice(0, 32),
+    role: requestedRole,
+    permissions: perms,
+    active: body.active !== false,
+    createdBy: actor.uid,
+    createdAt: now,
+    updatedAt: now,
+  });
+  res.status(201).json({ ok: true, uid: targetUid, role: requestedRole, permissions: perms });
+});
+
+/**
+ * PUT /api/admin/members/:uid - Master Admin only: promote/demote/suspend/update admin or staff.
+ */
+app.put('/api/admin/members/:uid', requireMasterAdmin, async (req: Request, res: Response) => {
+  const actor = (req as AuthedRequest).authPrincipal!;
+  const targetUid = String(req.params.uid || '').trim();
+  const body = (req.body || {}) as {
+    role?: string;
+    permissions?: unknown;
+    active?: boolean;
+    status?: string;
+    fullName?: string;
+    phone?: string;
+  };
+  const isSuspending =
+    body.active === false ||
+    (typeof body.status === 'string' &&
+      ['disabled', 'blocked', 'suspended', 'inactive'].includes(body.status.trim().toLowerCase()));
+  const guard = canManageAdminTarget({
+    actor,
+    targetUid,
+    action: isSuspending ? 'suspend' : 'update',
+    requestedRole: body.role !== undefined ? String(body.role) : undefined,
+  });
+  if (!guard.allowed) {
+    res.status(403).json({ ok: false, error: guard.reason });
+    return;
+  }
+  const dbId = resolveFirestoreDatabaseForProject(actor.projectId);
+  const adminDb = getRbacAdminFirestoreApp(actor.projectId, dbId);
+  if (!adminDb) {
+    res.status(503).json({
+      ok: false,
+      error: 'FIREBASE_SERVICE_ACCOUNT_JSON não configurado no servidor para gravação administrativa.',
+    });
+    return;
+  }
+  const patch: Record<string, unknown> = { updatedAt: new Date() };
+  if (body.role !== undefined) patch.role = String(body.role).trim().toLowerCase();
+  if (body.permissions !== undefined) patch.permissions = sanitizeAssignablePermissions(body.permissions);
+  if (typeof body.active === 'boolean') patch.active = body.active;
+  if (body.fullName !== undefined) patch.fullName = String(body.fullName).trim().slice(0, 120);
+  if (body.phone !== undefined) patch.phone = String(body.phone).trim().slice(0, 32);
+  await adminDb.collection('admins').doc(targetUid).set(patch, { merge: true });
+  res.status(200).json({ ok: true, uid: targetUid });
+});
+
+/**
+ * DELETE /api/admin/members/:uid - Master Admin only: remove admin/staff (Master Admin cannot be removed).
+ */
+app.delete('/api/admin/members/:uid', requireMasterAdmin, async (req: Request, res: Response) => {
+  const actor = (req as AuthedRequest).authPrincipal!;
+  const targetUid = String(req.params.uid || '').trim();
+  const guard = canManageAdminTarget({
+    actor,
+    targetUid,
+    action: 'delete',
+  });
+  if (!guard.allowed) {
+    res.status(403).json({ ok: false, error: guard.reason });
+    return;
+  }
+  const dbId = resolveFirestoreDatabaseForProject(actor.projectId);
+  const adminDb = getRbacAdminFirestoreApp(actor.projectId, dbId);
+  if (!adminDb) {
+    res.status(503).json({
+      ok: false,
+      error: 'FIREBASE_SERVICE_ACCOUNT_JSON não configurado no servidor para remoção administrativa.',
+    });
+    return;
+  }
+  await adminDb.collection('admins').doc(targetUid).delete();
+  res.status(200).json({ ok: true, deletedUid: targetUid });
+});
 
 /**
  * GET /api/custody/status
@@ -242,7 +482,7 @@ app.get('/api/custody/status', (req: Request, res: Response) => {
  * Executes a REAL official API check for BitGo, Fireblocks, or public blockchain RPC nodes.
  * Never fakes a "connected" status when credentials are missing.
  */
-app.post('/api/custody/integrations/test', requireFirebaseAuth, async (req: Request, res: Response) => {
+app.post('/api/custody/integrations/test', requirePermission('manage_integrations'), async (req: Request, res: Response) => {
   const ip = getClientIp(req);
   const rl = checkRateLimit(`test:${ip}`, 15, 60_000);
   if (!rl.allowed) {
@@ -397,7 +637,7 @@ app.post('/api/custody/integrations/test', requireFirebaseAuth, async (req: Requ
  * Performs a real, READ-ONLY diagnostic query against BitGo for a given asset/network pair (e.g. USDT / SPL).
  * Never creates fake addresses, never modifies balances, and never exposes secret values.
  */
-app.post('/api/custody/wallets/diagnose', requireFirebaseAuth, async (req: Request, res: Response) => {
+app.post('/api/custody/wallets/diagnose', requirePermission('manage_custody', 'manage_wallets'), async (req: Request, res: Response) => {
   const authUser = (req as Request & { authUser?: { uid: string } }).authUser;
   const rl = checkRateLimit(`diag:${authUser?.uid || getClientIp(req)}`, 20, 60_000);
   if (!rl.allowed) {
@@ -452,7 +692,7 @@ app.post('/api/custody/wallets/diagnose', requireFirebaseAuth, async (req: Reque
  * Read-only discovery of all wallets on BitGo Sandbox (GET /api/v2/wallets).
  * Never creates wallets, never invents IDs/addresses, never exposes BITGO_ACCESS_TOKEN.
  */
-app.get('/api/custody/bitgo/wallets', requireFirebaseAuth, async (req: Request, res: Response) => {
+app.get('/api/custody/bitgo/wallets', requirePermission('manage_custody', 'view_ledger'), async (req: Request, res: Response) => {
   const authUser = (req as Request & { authUser?: { uid: string } }).authUser;
   const rl = checkRateLimit(`bgwallets:${authUser?.uid || getClientIp(req)}`, 20, 60_000);
   if (!rl.allowed) {
@@ -470,7 +710,7 @@ app.get('/api/custody/bitgo/wallets', requireFirebaseAuth, async (req: Request, 
  * env presence (never values), auth, enterprise, existing wallets, 6 networks (BEP20/TRC20 priority),
  * and separate normal HMAC webhook vs Policy Signing Keys status.
  */
-app.get('/api/custody/bitgo/status', requireFirebaseAuth, async (req: Request, res: Response) => {
+app.get('/api/custody/bitgo/status', requirePermission('manage_custody', 'manage_integrations', 'view_audit'), async (req: Request, res: Response) => {
   const authUser = (req as Request & { authUser?: { uid: string } }).authUser;
   const rl = checkRateLimit(`bgstatus:${authUser?.uid || getClientIp(req)}`, 30, 60_000);
   if (!rl.allowed) {
@@ -489,7 +729,7 @@ app.get('/api/custody/bitgo/status', requireFirebaseAuth, async (req: Request, r
  * Evaluates SOL, USDT (SPL), and USDC (SPL) individually and separates Wallet Webhooks from Policy Webhooks.
  * Never exposes secret values or creates wallets.
  */
-app.get('/api/custody/solana/status', requireFirebaseAuth, async (req: Request, res: Response) => {
+app.get('/api/custody/solana/status', requirePermission('manage_custody', 'manage_integrations', 'view_audit'), async (req: Request, res: Response) => {
   const authUser = (req as Request & { authUser?: { uid: string } }).authUser;
   const rl = checkRateLimit(`solstatus:${authUser?.uid || getClientIp(req)}`, 30, 60_000);
   if (!rl.allowed) {
@@ -507,7 +747,7 @@ app.get('/api/custody/solana/status', requireFirebaseAuth, async (req: Request, 
  * Returns BitGo Test JWKS status, local Ed25519 PUBLIC key summary (never private key),
  * and Policy API v1 /webhooks/settings + /webhooks/keys list.
  */
-app.get('/api/custody/bitgo/webhook-keys/status', requireFirebaseAuth, async (req: Request, res: Response) => {
+app.get('/api/custody/bitgo/webhook-keys/status', requirePermission('manage_custody', 'view_audit'), async (req: Request, res: Response) => {
   const authUser = (req as Request & { authUser?: { uid: string } }).authUser;
   const rl = checkRateLimit(`whkstatus:${authUser?.uid || getClientIp(req)}`, 30, 60_000);
   if (!rl.allowed) {
@@ -544,7 +784,7 @@ app.get('/api/custody/bitgo/webhook-keys/status', requireFirebaseAuth, async (re
  * POST /api/custody/bitgo/webhook-keys/generate
  * Generates an Ed25519 key pair strictly server-side; returns ONLY the public JWKS and fingerprint.
  */
-app.post('/api/custody/bitgo/webhook-keys/generate', requireFirebaseAuth, (req: Request, res: Response) => {
+app.post('/api/custody/bitgo/webhook-keys/generate', requireMasterAdmin, (req: Request, res: Response) => {
   const body = req.body as { keyId?: string; keyName?: string };
   const result = generateWebhookSigningKeyPair(
     body?.keyId || DEFAULT_WEBHOOK_KEY_ID,
@@ -558,7 +798,7 @@ app.post('/api/custody/bitgo/webhook-keys/generate', requireFirebaseAuth, (req: 
  * Registers the public JWKS on BitGo Test Policy API v1 using an admin-provided X-BitGo-OTP.
  * OTP is forwarded only in-flight and NEVER stored or logged.
  */
-app.post('/api/custody/bitgo/webhook-keys/register', requireFirebaseAuth, async (req: Request, res: Response) => {
+app.post('/api/custody/bitgo/webhook-keys/register', requireMasterAdmin, async (req: Request, res: Response) => {
   const authUser = (req as Request & { authUser?: { uid: string } }).authUser;
   const rl = checkRateLimit(`whkreg:${authUser?.uid || getClientIp(req)}`, 10, 60_000);
   if (!rl.allowed) {
@@ -580,7 +820,7 @@ app.post('/api/custody/bitgo/webhook-keys/register', requireFirebaseAuth, async 
  * PUT /api/policy/v1/enterprises/{ENTERPRISE_ID}/webhooks/settings
  * X-BitGo-OTP (if supplied) is forwarded only in-flight and NEVER stored or logged.
  */
-app.put('/api/custody/bitgo/webhook-keys/settings', requireFirebaseAuth, async (req: Request, res: Response) => {
+app.put('/api/custody/bitgo/webhook-keys/settings', requireMasterAdmin, async (req: Request, res: Response) => {
   const authUser = (req as Request & { authUser?: { uid: string } }).authUser;
   const rl = checkRateLimit(`whkset:${authUser?.uid || getClientIp(req)}`, 10, 60_000);
   if (!rl.allowed) {
@@ -605,7 +845,7 @@ app.put('/api/custody/bitgo/webhook-keys/settings', requireFirebaseAuth, async (
  * Generates a new Ed25519 key pair server-side and registers it on BitGo Test while keeping
  * the previous key active until the replacement is confirmed.
  */
-app.post('/api/custody/bitgo/webhook-keys/rotate', requireFirebaseAuth, async (req: Request, res: Response) => {
+app.post('/api/custody/bitgo/webhook-keys/rotate', requireMasterAdmin, async (req: Request, res: Response) => {
   const body = req.body as { otp?: string; newKeyId?: string; keyName?: string };
   const cleanOtp = String(body?.otp || '').trim();
   if (!/^\d{6,10}$/.test(cleanOtp)) {
@@ -633,7 +873,7 @@ app.post('/api/custody/bitgo/webhook-keys/rotate', requireFirebaseAuth, async (r
  * DELETE /api/custody/bitgo/webhook-keys/:keyId
  * Revokes an old Webhook Signing Key ONLY after confirming a replacement active key on BitGo Test.
  */
-app.delete('/api/custody/bitgo/webhook-keys/:keyId', requireFirebaseAuth, async (req: Request, res: Response) => {
+app.delete('/api/custody/bitgo/webhook-keys/:keyId', requireMasterAdmin, async (req: Request, res: Response) => {
   const body = (req.body || {}) as { otp?: string; confirmNewKeyId?: string };
   const result = await revokeBitgoWebhookKey({
     keyId: String(req.params.keyId || ''),
@@ -648,7 +888,7 @@ app.delete('/api/custody/bitgo/webhook-keys/:keyId', requireFirebaseAuth, async 
  * Runs real cryptographic checks: live BitGo Test JWKS fetch + Ed25519 JWT verify +
  * SHA-256 tamper rejection + unauthorized issuer rejection + replay guard + signed Policy response.
  */
-app.post('/api/custody/bitgo/webhook-keys/verify-self-test', requireFirebaseAuth, async (_req: Request, res: Response) => {
+app.post('/api/custody/bitgo/webhook-keys/verify-self-test', requirePermission('manage_custody', 'view_audit'), async (_req: Request, res: Response) => {
   const report = await runWebhookCryptoSelfTest();
   res.status(200).json(report);
 });
@@ -1041,7 +1281,7 @@ app.post('/api/finance/rates/quote', requireFirebaseAuth, async (req: Request, r
  * GET /api/finance/services/status
  * Centralized real readiness report for ALL 16 MONEY PAY integrations (requires verified Firebase auth).
  */
-app.get('/api/finance/services/status', requireFirebaseAuth, async (req: Request, res: Response) => {
+app.get('/api/finance/services/status', requirePermission('manage_integrations', 'view_audit', 'view_reports'), async (req: Request, res: Response) => {
   const authUser = (req as Request & { authUser?: { uid: string } }).authUser;
   const rl = checkRateLimit(`svcstatus:${authUser?.uid || getClientIp(req)}`, 20, 60_000);
   if (!rl.allowed) {
@@ -1059,7 +1299,7 @@ app.get('/api/finance/services/status', requireFirebaseAuth, async (req: Request
  * Returns live BitGo wallet balances across all 5 active chains (TRC20, SPL, BTC, ERC20, BEP20)
  * alongside live market spot prices. Never exposes secret credentials.
  */
-app.get('/api/custody/balances', requireFirebaseAuth, async (req: Request, res: Response) => {
+app.get('/api/custody/balances', requirePermission('manage_custody', 'view_ledger', 'view_reports'), async (req: Request, res: Response) => {
   const authUser = (req as Request & { authUser?: { uid: string } }).authUser;
   const rl = checkRateLimit(`custbal:${authUser?.uid || getClientIp(req)}`, 30, 60_000);
   if (!rl.allowed) {
@@ -1267,11 +1507,15 @@ app.get('/api/p2p/orders', requireFirebaseAuth, (req: Request, res: Response) =>
 });
 
 // GET /api/p2p/orders/:id - Get order details
-app.get('/api/p2p/orders/:id', requireFirebaseAuth, (req: Request, res: Response) => {
-  const authUser = (req as Request & { authUser?: { uid: string; email: string } }).authUser;
-  const isAdmin = authUser?.email?.includes('admin') || authUser?.email === 'brunofamosobnb@gmail.com';
+app.get('/api/p2p/orders/:id', requireFirebaseAuth, async (req: Request, res: Response) => {
+  const principal = await resolvePrincipalForRequest(req);
+  if (!principal) {
+    res.status(401).json({ ok: false, error: 'Autenticação obrigatória.' });
+    return;
+  }
   const order = getP2POrderById(req.params.id);
-  if (!order || (!isAdmin && order.buyerId !== authUser?.uid && order.sellerId !== authUser?.uid)) {
+  const isParticipant = Boolean(order && (order.buyerId === principal.uid || order.sellerId === principal.uid));
+  if (!order || (!isParticipant && !canViewAllP2POrders(principal))) {
     res.status(404).json({ ok: false, error: 'Ordem P2P não encontrada ou acesso não autorizado.' });
     return;
   }
@@ -1359,18 +1603,20 @@ app.post('/api/p2p/orders/:id/dispute', requireFirebaseAuth, (req: Request, res:
 });
 
 // POST /api/p2p/orders/:id/resolve-dispute - Admin resolves dispute
-app.post('/api/p2p/orders/:id/resolve-dispute', requireFirebaseAuth, (req: Request, res: Response) => {
-  const authUser = (req as Request & { authUser?: { uid: string; email: string } }).authUser;
-  const email = authUser?.email || '';
-  const isAdmin = email.includes('admin') || email === 'brunofamosobnb@gmail.com';
-  if (!isAdmin) {
-    res.status(403).json({ ok: false, error: 'Apenas administradores podem resolver disputas P2P.' });
+app.post('/api/p2p/orders/:id/resolve-dispute', requireFirebaseAuth, async (req: Request, res: Response) => {
+  const principal = await resolvePrincipalForRequest(req);
+  if (!principal) {
+    res.status(401).json({ ok: false, error: 'Autenticação obrigatória.' });
+    return;
+  }
+  if (!canResolveP2PDispute(principal)) {
+    res.status(403).json({ ok: false, error: 'Apenas administradores autorizados podem resolver disputas P2P.' });
     return;
   }
   const b = req.body || {};
   const result = resolveP2PDispute({
     orderId: req.params.id,
-    adminUid: authUser?.uid || '',
+    adminUid: principal.uid,
     resolution: b.resolution === 'refunded_to_seller' ? 'refunded_to_seller' : 'released_to_buyer',
     reason: String(b.reason || 'Decisão administrativa após conferência de extrato bancário.'),
   });
@@ -1378,11 +1624,13 @@ app.post('/api/p2p/orders/:id/resolve-dispute', requireFirebaseAuth, (req: Reque
 });
 
 // GET /api/p2p/orders/:id/messages - Get chat messages
-app.get('/api/p2p/orders/:id/messages', requireFirebaseAuth, (req: Request, res: Response) => {
-  const authUser = (req as Request & { authUser?: { uid: string; email: string } }).authUser;
-  const email = authUser?.email || '';
-  const isAdmin = email.includes('admin') || email === 'brunofamosobnb@gmail.com';
-  const messages = listP2PMessages(req.params.id, authUser?.uid || '', isAdmin);
+app.get('/api/p2p/orders/:id/messages', requireFirebaseAuth, async (req: Request, res: Response) => {
+  const principal = await resolvePrincipalForRequest(req);
+  if (!principal) {
+    res.status(401).json({ ok: false, error: 'Autenticação obrigatória.' });
+    return;
+  }
+  const messages = listP2PMessages(req.params.id, principal.uid, canViewAllP2POrders(principal));
   res.json({ ok: true, messages });
 });
 
@@ -1464,11 +1712,11 @@ app.post('/api/chat', requireFirebaseAuth, async (req: Request, res: Response) =
   };
 
   if (b.mode === 'admin-copilot') {
-    const email = (authUser?.email || '').trim().toLowerCase();
-    if (email !== 'brunofamosobnb@gmail.com') {
+    const principal = await resolvePrincipalForRequest(req);
+    if (!principal?.isMasterAdmin) {
       res.status(403).json({
         ok: false,
-        error: 'Acesso restrito exclusivamente ao Super Administrador.',
+        error: 'Acesso restrito exclusivamente ao Master Admin.',
       });
       return;
     }
@@ -1503,17 +1751,9 @@ app.post('/api/chat', requireFirebaseAuth, async (req: Request, res: Response) =
   });
 });
 
-// POST /api/ai/admin-copilot - Super Admin exclusive AI Copilot with structured JSON proposals
-app.post('/api/ai/admin-copilot', requireFirebaseAuth, async (req: Request, res: Response) => {
-  const authUser = (req as Request & { authUser?: { uid: string; email?: string } }).authUser;
-  const email = (authUser?.email || '').trim().toLowerCase();
-  if (email !== 'brunofamosobnb@gmail.com') {
-    res.status(403).json({
-      ok: false,
-      error: 'Acesso restrito exclusivamente ao Super Administrador.',
-    });
-    return;
-  }
+// POST /api/ai/admin-copilot - Master Admin exclusive AI Copilot with structured JSON proposals
+app.post('/api/ai/admin-copilot', requireMasterAdmin, async (req: Request, res: Response) => {
+  const authUser = (req as AuthedRequest).authUser;
 
   const rl = checkRateLimit(`ai_admin:${authUser?.uid || getClientIp(req)}`, 30, 60_000);
   if (!rl.allowed) {
@@ -1749,42 +1989,59 @@ app.post('/api/transak/create-session', requireFirebaseAuth, async (req: Request
       return;
     }
 
-    let resolvedNetwork: 'bsc' | 'polygon' | 'mainnet' = 'polygon';
+    if (!['USDT', 'USDC', 'BTC'].includes(cryptoUpper)) {
+      res.status(400).json({
+        error: `Ativo não autorizado para compra por cartão: ${cryptoUpper}. Permitidos: USDT, USDC ou BTC.`,
+      });
+      return;
+    }
+
+    let resolvedNetwork: 'bsc' | 'polygon' | 'ethereum' | 'mainnet' = 'polygon';
     let resolvedWalletAddress = '';
-    const DEFAULT_EVM_TREASURY_ADDRESS = '0xee7ba2c6540e126a1a4de3b7558f621052d89b60';
 
     if (cryptoUpper === 'BTC') {
       resolvedNetwork = 'mainnet';
-      resolvedWalletAddress = platformWallets.btc;
+      resolvedWalletAddress =
+        (process.env.TRANSAK_ALLOWED_WALLET_BTC || '').trim() || platformWallets.btc;
       if (!resolvedWalletAddress || !TRANSAK_BTC_ADDRESS_RE.test(resolvedWalletAddress)) {
         res.status(400).json({
           error:
-            'Carteira de custódia da plataforma para Bitcoin (mainnet) não configurada. Peça ao Admin para guardar um endereço Bitcoin válido em Configurações > Redes Blockchain (platformSettings/wallets).',
+            'Carteira de custódia da plataforma para Bitcoin (mainnet) não configurada. Configure um endereço BTC válido em platformSettings/wallets (ou TRANSAK_ALLOWED_WALLET_BTC).',
         });
         return;
       }
     } else {
       const reqNet = String(network || '').trim().toLowerCase();
-      const explicitBsc = reqNet === 'bsc' || reqNet === 'bep20';
-      const fallbackEvmAddress =
-        platformWallets.polygon || platformWallets.bep20 || DEFAULT_EVM_TREASURY_ADDRESS;
+      const envPolygon = (process.env.TRANSAK_ALLOWED_WALLET_POLYGON || '').trim();
+      const envBsc = (process.env.TRANSAK_ALLOWED_WALLET_BSC || '').trim();
+      const envEth = (process.env.TRANSAK_ALLOWED_WALLET_ETHEREUM || '').trim();
+      const configuredPolygon = envPolygon || platformWallets.polygon;
+      const configuredBsc = envBsc || platformWallets.bep20;
 
-      if (explicitBsc && platformWallets.bep20) {
+      if (reqNet === 'bsc' || reqNet === 'bep20') {
         resolvedNetwork = 'bsc';
-        resolvedWalletAddress = platformWallets.bep20;
+        resolvedWalletAddress = configuredBsc;
+      } else if (reqNet === 'ethereum' || reqNet === 'erc20' || reqNet === 'eth') {
+        resolvedNetwork = 'ethereum';
+        resolvedWalletAddress = envEth;
       } else {
         resolvedNetwork = 'polygon';
-        resolvedWalletAddress = fallbackEvmAddress;
+        resolvedWalletAddress = configuredPolygon;
+      }
+
+      if (!resolvedWalletAddress) {
+        res.status(400).json({
+          error: `Carteira de custódia autorizada para a rede ${resolvedNetwork} não configurada em platformSettings/wallets (ou variável TRANSAK_ALLOWED_WALLET_${resolvedNetwork.toUpperCase()}). Por segurança, nenhum endereço fixo é utilizado como fallback.`,
+        });
+        return;
       }
 
       if (
-        !resolvedWalletAddress ||
         TRANSAK_TRON_ADDRESS_RE.test(resolvedWalletAddress) ||
         !TRANSAK_EVM_ADDRESS_RE.test(resolvedWalletAddress)
       ) {
         res.status(400).json({
-          error:
-            'Endereço EVM (0x...) Polygon/BEP20 inválido em platformSettings/wallets. Endereços TRON (T...) não são compatíveis com a rede selecionada.',
+          error: `Endereço EVM (0x...) inválido configurado para a rede ${resolvedNetwork}. Endereços TRON (T...) não são compatíveis.`,
         });
         return;
       }
@@ -1878,7 +2135,7 @@ app.post('/api/transak/create-session', requireFirebaseAuth, async (req: Request
       fiatCurrency: normalizedFiat,
       fiatAmount: numericFiatAmount,
       cryptoCurrencyCode: cryptoUpper,
-      ...(cryptoUpper !== 'BTC' ? { cryptoCurrencyList: 'USDT,USDC' } : {}),
+      cryptoCurrencyList: cryptoUpper,
       network: resolvedNetwork,
       walletAddress: resolvedWalletAddress,
       partnerCustomerId: cleanUid,
@@ -1977,52 +2234,14 @@ app.post('/api/transak/create-session', requireFirebaseAuth, async (req: Request
 });
 
 // POST /api/transak/register-webhook - Admin-only Transak webhook URL registration
-app.post('/api/transak/register-webhook', requireFirebaseAuth, async (req: Request, res: Response) => {
-  const authUser = (req as Request & { authUser?: { uid: string; email?: string; projectId?: string } }).authUser;
+app.post('/api/transak/register-webhook', requirePermission('manage_integrations'), async (req: Request, res: Response) => {
+  const authUser = (req as AuthedRequest).authUser;
   const uid = authUser?.uid || '';
-  const email = (authUser?.email || '').trim().toLowerCase();
-  const tokenProjectId = authUser?.projectId || DEFAULT_CLIENT_PROJECT_ID;
-  const tokenDatabaseId = resolveFirestoreDatabaseForProject(tokenProjectId);
 
   const rl = checkRateLimit(`transak_wh_reg:${uid || getClientIp(req)}`, 10, 60_000);
   if (!rl.allowed) {
     res.setHeader('Retry-After', String(rl.retryAfterSec));
     res.status(429).json({ ok: false, error: 'Limite de pedidos excedido. Aguarde um minuto.' });
-    return;
-  }
-
-  let isAdmin = email === 'brunofamosobnb@gmail.com';
-  if (!isAdmin && uid) {
-    const authHeader = String(req.headers.authorization || '');
-    const base = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-      tokenProjectId,
-    )}/databases/${encodeURIComponent(tokenDatabaseId)}/documents`;
-    for (const col of ['admins', 'users']) {
-      try {
-        const docRes = await fetch(`${base}/${col}/${encodeURIComponent(uid)}`, {
-          headers: { Authorization: authHeader },
-        });
-        if (!docRes.ok) continue;
-        const docJson = (await docRes.json().catch(() => ({}))) as {
-          fields?: Record<string, { stringValue?: string }>;
-        };
-        const role = (docJson.fields?.role?.stringValue || '').toLowerCase();
-        const status = (docJson.fields?.status?.stringValue || '').toLowerCase();
-        if (col === 'admins' ? (role === 'admin' || role === 'super_admin') && status === 'active' : role === 'admin' || role === 'super_admin') {
-          isAdmin = true;
-          break;
-        }
-      } catch {
-        // continue
-      }
-    }
-  }
-
-  if (!isAdmin) {
-    res.status(403).json({
-      ok: false,
-      error: 'Acesso negado: apenas administradores podem registar o webhook da Transak.',
-    });
     return;
   }
 
@@ -2211,7 +2430,38 @@ app.post('/api/transak/register-webhook', requireFirebaseAuth, async (req: Reque
   }
 });
 
-// GET/POST /api/transak/verify-order - Idempotent Transak order polling & credit settlement fallback
+// Helper: resolve Firebase Admin Firestore instance for Transak routes
+async function getTransakAdminFirestore(tokenProjectId: string, tokenDatabaseId: string, appPrefix: string) {
+  if (!process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
+    throw new Error('FIREBASE_SERVICE_ACCOUNT_JSON não configurado no servidor.');
+  }
+  const { cert, getApps, initializeApp } = await import('firebase-admin/app');
+  type ServiceAccountType = import('firebase-admin/app').ServiceAccount;
+  const { FieldValue, getFirestore, Timestamp } = await import('firebase-admin/firestore');
+  const appName = `${appPrefix}-${tokenProjectId}`;
+  const existingApp = getApps().find((a) => a.name === appName);
+  const sa = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_JSON) as ServiceAccountType & {
+    project_id?: string;
+  };
+  const adminApp =
+    existingApp || initializeApp({ credential: cert(sa), projectId: tokenProjectId }, appName);
+  const adminDb =
+    tokenDatabaseId && tokenDatabaseId !== '(default)'
+      ? getFirestore(adminApp, tokenDatabaseId)
+      : getFirestore(adminApp);
+  return { adminDb, FieldValue, Timestamp };
+}
+
+function isValidCronBearerHeader(authHeader: string): boolean {
+  const cronSecret = process.env.CRON_SECRET?.trim();
+  if (!cronSecret || !authHeader.startsWith('Bearer ')) return false;
+  const provided = authHeader.slice(7).trim();
+  const a = Buffer.from(cronSecret, 'utf8');
+  const b = Buffer.from(provided, 'utf8');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+// GET/POST /api/transak/verify-order - Idempotent Transak order verification & settlement (owner or admin)
 app.all('/api/transak/verify-order', requireFirebaseAuth, async (req: Request, res: Response) => {
   if (req.method !== 'GET' && req.method !== 'POST') {
     res.status(405).json({ ok: false, error: 'Method not allowed' });
@@ -2244,14 +2494,8 @@ app.all('/api/transak/verify-order', requireFirebaseAuth, async (req: Request, r
 
   const apiKey = process.env.VITE_TRANSAK_API_KEY?.trim();
   const apiSecret = process.env.TRANSAK_API_SECRET?.trim();
-  const requestedEnv = String(
-    (req.method === 'GET' ? req.query?.environment : req.body?.environment) ||
-      process.env.VITE_TRANSAK_ENV ||
-      'STAGING',
-  ).toUpperCase();
-  const isProd = requestedEnv === 'PRODUCTION';
+  const isProd = String(process.env.VITE_TRANSAK_ENV || 'STAGING').toUpperCase() === 'PRODUCTION';
   const environment = isProd ? 'PRODUCTION' : 'STAGING';
-  const apiBaseUrl = isProd ? 'https://api.transak.com' : 'https://api-stg.transak.com';
 
   if (!apiKey || !apiSecret) {
     res.status(500).json({
@@ -2262,110 +2506,41 @@ app.all('/api/transak/verify-order', requireFirebaseAuth, async (req: Request, r
     return;
   }
 
+  if (!process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
+    res.status(500).json({
+      ok: false,
+      orderId: rawOrderId,
+      error: 'FIREBASE_SERVICE_ACCOUNT_JSON não configurado no servidor para liquidação atómica.',
+    });
+    return;
+  }
+
   try {
-    const tokenRes = await fetch(`${apiBaseUrl}/partners/api/v2/refresh-token`, {
-      method: 'POST',
-      headers: {
-        ...TRANSAK_COMMON_HEADERS,
-        'x-api-key': apiKey,
-        'api-secret': apiSecret,
-      },
-      body: JSON.stringify({ apiKey }),
+    const transakClient = createTransakApiClient({
+      apiKey,
+      apiSecret,
+      isProduction: isProd,
+      proxyBaseUrl: process.env.TRANSAK_PROXY_URL,
     });
 
-    const tokenRawText = await tokenRes.text();
-    let tokenData: { data?: { accessToken?: string }; message?: string; error?: { message?: string } } = {};
-    try {
-      tokenData = tokenRawText ? JSON.parse(tokenRawText) : {};
-    } catch {
-      tokenData = {};
-    }
-    const accessToken = tokenData?.data?.accessToken;
-
-    if (!tokenRes.ok || !accessToken) {
-      const exactErr =
-        tokenData?.error?.message ||
-        tokenData?.message ||
-        tokenRawText.trim() ||
-        'Falha ao autenticar na Transak.';
-      res.status(502).json({
-        ok: false,
-        environment,
-        transakStatus: tokenRes.status,
-        error: `Transak refresh-token HTTP ${tokenRes.status}: ${exactErr}`,
-        transakResponse: tokenRawText || tokenData,
-      });
-      return;
-    }
-
-    const orderRes = await fetch(`${apiBaseUrl}/partners/api/v2/order/${encodeURIComponent(rawOrderId)}`, {
-      method: 'GET',
-      headers: {
-        ...TRANSAK_COMMON_HEADERS,
-        'access-token': accessToken,
-        'x-api-key': apiKey,
-      },
-    });
-
-    const orderRawText = await orderRes.text();
-    let orderJson: Record<string, any> = {};
-    try {
-      orderJson = orderRawText ? (JSON.parse(orderRawText) as Record<string, any>) : {};
-    } catch {
-      orderJson = {};
-    }
-
-    if (!orderRes.ok) {
-      const exactOrderErr =
-        orderJson?.error?.message ||
-        orderJson?.message ||
-        orderRawText.trim() ||
-        'Falha ao consultar ordem na Transak.';
+    const orderRes = await transakClient.fetchOrderById(rawOrderId);
+    if (!orderRes.ok || !orderRes.data) {
       res.status(orderRes.status >= 400 && orderRes.status < 500 ? orderRes.status : 502).json({
         ok: false,
         environment,
         orderId: rawOrderId,
         transakStatus: orderRes.status,
-        error: `Transak HTTP ${orderRes.status}: ${exactOrderErr}`,
-        transakResponse: orderRawText || orderJson,
+        error: orderRes.error || 'Falha ao consultar ordem oficial na Transak.',
       });
       return;
     }
 
-    const orderData = (orderJson?.data || orderJson) as Record<string, any>;
-    const orderId = String(orderData?.id || rawOrderId);
-    const uid = String(orderData?.partnerCustomerId || '').trim();
-    const orderStatus = String(orderData?.status || '').trim().toUpperCase();
-    const cryptoCurrency = String(orderData?.cryptoCurrency || '').trim().toUpperCase();
-    const cryptoAmount = Number(orderData?.cryptoAmount || 0);
-    const fiatAmountUsd = Number(orderData?.fiatAmountInUsd || orderData?.fiatAmount || 0);
-
-    const isOwner = Boolean(uid && uid === callerUid);
-    let isAdmin = callerEmail === 'brunofamosobnb@gmail.com';
-    if (!isOwner && !isAdmin && callerUid) {
-      const authHeader = String(req.headers.authorization || '');
-      const base = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-        tokenProjectId,
-      )}/databases/${encodeURIComponent(tokenDatabaseId)}/documents`;
-      for (const col of ['admins', 'users']) {
-        try {
-          const docRes = await fetch(`${base}/${col}/${encodeURIComponent(callerUid)}`, {
-            headers: { Authorization: authHeader },
-          });
-          if (!docRes.ok) continue;
-          const docJson = (await docRes.json().catch(() => ({}))) as {
-            fields?: Record<string, { stringValue?: string }>;
-          };
-          const role = (docJson.fields?.role?.stringValue || '').toLowerCase();
-          const status = (docJson.fields?.status?.stringValue || '').toLowerCase();
-          if (col === 'admins' ? (role === 'admin' || role === 'super_admin') && status === 'active' : role === 'admin' || role === 'super_admin') {
-            isAdmin = true;
-            break;
-          }
-        } catch {
-          // continue
-        }
-      }
+    const orderOwnerUid = String(orderRes.data.partnerCustomerId || '').trim();
+    const isOwner = Boolean(callerUid && orderOwnerUid && orderOwnerUid === callerUid);
+    let isAdmin = false;
+    if (!isOwner && callerUid) {
+      const principal = await resolvePrincipalForRequest(req);
+      isAdmin = hasAnyPermission(principal, ['manage_deposits', 'view_deposits']);
     }
 
     if (!isOwner && !isAdmin) {
@@ -2376,201 +2551,77 @@ app.all('/api/transak/verify-order', requireFirebaseAuth, async (req: Request, r
       return;
     }
 
-    if (orderStatus !== 'COMPLETED') {
-      res.status(200).json({
-        ok: true,
-        completed: false,
-        alreadyProcessed: false,
-        environment,
-        orderId,
-        status: orderStatus || 'PENDING',
-        message: `Ordem ${orderId} ainda em processamento na Transak (estado: ${orderStatus || 'PENDING'}).`,
-      });
-      return;
-    }
+    const { adminDb, FieldValue, Timestamp } = await getTransakAdminFirestore(
+      tokenProjectId,
+      tokenDatabaseId,
+      'transak-verify-order',
+    );
 
-    const targetUid = uid || callerUid;
-    if (!targetUid || !cryptoCurrency || !Number.isFinite(cryptoAmount) || cryptoAmount <= 0) {
-      res.status(400).json({
-        ok: false,
-        orderId,
-        error: 'Dados da ordem concluída incompletos para crédito.',
-      });
-      return;
-    }
+    const outcome = await settleTransakOrder(
+      {
+        db: adminDb as unknown as TransakDbAdapter,
+        fieldValue: {
+          increment: (n: number) => FieldValue.increment(n),
+          serverTimestamp: () => FieldValue.serverTimestamp(),
+        },
+        timestampFromMillis: (ms: number) => Timestamp.fromMillis(ms),
+        isProduction: isProd,
+      },
+      {
+        order: orderRes.data,
+        source: 'verify_order',
+        ...(isAdmin ? {} : { requireOwnerUid: callerUid }),
+      },
+    );
 
-    if (!process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
-      res.status(500).json({
-        ok: false,
-        orderId,
-        error: 'FIREBASE_SERVICE_ACCOUNT_JSON não configurado no servidor para reconciliação transacional.',
-      });
-      return;
-    }
-
-    const { cert, getApps, initializeApp } = await import('firebase-admin/app');
-    type ServiceAccountType = import('firebase-admin/app').ServiceAccount;
-    const { FieldValue, getFirestore, Timestamp } = await import('firebase-admin/firestore');
-    const appName = `transak-verify-order-${tokenProjectId}`;
-    const existingApp = getApps().find((a) => a.name === appName);
-    const sa = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_JSON) as ServiceAccountType & { project_id?: string };
-    const adminApp =
-      existingApp ||
-      initializeApp({ credential: cert(sa), projectId: tokenProjectId }, appName);
-    const adminDb =
-      tokenDatabaseId && tokenDatabaseId !== '(default)'
-        ? getFirestore(adminApp, tokenDatabaseId)
-        : getFirestore(adminApp);
-
-    const txRef = adminDb.collection('transactions').doc(`transak_${orderId}`);
-    const feesRef = adminDb.collection('platformSettings').doc('fees');
-    const userRef = adminDb.collection('users').doc(targetUid);
-
-    let alreadyProcessed = false;
-    let resultingStatus: 'COMPLETED' | 'QUARANTINED' = 'COMPLETED';
-    let quarantined = false;
-    let appliedThresholdUsd = 100;
-    let appliedQuarantineHours = 24;
-    let recipientEmail = String(orderData?.email || (isOwner ? callerEmail : '') || '').trim();
-    let recipientName = 'Cliente';
-
-    await adminDb.runTransaction(async (t) => {
-      const existingTx = await t.get(txRef);
-      if (existingTx.exists) {
-        alreadyProcessed = true;
-        const existingStatus = String(existingTx.data()?.status || 'COMPLETED').toUpperCase();
-        resultingStatus = existingStatus === 'QUARANTINED' ? 'QUARANTINED' : 'COMPLETED';
-        quarantined = resultingStatus === 'QUARANTINED';
-        return;
-      }
-
-      const [feesSnap, userSnap] = await Promise.all([t.get(feesRef), t.get(userRef)]);
-      const fees = feesSnap.exists ? feesSnap.data() : {};
-      const userData = userSnap.exists ? (userSnap.data() as Record<string, any>) : undefined;
-
-      const userDocEmail = String(userData?.email || '').trim();
-      if (userDocEmail) recipientEmail = userDocEmail;
-      const userDocName = String(
-        userData?.displayName || userData?.fullName || userData?.name || '',
-      ).trim();
-      if (userDocName) recipientName = userDocName;
-
-      const quarantineEnabled = Boolean(fees?.cardQuarantineEnabled);
-      const thresholdUsd = Number(fees?.cardQuarantineThresholdUsd ?? 100);
-      const quarantineHours = Number(fees?.cardQuarantineHours ?? 24);
-      appliedThresholdUsd = thresholdUsd;
-      appliedQuarantineHours = quarantineHours;
-
-      const shouldQuarantine = quarantineEnabled && fiatAmountUsd >= thresholdUsd;
-      const now = Date.now();
-
-      if (shouldQuarantine) {
-        quarantined = true;
-        resultingStatus = 'QUARANTINED';
-        const releaseAt = Timestamp.fromMillis(now + quarantineHours * 3600 * 1000);
-
-        t.set(txRef, {
-          userId: targetUid,
-          type: 'CARD_DEPOSIT',
-          provider: 'TRANSAK',
-          externalOrderId: orderId,
-          asset: cryptoCurrency,
-          amount: cryptoAmount,
-          fiatAmountUsd,
-          status: 'QUARANTINED',
-          fraudReason: 'AUTO_CARD_QUARANTINE',
-          quarantineReleaseAt: releaseAt,
-          createdAt: FieldValue.serverTimestamp(),
+    if (outcome.ok && outcome.credited && !outcome.alreadyProcessed && outcome.recipientEmail) {
+      try {
+        const emailPayload = outcome.quarantined
+          ? quarantineAlertEmail({
+              userName: outcome.recipientName || 'Cliente',
+              amount: outcome.amount,
+              currency: outcome.asset,
+              reason: `Depósito por cartão ($${outcome.fiatAmountUsd}) >= limite preventivo ($${outcome.appliedThresholdUsd}) · Quarentena de ${outcome.appliedQuarantineHours}h.`,
+            })
+          : depositConfirmedEmail({
+              userName: outcome.recipientName || 'Cliente',
+              amount: outcome.amount,
+              currency: outcome.asset,
+              txId: `transak_${outcome.orderId}`,
+            });
+        await sendTransactionalEmail({
+          to: outcome.recipientEmail,
+          subject: emailPayload.subject,
+          html: emailPayload.html,
         });
-
-        t.set(adminDb.collection('auditLogs').doc(), {
-          action: 'FRAUD_HOLD',
-          targetUserId: targetUid,
-          transactionId: `transak_${orderId}`,
-          reason: `Depósito por cartão ($${fiatAmountUsd}) >= limite ($${thresholdUsd})`,
-          quarantineHours,
-          performedBy: 'SYSTEM_AUTO',
-          createdAt: FieldValue.serverTimestamp(),
-        });
-
-        t.set(adminDb.collection('notifications').doc(), {
-          userId: targetUid,
-          title: 'Depósito em Verificação de Segurança',
-          message: `O teu depósito de ${cryptoAmount} ${cryptoCurrency} está em quarentena preventiva por ${quarantineHours}h.`,
-          read: false,
-          createdAt: FieldValue.serverTimestamp(),
-        });
-      } else {
-        quarantined = false;
-        resultingStatus = 'COMPLETED';
-
-        t.set(txRef, {
-          userId: targetUid,
-          type: 'CARD_DEPOSIT',
-          provider: 'TRANSAK',
-          externalOrderId: orderId,
-          asset: cryptoCurrency,
-          amount: cryptoAmount,
-          fiatAmountUsd,
-          status: 'COMPLETED',
-          createdAt: FieldValue.serverTimestamp(),
-        });
-
-        t.set(
-          userRef,
-          { balances: { [cryptoCurrency]: FieldValue.increment(cryptoAmount) } },
-          { merge: true },
-        );
-
-        t.set(adminDb.collection('ledgerEntries').doc(), {
-          userId: targetUid,
-          type: 'CREDIT',
-          source: 'TRANSAK_CARD',
-          referenceId: `transak_${orderId}`,
-          asset: cryptoCurrency,
-          amount: cryptoAmount,
-          createdAt: FieldValue.serverTimestamp(),
+      } catch (mailErr) {
+        console.error('[TRANSAK_VERIFY_ORDER] Falha ao enviar e-mail:', {
+          orderId: outcome.orderId,
+          message: mailErr instanceof Error ? mailErr.message : String(mailErr),
         });
       }
-    });
-
-    if (!alreadyProcessed && recipientEmail) {
-      const emailPayload = quarantined
-        ? quarantineAlertEmail({
-            userName: recipientName,
-            amount: cryptoAmount,
-            currency: cryptoCurrency,
-            reason: `Depósito por cartão ($${fiatAmountUsd}) >= limite preventivo ($${appliedThresholdUsd}) · Quarentena de ${appliedQuarantineHours}h.`,
-          })
-        : depositConfirmedEmail({
-            userName: recipientName,
-            amount: cryptoAmount,
-            currency: cryptoCurrency,
-            txId: `transak_${orderId}`,
-          });
-      await sendTransactionalEmail({
-        to: recipientEmail,
-        subject: emailPayload.subject,
-        html: emailPayload.html,
-      });
     }
 
-    res.status(200).json({
-      ok: true,
-      completed: true,
-      alreadyProcessed,
+    res.status(outcome.httpStatus).json({
+      ok: outcome.ok,
+      credited: outcome.credited,
+      completed: outcome.completed,
+      alreadyProcessed: outcome.alreadyProcessed,
+      quarantined: outcome.quarantined,
       environment,
-      orderId,
-      status: resultingStatus,
-      quarantined,
-      asset: cryptoCurrency,
-      amount: cryptoAmount,
-      fiatAmountUsd,
-      message: alreadyProcessed
-        ? `Ordem ${orderId} já se encontrava processada (${resultingStatus}).`
-        : quarantined
-        ? `Ordem ${orderId} concluída e colocada em quarentena preventiva.`
-        : `Ordem ${orderId} concluída e creditada com sucesso (${cryptoAmount} ${cryptoCurrency}).`,
+      orderId: outcome.orderId,
+      transakStatus: outcome.transakStatus,
+      status: outcome.status,
+      asset: outcome.asset,
+      networkCode: outcome.networkCode,
+      amount: outcome.amount,
+      fiatAmount: outcome.fiatAmount,
+      fiatCurrency: outcome.fiatCurrency,
+      fiatAmountUsd: outcome.fiatAmountUsd,
+      feeFiat: outcome.feeFiat,
+      ...(outcome.validationErrorCode ? { code: outcome.validationErrorCode } : {}),
+      message: outcome.message,
+      ...(outcome.error ? { error: outcome.error } : {}),
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Erro interno ao verificar ordem Transak.';
@@ -2578,11 +2629,10 @@ app.all('/api/transak/verify-order', requireFirebaseAuth, async (req: Request, r
   }
 });
 
-// POST /api/transak/confirm-order - Instant client-triggered Transak order confirmation with strict ownership check
+// POST /api/transak/confirm-order - Client-triggered confirmation (re-validates strictly against official Transak API)
 app.post('/api/transak/confirm-order', requireFirebaseAuth, async (req: Request, res: Response) => {
   const authUser = (req as Request & { authUser?: { uid: string; email?: string; projectId?: string } }).authUser;
   const callerUid = authUser?.uid || '';
-  const callerEmail = (authUser?.email || '').trim().toLowerCase();
   const tokenProjectId = authUser?.projectId || DEFAULT_CLIENT_PROJECT_ID;
   const tokenDatabaseId = resolveFirestoreDatabaseForProject(tokenProjectId);
 
@@ -2614,7 +2664,6 @@ app.post('/api/transak/confirm-order', requireFirebaseAuth, async (req: Request,
   const apiSecret = process.env.TRANSAK_API_SECRET?.trim();
   const isProd = String(process.env.VITE_TRANSAK_ENV || 'STAGING').toUpperCase() === 'PRODUCTION';
   const environment = isProd ? 'PRODUCTION' : 'STAGING';
-  const apiBaseUrl = isProd ? 'https://api.transak.com' : 'https://api-stg.transak.com';
 
   if (!apiKey || !apiSecret) {
     res.status(500).json({
@@ -2625,322 +2674,339 @@ app.post('/api/transak/confirm-order', requireFirebaseAuth, async (req: Request,
     return;
   }
 
-  const proxyBaseUrl = (process.env.TRANSAK_PROXY_URL || '').trim().replace(/\/+$/, '');
-  const buildTransakRequestUrl = (targetUrl: string): string =>
-    proxyBaseUrl ? `${proxyBaseUrl}?target=${encodeURIComponent(targetUrl)}` : targetUrl;
+  if (!process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
+    res.status(500).json({
+      ok: false,
+      orderId: rawOrderId,
+      error: 'FIREBASE_SERVICE_ACCOUNT_JSON não configurado no servidor para liquidação atómica.',
+    });
+    return;
+  }
 
   try {
-    const tokenRes = await fetch(buildTransakRequestUrl(`${apiBaseUrl}/partners/api/v2/refresh-token`), {
-      method: 'POST',
-      headers: {
-        ...TRANSAK_COMMON_HEADERS,
-        'x-api-key': apiKey,
-        'api-secret': apiSecret,
-      },
-      body: JSON.stringify({ apiKey }),
+    const transakClient = createTransakApiClient({
+      apiKey,
+      apiSecret,
+      isProduction: isProd,
+      proxyBaseUrl: process.env.TRANSAK_PROXY_URL,
     });
 
-    const tokenRawText = await tokenRes.text();
-    let tokenData: { data?: { accessToken?: string }; message?: string; error?: { message?: string } } = {};
-    try {
-      tokenData = tokenRawText ? JSON.parse(tokenRawText) : {};
-    } catch {
-      tokenData = {};
-    }
-    const accessToken = tokenData?.data?.accessToken;
-
-    if (!tokenRes.ok || !accessToken) {
-      const exactErr =
-        tokenData?.error?.message ||
-        tokenData?.message ||
-        tokenRawText.trim().slice(0, 240) ||
-        'Falha ao autenticar na Transak.';
-      res.status(502).json({
-        ok: false,
-        environment,
-        transakStatus: tokenRes.status,
-        error: `Transak refresh-token HTTP ${tokenRes.status}: ${exactErr}`,
-      });
-      return;
-    }
-
-    const orderRes = await fetch(
-      buildTransakRequestUrl(`${apiBaseUrl}/partners/api/v2/order/${encodeURIComponent(rawOrderId)}`),
-      {
-        method: 'GET',
-        headers: {
-          ...TRANSAK_COMMON_HEADERS,
-          'access-token': accessToken,
-          'x-api-key': apiKey,
-        },
-      },
-    );
-
-    const orderRawText = await orderRes.text();
-    let orderJson: Record<string, any> = {};
-    try {
-      orderJson = orderRawText ? (JSON.parse(orderRawText) as Record<string, any>) : {};
-    } catch {
-      orderJson = {};
-    }
-
-    if (!orderRes.ok) {
-      const exactOrderErr =
-        orderJson?.error?.message ||
-        orderJson?.message ||
-        orderRawText.trim().slice(0, 240) ||
-        'Falha ao consultar ordem na Transak.';
+    const orderRes = await transakClient.fetchOrderById(rawOrderId);
+    if (!orderRes.ok || !orderRes.data) {
       res.status(orderRes.status >= 400 && orderRes.status < 500 ? orderRes.status : 502).json({
         ok: false,
         environment,
         orderId: rawOrderId,
         transakStatus: orderRes.status,
-        error: `Transak HTTP ${orderRes.status}: ${exactOrderErr}`,
+        error: orderRes.error || 'Falha ao consultar ordem oficial na Transak.',
       });
       return;
     }
 
-    const orderData = (orderJson?.data || orderJson) as Record<string, any>;
-    const orderId = String(orderData?.id || rawOrderId).trim();
-    const orderOwnerUid = String(orderData?.partnerCustomerId || '').trim();
-    const orderStatus = String(orderData?.status || '').trim().toUpperCase();
-    const originalAsset = String(orderData?.cryptoCurrency || '').trim().toUpperCase();
-    const cryptoAmount = Number(orderData?.cryptoAmount || 0);
-    const fiatAmountUsd = Number(orderData?.fiatAmountInUsd || orderData?.fiatAmount || 0);
+    const { adminDb, FieldValue, Timestamp } = await getTransakAdminFirestore(
+      tokenProjectId,
+      tokenDatabaseId,
+      'transak-confirm-order',
+    );
 
-    // Strict ownership enforcement: only the authenticated owner may confirm & credit their order.
-    if (!orderOwnerUid || orderOwnerUid !== callerUid) {
-      res.status(403).json({
-        ok: false,
-        error: 'Acesso negado: esta ordem Transak não pertence à sua conta autenticada.',
-      });
-      return;
-    }
+    const outcome = await settleTransakOrder(
+      {
+        db: adminDb as unknown as TransakDbAdapter,
+        fieldValue: {
+          increment: (n: number) => FieldValue.increment(n),
+          serverTimestamp: () => FieldValue.serverTimestamp(),
+        },
+        timestampFromMillis: (ms: number) => Timestamp.fromMillis(ms),
+        isProduction: isProd,
+      },
+      {
+        order: orderRes.data,
+        source: 'confirm_order',
+        requireOwnerUid: callerUid,
+      },
+    );
 
-    const isSettledOrProcessing = orderStatus === 'COMPLETED' || orderStatus === 'PROCESSING';
-    if (!isSettledOrProcessing) {
-      res.status(200).json({
-        ok: true,
-        completed: false,
-        alreadyProcessed: false,
-        environment,
-        orderId,
-        status: orderStatus || 'PENDING',
-        message: `Ordem ${orderId} ainda aguarda confirmação de pagamento (estado: ${orderStatus || 'PENDING'}).`,
-      });
-      return;
-    }
-
-    if (!originalAsset || !Number.isFinite(cryptoAmount) || cryptoAmount <= 0) {
-      res.status(400).json({
-        ok: false,
-        orderId,
-        error: 'Dados da ordem Transak incompletos para crédito automático.',
-      });
-      return;
-    }
-
-    // Both USDT and USDC credit 1:1 into the unified USDT balance.
-    const creditedAsset = originalAsset === 'USDC' || originalAsset === 'USDT' ? 'USDT' : originalAsset;
-
-    if (!process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
-      res.status(500).json({
-        ok: false,
-        orderId,
-        error: 'FIREBASE_SERVICE_ACCOUNT_JSON não configurado no servidor para crédito automático.',
-      });
-      return;
-    }
-
-    const { cert, getApps, initializeApp } = await import('firebase-admin/app');
-    type ServiceAccountType = import('firebase-admin/app').ServiceAccount;
-    const { FieldValue, getFirestore, Timestamp } = await import('firebase-admin/firestore');
-    const appName = `transak-confirm-order-${tokenProjectId}`;
-    const existingApp = getApps().find((a) => a.name === appName);
-    const sa = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_JSON) as ServiceAccountType & {
-      project_id?: string;
-    };
-    const adminApp =
-      existingApp || initializeApp({ credential: cert(sa), projectId: tokenProjectId }, appName);
-    const adminDb =
-      tokenDatabaseId && tokenDatabaseId !== '(default)'
-        ? getFirestore(adminApp, tokenDatabaseId)
-        : getFirestore(adminApp);
-
-    const txRef = adminDb.collection('transactions').doc(`transak_${orderId}`);
-    const feesRef = adminDb.collection('platformSettings').doc('fees');
-    const userRef = adminDb.collection('users').doc(callerUid);
-
-    let alreadyProcessed = false;
-    let resultingStatus: 'COMPLETED' | 'QUARANTINED' = 'COMPLETED';
-    let quarantined = false;
-    let appliedThresholdUsd = 100;
-    let appliedQuarantineHours = 24;
-    let recipientEmail = String(orderData?.email || callerEmail || '').trim();
-    let recipientName = 'Cliente';
-
-    await adminDb.runTransaction(async (t) => {
-      const existingTx = await t.get(txRef);
-      if (existingTx.exists) {
-        alreadyProcessed = true;
-        const existingStatus = String(existingTx.data()?.status || 'COMPLETED').toUpperCase();
-        resultingStatus = existingStatus === 'QUARANTINED' ? 'QUARANTINED' : 'COMPLETED';
-        quarantined = resultingStatus === 'QUARANTINED';
-        return;
-      }
-
-      const [feesSnap, userSnap] = await Promise.all([t.get(feesRef), t.get(userRef)]);
-      const fees = feesSnap.exists ? feesSnap.data() : {};
-      const userData = userSnap.exists ? (userSnap.data() as Record<string, any>) : undefined;
-
-      const userDocEmail = String(userData?.email || '').trim();
-      if (userDocEmail) recipientEmail = userDocEmail;
-      const userDocName = String(
-        userData?.displayName || userData?.fullName || userData?.name || '',
-      ).trim();
-      if (userDocName) recipientName = userDocName;
-
-      const quarantineEnabled = Boolean(fees?.cardQuarantineEnabled);
-      const thresholdUsd = Number(fees?.cardQuarantineThresholdUsd ?? 100);
-      const quarantineHours = Number(fees?.cardQuarantineHours ?? 24);
-      appliedThresholdUsd = thresholdUsd;
-      appliedQuarantineHours = quarantineHours;
-
-      const shouldQuarantine = quarantineEnabled && fiatAmountUsd >= thresholdUsd;
-      const now = Date.now();
-
-      if (shouldQuarantine) {
-        quarantined = true;
-        resultingStatus = 'QUARANTINED';
-        const releaseAt = Timestamp.fromMillis(now + quarantineHours * 3600 * 1000);
-
-        t.set(txRef, {
-          userId: callerUid,
-          type: 'CARD_DEPOSIT',
-          provider: 'TRANSAK',
-          externalOrderId: orderId,
-          asset: creditedAsset,
-          originalAsset,
-          amount: cryptoAmount,
-          fiatAmountUsd,
-          transakStatus: orderStatus,
-          status: 'QUARANTINED',
-          fraudReason: 'AUTO_CARD_QUARANTINE',
-          quarantineReleaseAt: releaseAt,
-          createdAt: FieldValue.serverTimestamp(),
-        });
-
-        t.set(adminDb.collection('auditLogs').doc(), {
-          action: 'FRAUD_HOLD',
-          targetUserId: callerUid,
-          transactionId: `transak_${orderId}`,
-          reason: `Depósito por cartão ($${fiatAmountUsd}) >= limite ($${thresholdUsd})`,
-          quarantineHours,
-          performedBy: 'SYSTEM_AUTO',
-          createdAt: FieldValue.serverTimestamp(),
-        });
-
-        t.set(adminDb.collection('notifications').doc(), {
-          userId: callerUid,
-          title: 'Depósito em Verificação de Segurança',
-          message: `O teu depósito de ${cryptoAmount} ${creditedAsset} está em quarentena preventiva por ${quarantineHours}h.`,
-          read: false,
-          createdAt: FieldValue.serverTimestamp(),
-        });
-      } else {
-        quarantined = false;
-        resultingStatus = 'COMPLETED';
-
-        t.set(txRef, {
-          userId: callerUid,
-          type: 'CARD_DEPOSIT',
-          provider: 'TRANSAK',
-          externalOrderId: orderId,
-          asset: creditedAsset,
-          originalAsset,
-          amount: cryptoAmount,
-          fiatAmountUsd,
-          transakStatus: orderStatus,
-          status: 'COMPLETED',
-          createdAt: FieldValue.serverTimestamp(),
-        });
-
-        t.set(
-          userRef,
-          { balances: { [creditedAsset]: FieldValue.increment(cryptoAmount) } },
-          { merge: true },
-        );
-
-        t.set(adminDb.collection('ledgerEntries').doc(), {
-          userId: callerUid,
-          type: 'CREDIT',
-          source: 'TRANSAK_CARD',
-          referenceId: `transak_${orderId}`,
-          asset: creditedAsset,
-          ...(originalAsset !== creditedAsset ? { originalAsset } : {}),
-          amount: cryptoAmount,
-          createdAt: FieldValue.serverTimestamp(),
-        });
-
-        t.set(adminDb.collection('notifications').doc(), {
-          userId: callerUid,
-          title: 'Depósito Confirmado',
-          message: `Foram creditados ${cryptoAmount} ${creditedAsset} na tua carteira (compra por cartão Transak).`,
-          read: false,
-          createdAt: FieldValue.serverTimestamp(),
-        });
-      }
-    });
-
-    if (!alreadyProcessed && recipientEmail) {
+    if (outcome.ok && outcome.credited && !outcome.alreadyProcessed && outcome.recipientEmail) {
       try {
-        const emailPayload = quarantined
+        const emailPayload = outcome.quarantined
           ? quarantineAlertEmail({
-              userName: recipientName,
-              amount: cryptoAmount,
-              currency: creditedAsset,
-              reason: `Depósito por cartão ($${fiatAmountUsd}) >= limite preventivo ($${appliedThresholdUsd}) · Quarentena de ${appliedQuarantineHours}h.`,
+              userName: outcome.recipientName || 'Cliente',
+              amount: outcome.amount,
+              currency: outcome.asset,
+              reason: `Depósito por cartão ($${outcome.fiatAmountUsd}) >= limite preventivo ($${outcome.appliedThresholdUsd}) · Quarentena de ${outcome.appliedQuarantineHours}h.`,
             })
           : depositConfirmedEmail({
-              userName: recipientName,
-              amount: cryptoAmount,
-              currency: creditedAsset,
-              txId: `transak_${orderId}`,
+              userName: outcome.recipientName || 'Cliente',
+              amount: outcome.amount,
+              currency: outcome.asset,
+              txId: `transak_${outcome.orderId}`,
             });
         await sendTransactionalEmail({
-          to: recipientEmail,
+          to: outcome.recipientEmail,
           subject: emailPayload.subject,
           html: emailPayload.html,
         });
       } catch (mailErr) {
         console.error('[TRANSAK_CONFIRM_ORDER] Falha ao enviar e-mail:', {
-          orderId,
+          orderId: outcome.orderId,
           message: mailErr instanceof Error ? mailErr.message : String(mailErr),
         });
       }
     }
 
-    res.status(200).json({
-      ok: true,
-      completed: true,
-      alreadyProcessed,
+    res.status(outcome.httpStatus).json({
+      ok: outcome.ok,
+      credited: outcome.credited,
+      completed: outcome.completed,
+      alreadyProcessed: outcome.alreadyProcessed,
+      quarantined: outcome.quarantined,
       environment,
-      orderId,
-      transakStatus: orderStatus,
-      status: resultingStatus,
-      quarantined,
-      asset: creditedAsset,
-      originalAsset,
-      amount: cryptoAmount,
-      fiatAmountUsd,
-      message: alreadyProcessed
-        ? `Ordem ${orderId} já se encontrava processada (${resultingStatus}).`
-        : quarantined
-        ? `Ordem ${orderId} confirmada e colocada em quarentena preventiva por ${appliedQuarantineHours}h.`
-        : `Depósito confirmado! ${cryptoAmount} ${creditedAsset} creditados na sua carteira.`,
+      orderId: outcome.orderId,
+      transakStatus: outcome.transakStatus,
+      status: outcome.status,
+      asset: outcome.asset,
+      networkCode: outcome.networkCode,
+      amount: outcome.amount,
+      fiatAmount: outcome.fiatAmount,
+      fiatCurrency: outcome.fiatCurrency,
+      fiatAmountUsd: outcome.fiatAmountUsd,
+      feeFiat: outcome.feeFiat,
+      ...(outcome.validationErrorCode ? { code: outcome.validationErrorCode } : {}),
+      message: outcome.message,
+      ...(outcome.error ? { error: outcome.error } : {}),
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Erro interno ao confirmar ordem Transak.';
+    res.status(500).json({ ok: false, error: message });
+  }
+});
+
+// POST /api/webhooks/transak - Cryptographically verified Transak webhook handler (HS256 live accessToken)
+app.post('/api/webhooks/transak', async (req: Request, res: Response) => {
+  const apiKey = process.env.VITE_TRANSAK_API_KEY?.trim();
+  const apiSecret = process.env.TRANSAK_API_SECRET?.trim();
+  const isProd = String(process.env.VITE_TRANSAK_ENV || 'STAGING').toUpperCase() === 'PRODUCTION';
+
+  if (!apiKey || !apiSecret) {
+    console.error('[TRANSAK_WEBHOOK] Credenciais Transak ausentes no servidor.');
+    res.status(500).json({ ok: false, error: 'Credenciais Transak ausentes no servidor.' });
+    return;
+  }
+
+  try {
+    const transakClient = createTransakApiClient({
+      apiKey,
+      apiSecret,
+      isProduction: isProd,
+      proxyBaseUrl: process.env.TRANSAK_PROXY_URL,
+    });
+
+    const tokenRes = await transakClient.getAccessToken();
+    if (!tokenRes.ok || !tokenRes.data) {
+      res.status(502).json({
+        ok: false,
+        error: tokenRes.error || 'Falha ao obter accessToken oficial da Transak.',
+      });
+      return;
+    }
+
+    const jwtCheck = verifyTransakWebhookJwt({
+      encryptedData: req.body?.data,
+      accessToken: tokenRes.data,
+    });
+    if (!jwtCheck.ok || !jwtCheck.eventID || !jwtCheck.webhookData) {
+      res
+        .status(jwtCheck.code === 'MISSING_DATA' || jwtCheck.code === 'MALFORMED_PAYLOAD' ? 400 : 401)
+        .json({
+          ok: false,
+          code: jwtCheck.code,
+          error: jwtCheck.error || 'Assinatura do webhook Transak inválida.',
+        });
+      return;
+    }
+
+    const orderId = String(jwtCheck.webhookData.id || '').trim();
+    const orderRes = await transakClient.fetchOrderById(orderId, tokenRes.data);
+    if (!orderRes.ok || !orderRes.data) {
+      res.status(502).json({
+        ok: false,
+        orderId,
+        error: orderRes.error || 'Falha ao revalidar ordem na API oficial da Transak.',
+      });
+      return;
+    }
+
+    const projectId =
+      process.env.FIREBASE_PROJECT_ID?.trim() ||
+      process.env.VITE_FIREBASE_PROJECT_ID?.trim() ||
+      DEFAULT_CLIENT_PROJECT_ID;
+    const databaseId = resolveFirestoreDatabaseForProject(projectId);
+    const { adminDb, FieldValue, Timestamp } = await getTransakAdminFirestore(
+      projectId,
+      databaseId,
+      'transak-webhook',
+    );
+
+    const outcome = await settleTransakOrder(
+      {
+        db: adminDb as unknown as TransakDbAdapter,
+        fieldValue: {
+          increment: (n: number) => FieldValue.increment(n),
+          serverTimestamp: () => FieldValue.serverTimestamp(),
+        },
+        timestampFromMillis: (ms: number) => Timestamp.fromMillis(ms),
+        isProduction: isProd,
+      },
+      {
+        order: orderRes.data,
+        source: 'webhook',
+      },
+    );
+
+    if (outcome.ok && outcome.credited && !outcome.alreadyProcessed && outcome.recipientEmail) {
+      try {
+        const emailPayload = outcome.quarantined
+          ? quarantineAlertEmail({
+              userName: outcome.recipientName || 'Cliente',
+              amount: outcome.amount,
+              currency: outcome.asset,
+              reason: `Depósito por cartão ($${outcome.fiatAmountUsd}) >= limite preventivo ($${outcome.appliedThresholdUsd}) · Quarentena de ${outcome.appliedQuarantineHours}h.`,
+            })
+          : depositConfirmedEmail({
+              userName: outcome.recipientName || 'Cliente',
+              amount: outcome.amount,
+              currency: outcome.asset,
+              txId: `transak_${outcome.orderId}`,
+            });
+        await sendTransactionalEmail({
+          to: outcome.recipientEmail,
+          subject: emailPayload.subject,
+          html: emailPayload.html,
+        });
+      } catch (mailErr) {
+        console.error('[TRANSAK_WEBHOOK] Falha ao enviar e-mail:', {
+          orderId: outcome.orderId,
+          message: mailErr instanceof Error ? mailErr.message : String(mailErr),
+        });
+      }
+    }
+
+    if (!outcome.ok) {
+      res.status(outcome.httpStatus).json({
+        ok: false,
+        received: true,
+        orderId: outcome.orderId,
+        eventID: jwtCheck.eventID,
+        code: outcome.validationErrorCode,
+        error: outcome.error,
+      });
+      return;
+    }
+
+    res.status(200).json({
+      ok: true,
+      success: true,
+      received: true,
+      eventID: jwtCheck.eventID,
+      orderId: outcome.orderId,
+      status: outcome.status,
+      transakStatus: outcome.transakStatus,
+      credited: outcome.credited,
+      alreadyProcessed: outcome.alreadyProcessed,
+      quarantined: outcome.quarantined,
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Erro interno no webhook Transak.';
+    res.status(500).json({ ok: false, error: message });
+  }
+});
+
+// GET/POST /api/transak/reconcile - Admin or CRON reconciliation job across Transak API & Firestore
+app.all('/api/transak/reconcile', async (req: Request, res: Response) => {
+  if (req.method !== 'GET' && req.method !== 'POST') {
+    res.status(405).json({ ok: false, error: 'Method not allowed' });
+    return;
+  }
+
+  const authHeader = String(req.headers.authorization || '');
+  const isCron = isValidCronBearerHeader(authHeader);
+  let targetProjectId =
+    process.env.FIREBASE_PROJECT_ID?.trim() ||
+    process.env.VITE_FIREBASE_PROJECT_ID?.trim() ||
+    DEFAULT_CLIENT_PROJECT_ID;
+  let triggeredBy = 'CRON';
+
+  if (!isCron) {
+    const principal = await resolvePrincipalForRequest(req);
+    if (!principal) {
+      res.status(401).json({ ok: false, error: 'Autenticação obrigatória.' });
+      return;
+    }
+    targetProjectId = principal.projectId || targetProjectId;
+    if (!hasAnyPermission(principal, ['view_reports', 'manage_deposits'])) {
+      res.status(403).json({ ok: false, error: 'Acesso reservado a administradores autorizados.' });
+      return;
+    }
+    triggeredBy = principal.uid;
+  }
+
+  const apiKey = process.env.VITE_TRANSAK_API_KEY?.trim();
+  const apiSecret = process.env.TRANSAK_API_SECRET?.trim();
+  const isProd = String(process.env.VITE_TRANSAK_ENV || 'STAGING').toUpperCase() === 'PRODUCTION';
+
+  if (!apiKey || !apiSecret) {
+    res.status(500).json({
+      ok: false,
+      error: 'Credenciais Transak (VITE_TRANSAK_API_KEY / TRANSAK_API_SECRET) não configuradas no servidor.',
+    });
+    return;
+  }
+
+  if (!process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
+    res.status(500).json({
+      ok: false,
+      error: 'FIREBASE_SERVICE_ACCOUNT_JSON não configurado no servidor.',
+    });
+    return;
+  }
+
+  try {
+    const autoSettle = req.method === 'POST' && Boolean(req.body?.autoSettle);
+    const databaseId = resolveFirestoreDatabaseForProject(targetProjectId);
+    const { adminDb, FieldValue, Timestamp } = await getTransakAdminFirestore(
+      targetProjectId,
+      databaseId,
+      'transak-reconcile',
+    );
+
+    const transakClient = createTransakApiClient({
+      apiKey,
+      apiSecret,
+      isProduction: isProd,
+      proxyBaseUrl: process.env.TRANSAK_PROXY_URL,
+    });
+
+    const report = await reconcileTransakOrders({
+      db: adminDb as unknown as TransakDbAdapter,
+      fieldValue: {
+        increment: (n: number) => FieldValue.increment(n),
+        serverTimestamp: () => FieldValue.serverTimestamp(),
+      },
+      timestampFromMillis: (ms: number) => Timestamp.fromMillis(ms),
+      isProduction: isProd,
+      transakClient,
+      autoSettle,
+    });
+
+    await adminDb.collection('reconciliationReports').doc('latest_transak').set({
+      ...report,
+      triggeredBy,
+      savedAt: FieldValue.serverTimestamp(),
+    });
+
+    res.status(200).json(report);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Erro interno na reconciliação Transak.';
     res.status(500).json({ ok: false, error: message });
   }
 });
@@ -2974,60 +3040,32 @@ app.post('/api/notifications/send-admin-email', requireFirebaseAuth, async (req:
     return;
   }
 
-  const hasPermForType = (role: string, permissions: string[]): boolean => {
-    if (role === 'super_admin' || role === 'admin') return true;
-    if (rawType === 'kyc_status') return role === 'kyc_verifier' || permissions.includes('manage_kyc');
-    if (rawType === 'withdrawal_completed') {
-      return role === 'finance_manager' || permissions.includes('manage_withdrawals');
-    }
-    return role === 'finance_manager' || permissions.includes('manage_deposits');
-  };
-
-  let authorized = callerEmail === 'brunofamosobnb@gmail.com';
-  const staffDocId = callerEmail ? `stf_${callerEmail.replace(/[^a-z0-9]/g, '_').slice(0, 80)}` : '';
-  const baseRestUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-    tokenProjectId,
-  )}/databases/${encodeURIComponent(tokenDatabaseId)}/documents`;
-
-  if (!authorized && callerUid) {
-    const targets = [
-      { docPath: `admins/${encodeURIComponent(callerUid)}`, strictActive: false },
-      ...(staffDocId ? [{ docPath: `staffMembers/${encodeURIComponent(staffDocId)}`, strictActive: true }] : []),
-      { docPath: `staffMembers/${encodeURIComponent(callerUid)}`, strictActive: true },
-    ];
-    for (const t of targets) {
-      try {
-        const docRes = await fetch(`${baseRestUrl}/${t.docPath}`, {
-          headers: { Authorization: authHeader },
-        });
-        if (!docRes.ok) continue;
-        const docJson = (await docRes.json().catch(() => ({}))) as { fields?: Record<string, any> };
-        const fields = docJson.fields || {};
-        const role = String(fields.role?.stringValue || '').toLowerCase();
-        const status = String(fields.status?.stringValue || '').toLowerCase();
-        const activeBool = fields.active?.booleanValue;
-        const isActive = t.strictActive
-          ? activeBool === true || status === 'active'
-          : activeBool !== false && (!status || status === 'active');
-        const perms = Array.isArray(fields.permissions?.arrayValue?.values)
-          ? fields.permissions.arrayValue.values
-              .map((v: { stringValue?: string }) => String(v?.stringValue || '').trim())
-              .filter(Boolean)
-          : [];
-        if (isActive && hasPermForType(role, perms)) {
-          authorized = true;
-          break;
-        }
-      } catch {
-        // continue
-      }
-    }
-  }
+  const { adminDoc, staffDoc } = await fetchProtectedMemberDocs({
+    uid: callerUid,
+    email: callerEmail,
+    authHeader,
+    projectId: tokenProjectId,
+    databaseId: tokenDatabaseId,
+  });
+  const principal = evaluateAdminAccess({
+    identity: {
+      uid: callerUid,
+      email: callerEmail,
+      emailVerified: Boolean((authUser as { emailVerified?: boolean } | undefined)?.emailVerified),
+      projectId: tokenProjectId,
+    },
+    adminDoc,
+    staffDoc,
+  });
+  const authorized = hasEmailNotificationPermission(
+    principal,
+    rawType as 'kyc_status' | 'withdrawal_completed' | 'deposit_confirmed' | 'quarantine_alert',
+  );
 
   if (!authorized) {
     res.status(403).json({
       ok: false,
-      error: 'Acesso negado: apenas Super Admin ou staff autorizado pode enviar notificações administrativas.',
+      error: 'Acesso negado: apenas Master Admin ou staff autorizado pode enviar notificações administrativas.',
     });
     return;
   }
@@ -3035,6 +3073,9 @@ app.post('/api/notifications/send-admin-email', requireFirebaseAuth, async (req:
   try {
     let contactEmail = '';
     let contactName = 'Cliente';
+    const baseRestUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      tokenProjectId,
+    )}/databases/${encodeURIComponent(tokenDatabaseId)}/documents`;
 
     const userDocRes = await fetch(`${baseRestUrl}/users/${encodeURIComponent(targetUid)}`, {
       headers: { Authorization: authHeader },

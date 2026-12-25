@@ -133,16 +133,61 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
 
       const payload = raw as {
         event_id?: unknown;
-        data?: { id?: unknown; status?: unknown };
+        data?: { id?: unknown; status?: unknown; errorMessage?: unknown };
       };
-      const eventId = typeof payload.event_id === 'string' ? payload.event_id : '';
+      const eventId = typeof payload.event_id === 'string' ? payload.event_id.trim() : '';
       const orderStatus =
-        typeof payload.data?.status === 'string' ? payload.data.status.toUpperCase() : '';
+        typeof payload.data?.status === 'string' ? payload.data.status.trim().toUpperCase() : '';
       const orderId = typeof payload.data?.id === 'string' ? payload.data.id.trim() : '';
 
-      const isOrderSuccessful =
-        eventId === 'TRANSAK_ORDER_SUCCESSFUL' || orderStatus === 'COMPLETED';
-      if (!isOrderSuccessful || !orderId) return;
+      // postMessage serves strictly as a UI event trigger; credit only occurs after server verification against Transak API.
+      const isFailureOrCancelEvent =
+        eventId === 'TRANSAK_ORDER_FAILED' ||
+        eventId === 'TRANSAK_ORDER_CANCELLED' ||
+        orderStatus === 'FAILED' ||
+        orderStatus === 'CANCELLED' ||
+        orderStatus === 'EXPIRED' ||
+        orderStatus === 'REFUNDED';
+
+      if (isFailureOrCancelEvent) {
+        if (orderId && !confirmingOrdersRef.current.has(orderId)) {
+          confirmingOrdersRef.current.add(orderId);
+          // Best-effort sync of terminal failure/cancel status with server records
+          if (user?.uid) {
+            void user.getIdToken().then((idToken) =>
+              fetch('/api/transak/confirm-order', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${idToken}`,
+                },
+                body: JSON.stringify({ orderId }),
+              }).catch(() => undefined),
+            );
+          }
+        }
+        const statusMsg =
+          orderStatus === 'CANCELLED' || eventId === 'TRANSAK_ORDER_CANCELLED'
+            ? 'Ordem cancelada na Transak. Nenhum valor foi creditado.'
+            : orderStatus === 'EXPIRED'
+            ? 'Ordem expirada na Transak. Nenhum valor foi creditado.'
+            : 'Pagamento rejeitado ou falhou na Transak. Nenhum valor foi creditado.';
+        setTransakWidgetUrl(null);
+        setActiveModal(null);
+        setCardError(statusMsg);
+        pushToast({
+          type: 'error',
+          title: 'Pagamento não concluído',
+          description: statusMsg,
+        });
+        return;
+      }
+
+      const isOrderEventToVerify =
+        eventId === 'TRANSAK_ORDER_SUCCESSFUL' ||
+        orderStatus === 'COMPLETED' ||
+        orderStatus === 'PROCESSING';
+      if (!isOrderEventToVerify || !orderId) return;
 
       if (confirmingOrdersRef.current.has(orderId)) return;
       confirmingOrdersRef.current.add(orderId);
@@ -169,10 +214,14 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
 
         const result = (await resp.json().catch(() => ({}))) as {
           ok?: boolean;
+          credited?: boolean;
           completed?: boolean;
           quarantined?: boolean;
           amount?: number;
           asset?: string;
+          networkCode?: string;
+          status?: string;
+          transakStatus?: string;
           message?: string;
           error?: unknown;
         };
@@ -182,35 +231,48 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
           throw new Error(
             toSafeErrorString(
               result.error,
-              `Falha ao confirmar depósito Transak (HTTP ${resp.status}).`,
+              `Falha ao validar ordem Transak (HTTP ${resp.status}).`,
             ),
           );
         }
 
-        if (result.completed) {
+        if (result.completed && result.credited) {
+          const assetLabel = result.asset || 'USDT';
+          const netSuffix = result.networkCode ? ` (${result.networkCode})` : '';
           setTransakWidgetUrl(null);
           setActiveModal(null);
           pushToast({
             type: result.quarantined ? 'warning' : 'success',
             title: result.quarantined
-              ? 'Depósito em verificação de segurança'
+              ? 'Depósito retido em reserva preventiva'
               : 'Depósito confirmado!',
             description:
               result.message ||
-              `Saldo creditado: ${result.amount ?? ''} ${result.asset ?? 'USDT'}.`,
+              (result.quarantined
+                ? `${result.amount ?? ''} ${assetLabel}${netSuffix} em verificação de segurança.`
+                : `Saldo creditado: ${result.amount ?? ''} ${assetLabel}${netSuffix}.`),
           });
         } else {
+          // Order is still PROCESSING / PENDING — never claim credited before definitive COMPLETED status.
           confirmingOrdersRef.current.delete(orderId);
+          const pendingMsg =
+            result.message ||
+            `Ordem ${orderId} ainda em processamento (${result.transakStatus || result.status || 'PENDING'}). O crédito só é efetuado após confirmação definitiva COMPLETED.`;
+          pushToast({
+            type: 'info',
+            title: 'Ordem em processamento',
+            description: pendingMsg,
+          });
         }
       } catch (err) {
         const msg = toSafeErrorString(
           err,
-          'Pagamento detetado, mas houve erro ao confirmar o crédito automaticamente.',
+          'Evento detetado, mas não foi possível validar o estado oficial da ordem na Transak.',
         );
         setCardError(msg);
         pushToast({
           type: 'error',
-          title: 'Erro ao confirmar depósito',
+          title: 'Falha na validação da ordem',
           description: msg,
         });
       } finally {
@@ -818,9 +880,9 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
           </header>
 
           {confirmingOrder && (
-            <div className="shrink-0 flex items-center justify-center gap-2 px-4 py-2.5 bg-emerald-500/15 border-b border-emerald-500/30 text-xs font-semibold text-emerald-300">
+            <div className="shrink-0 flex items-center justify-center gap-2 px-4 py-2.5 bg-sky-500/15 border-b border-sky-500/30 text-xs font-semibold text-sky-300">
               <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-              <span>Pagamento recebido! A confirmar e creditar USDT na sua carteira...</span>
+              <span>A validar estado oficial da ordem na Transak antes de creditar...</span>
             </div>
           )}
 

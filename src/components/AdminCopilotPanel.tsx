@@ -487,9 +487,9 @@ export const AdminCopilotPanel: React.FC<AdminCopilotPanelProps> = ({
     const activeUser = auth.currentUser;
     const activeEmail = (activeUser?.email || userEmail || '').trim().toLowerCase();
 
-    if (!activeUser || !isSuperAdmin || activeEmail !== BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()) {
+    if (!activeUser || !isSuperAdmin) {
       setError(
-        `Acesso negado (permission-denied): apenas o super_admin (${BOOTSTRAPPED_ADMIN_EMAIL}) pode gravar em config/exchange e platformSettings/rates.`,
+        'Acesso negado (permission-denied): apenas o Master Admin autenticado pode gravar em config/exchange e platformSettings/rates.',
       );
       return;
     }

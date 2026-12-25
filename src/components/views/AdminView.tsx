@@ -301,6 +301,46 @@ export const AdminView: React.FC<{ onBack?: () => void }> = ({ onBack }) => {
   const [deliveringOrderId, setDeliveringOrderId] = useState<string | null>(null);
   const [lifestyleAdminFilter, setLifestyleAdminFilter] = useState<'processing' | 'all'>('processing');
 
+  // Transak reconciliation state
+  const [transakReconcileLoading, setTransakReconcileLoading] = useState(false);
+  const [transakReconcileAutoSettle, setTransakReconcileAutoSettle] = useState(false);
+  const [transakReconcileError, setTransakReconcileError] = useState<string | null>(null);
+  const [transakReconcileReport, setTransakReconcileReport] = useState<{
+    ok: boolean;
+    generatedAt: string;
+    environment: string;
+    summary: {
+      totalCardPurchases: number;
+      totalCardVolumeUsd: number;
+      totalUsdt: number;
+      totalUsdc: number;
+      totalBtc: number;
+      completedOrders: number;
+      pendingOrders: number;
+      rejectedOrders: number;
+      confirmationFailures: number;
+      accountingDivergences: number;
+    };
+    paidWithoutCredit: string[];
+    creditWithoutPayment: string[];
+    pendingOrderIds: string[];
+    rejectedOrderIds: string[];
+    confirmationFailureIds: string[];
+    autoSettledOrderIds: string[];
+    divergences: Array<{
+      orderId: string;
+      kind: string;
+      details: string;
+      transakStatus?: string;
+      localStatus?: string;
+      transakAmount?: number;
+      localAmount?: number;
+      transakAsset?: string;
+      localAsset?: string;
+    }>;
+    errors: string[];
+  } | null>(null);
+
   useEffect(() => {
     if (allTickets.length > 0 && !selectedSupportTicketId) {
       const firstOpen = allTickets.find((t) => t.status === 'open' || t.status === 'in_progress') || allTickets[0];
@@ -478,6 +518,102 @@ export const AdminView: React.FC<{ onBack?: () => void }> = ({ onBack }) => {
       verifiedUsers: allUsers.filter((u) => u.kycStatus === 'verified' || u.kycStatus === 'approved').length,
     };
   }, [allTransactions, allUsers, allRefunds, treasuryWithdrawals, exchangeConfig.buyRateAoa, exchangeConfig.operationalCostAoa]);
+
+  const localTransakSummary = useMemo(() => {
+    const transakTxs = allTransactions.filter((t) => {
+      const rec = t as TransactionRecord & {
+        provider?: string;
+        channel?: string;
+        externalOrderId?: string;
+        confirmationError?: boolean;
+        asset?: string;
+        amount?: number;
+      };
+      return (
+        String(rec.provider || '').toUpperCase() === 'TRANSAK' ||
+        String(rec.channel || '').toUpperCase() === 'TRANSAK_CARD' ||
+        Boolean(rec.externalOrderId && String(t.id || '').startsWith('transak_'))
+      );
+    });
+
+    let totalUsdt = 0;
+    let totalUsdc = 0;
+    let totalBtc = 0;
+    let totalCardVolumeUsd = 0;
+    let completedOrders = 0;
+    let pendingOrders = 0;
+    let rejectedOrders = 0;
+    let confirmationFailures = 0;
+
+    for (const t of transakTxs) {
+      const rec = t as TransactionRecord & {
+        asset?: string;
+        amount?: number;
+        fiatAmountUsd?: number;
+        confirmationError?: boolean;
+      };
+      const st = String(t.status || '').toLowerCase();
+      const asset = String(rec.asset || t.toCurrency || '').toUpperCase();
+      const amt = Number(rec.amount ?? t.netAmount ?? 0);
+      const isCompleted = st === 'completed' || st === 'quarantined';
+      const isPending = st === 'pending' || st === 'processing' || st === 'under_review';
+      const isRejected = st === 'rejected' || st === 'failed' || st === 'cancelled' || st === 'returned';
+
+      if (rec.confirmationError) confirmationFailures += 1;
+      if (isCompleted) {
+        completedOrders += 1;
+        totalCardVolumeUsd += Number(rec.fiatAmountUsd || 0);
+        if (asset === 'USDT') totalUsdt += amt;
+        else if (asset === 'USDC') totalUsdc += amt;
+        else if (asset === 'BTC') totalBtc += amt;
+      } else if (isPending) {
+        pendingOrders += 1;
+      } else if (isRejected) {
+        rejectedOrders += 1;
+      }
+    }
+
+    return {
+      totalCardPurchases: transakTxs.length,
+      totalCardVolumeUsd: Number(totalCardVolumeUsd.toFixed(2)),
+      totalUsdt: Number(totalUsdt.toFixed(6)),
+      totalUsdc: Number(totalUsdc.toFixed(6)),
+      totalBtc: Number(totalBtc.toFixed(8)),
+      completedOrders,
+      pendingOrders,
+      rejectedOrders,
+      confirmationFailures,
+      accountingDivergences: 0,
+    };
+  }, [allTransactions]);
+
+  const handleRunTransakReconciliation = async () => {
+    setTransakReconcileLoading(true);
+    setTransakReconcileError(null);
+    try {
+      if (!user) throw new Error('Sessão expirada. Inicie sessão novamente.');
+      const idToken = await user.getIdToken(true);
+      const resp = await fetch('/api/transak/reconcile', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ autoSettle: transakReconcileAutoSettle }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data?.ok) {
+        throw new Error(data?.error || `Falha na reconciliação Transak (HTTP ${resp.status}).`);
+      }
+      setTransakReconcileReport(data);
+    } catch (err) {
+      setTransakReconcileError(
+        err instanceof Error ? err.message : 'Erro inesperado ao executar reconciliação Transak.',
+      );
+    } finally {
+      setTransakReconcileLoading(false);
+    }
+  };
 
   const chartSeries = useMemo(() => {
     const base = Math.max(metrics.totalPaymentsAoa, 250000);
@@ -1069,6 +1205,144 @@ export const AdminView: React.FC<{ onBack?: () => void }> = ({ onBack }) => {
               </div>
             </div>
           </div>
+
+          {/* TRANSAK CARD DEPOSITS & RECONCILIATION */}
+          {(() => {
+            const activeSummary = transakReconcileReport?.summary ?? localTransakSummary;
+            const isLiveReport = Boolean(transakReconcileReport);
+            return (
+              <div className="rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-6 space-y-5">
+                <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+                  <div>
+                    <h2 className="font-display text-base font-semibold text-[#0A192F] dark:text-white">
+                      Compras por Cartão (Transak) &amp; Reconciliação Contabilística
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      {isLiveReport
+                        ? `Última reconciliação API Transak (${transakReconcileReport?.environment.toUpperCase()}): ${new Date(transakReconcileReport!.generatedAt).toLocaleString('pt-PT')}`
+                        : 'A mostrar apenas contagens locais do Firestore. Execute a reconciliação para cruzar com a API oficial da Transak.'}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <label className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={transakReconcileAutoSettle}
+                        onChange={(e) => setTransakReconcileAutoSettle(e.target.checked)}
+                        className="rounded border-slate-300 dark:border-slate-700"
+                      />
+                      Liquidar ordens COMPLETED em falta
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => void handleRunTransakReconciliation()}
+                      disabled={transakReconcileLoading}
+                      className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold bg-[#0A192F] dark:bg-emerald-600 text-white hover:opacity-90 disabled:opacity-50 transition"
+                    >
+                      {transakReconcileLoading ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="w-3.5 h-3.5" />
+                      )}
+                      Executar reconciliação
+                    </button>
+                  </div>
+                </div>
+
+                {transakReconcileError && (
+                  <div className="rounded-lg bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800/60 px-4 py-3 text-xs text-red-700 dark:text-red-300">
+                    {transakReconcileError}
+                  </div>
+                )}
+
+                {transakReconcileReport && transakReconcileReport.errors.length > 0 && (
+                  <div className="rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 px-4 py-3 text-xs text-amber-800 dark:text-amber-300 space-y-1">
+                    <p className="font-semibold">Avisos durante a reconciliação:</p>
+                    {transakReconcileReport.errors.map((errMsg, idx) => (
+                      <p key={idx} className="font-mono text-[11px]">{errMsg}</p>
+                    ))}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                  {[
+                    { label: 'Total de compras por cartão', value: String(activeSummary.totalCardPurchases), tone: 'default' },
+                    { label: 'Total USDT', value: formatUSDT(activeSummary.totalUsdt), tone: 'emerald' },
+                    { label: 'Total USDC', value: formatCrypto(activeSummary.totalUsdc, 'USDC'), tone: 'sky' },
+                    { label: 'Ordens concluídas', value: String(activeSummary.completedOrders), tone: 'emerald' },
+                    { label: 'Ordens pendentes', value: String(activeSummary.pendingOrders), tone: 'amber' },
+                    { label: 'Ordens rejeitadas', value: String(activeSummary.rejectedOrders), tone: 'red' },
+                    { label: 'Falhas de confirmação', value: String(activeSummary.confirmationFailures), tone: 'red' },
+                    {
+                      label: 'Divergências contabilísticas',
+                      value: isLiveReport ? String(activeSummary.accountingDivergences) : 'Reconciliar',
+                      tone: isLiveReport && activeSummary.accountingDivergences > 0 ? 'red' : 'default',
+                    },
+                  ].map((item) => (
+                    <div
+                      key={item.label}
+                      className="rounded-lg bg-slate-50 dark:bg-[#07111F] border border-slate-200/80 dark:border-slate-800 p-4"
+                    >
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">{item.label}</p>
+                      <p
+                        className={`mt-1.5 font-mono text-base font-semibold tabular-nums ${
+                          item.tone === 'emerald'
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : item.tone === 'sky'
+                            ? 'text-sky-700 dark:text-sky-400'
+                            : item.tone === 'amber'
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : item.tone === 'red'
+                            ? 'text-red-600 dark:text-red-400'
+                            : 'text-[#0A192F] dark:text-white'
+                        }`}
+                      >
+                        {item.value}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+
+                {transakReconcileReport && transakReconcileReport.autoSettledOrderIds.length > 0 && (
+                  <div className="rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 px-4 py-3 text-xs text-emerald-800 dark:text-emerald-300">
+                    Ordens liquidadas automaticamente nesta execução:{' '}
+                    <span className="font-mono">{transakReconcileReport.autoSettledOrderIds.join(', ')}</span>
+                  </div>
+                )}
+
+                {transakReconcileReport && transakReconcileReport.divergences.length > 0 && (
+                  <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 dark:bg-[#07111F] text-slate-500 uppercase text-[10px]">
+                        <tr>
+                          <th className="px-3 py-2">Ordem</th>
+                          <th className="px-3 py-2">Tipo de divergência</th>
+                          <th className="px-3 py-2">Detalhes</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                        {transakReconcileReport.divergences.map((d, idx) => (
+                          <tr key={`${d.orderId}-${d.kind}-${idx}`}>
+                            <td className="px-3 py-2 font-mono text-[11px]">{d.orderId}</td>
+                            <td className="px-3 py-2 font-mono text-[11px] text-red-600 dark:text-red-400">{d.kind}</td>
+                            <td className="px-3 py-2 text-slate-600 dark:text-slate-300">{d.details}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {transakReconcileReport &&
+                  transakReconcileReport.divergences.length === 0 &&
+                  transakReconcileReport.errors.length === 0 && (
+                    <p className="text-xs text-emerald-700 dark:text-emerald-400 font-medium">
+                      Sem divergências contabilísticas detetadas na reconciliação atual.
+                    </p>
+                  )}
+              </div>
+            );
+          })()}
         </div>
       )}
 
@@ -2489,7 +2763,7 @@ export const AdminView: React.FC<{ onBack?: () => void }> = ({ onBack }) => {
                       }}
                       className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0A192F]"
                     >
-                      {STAFF_ROLES.map((r) => (
+                      {STAFF_ROLES.filter((r) => r.id !== 'super_admin').map((r) => (
                         <option key={r.id} value={r.id}>
                           {r.label}
                         </option>
@@ -2575,7 +2849,7 @@ export const AdminView: React.FC<{ onBack?: () => void }> = ({ onBack }) => {
               ) : (
                 <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 px-4">
                   {staffMembers.map((member) => {
-                    const isProtectedRoot = member.email.toLowerCase() === 'brunofamosobnb@gmail.com';
+                    const isProtectedRoot = member.role === 'super_admin';
                     return (
                       <div key={member.id} className="py-4 flex flex-wrap items-start justify-between gap-3 text-xs">
                         <div className="space-y-1 min-w-0">
@@ -2666,7 +2940,7 @@ export const AdminView: React.FC<{ onBack?: () => void }> = ({ onBack }) => {
                 <div className="divide-y divide-slate-100 dark:divide-slate-800">
                   {staffList.map((member) => {
                   const isSelf = Boolean(user && (member.linkedUid === user.uid || member.email.toLowerCase() === (user.email || '').toLowerCase()));
-                  const isProtectedRoot = member.email.toLowerCase() === 'brunofamosobnb@gmail.com';
+                  const isProtectedRoot = member.role === 'super_admin' || Boolean(user && member.linkedUid === user.uid);
                   const isEditing = editingStaffId === member.id;
                   return (
                     <div key={member.id} className="py-4 space-y-3 text-xs">
@@ -2838,7 +3112,7 @@ export const AdminView: React.FC<{ onBack?: () => void }> = ({ onBack }) => {
                                 }}
                                 className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0A192F]"
                               >
-                                {STAFF_ROLES.map((r) => (
+                                {STAFF_ROLES.filter((r) => r.id !== 'super_admin').map((r) => (
                                   <option key={r.id} value={r.id}>
                                     {r.label}
                                   </option>

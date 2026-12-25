@@ -3,6 +3,7 @@ import {
   AiChatTurn,
   runAdminCopilot,
 } from '../../server/ai/geminiService.js';
+import { resolveAuthorizedPrincipal } from '../_lib/authRbac.js';
 
 interface VercelReq {
   method?: string;
@@ -16,22 +17,10 @@ interface VercelRes {
   setHeader: (name: string, value: string) => void;
 }
 
-function getEmailFromBearer(headers: VercelReq['headers']): string {
+function extractAuthHeader(headers: VercelReq['headers']): string {
   const raw = headers.authorization || headers.Authorization;
   const val = Array.isArray(raw) ? raw[0] : raw;
-  if (!val || !val.startsWith('Bearer ')) return '';
-  const token = val.slice(7).trim();
-  const parts = token.split('.');
-  if (parts.length !== 3) return '';
-  try {
-    const payload = JSON.parse(
-      Buffer.from(parts[1].replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'),
-    ) as { email?: string; exp?: number };
-    if (!payload.exp || payload.exp < Math.floor(Date.now() / 1000)) return '';
-    return (payload.email || '').trim().toLowerCase();
-  } catch {
-    return '';
-  }
+  return typeof val === 'string' ? val : '';
 }
 
 export default async function handler(req: VercelReq, res: VercelRes) {
@@ -41,11 +30,22 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     return;
   }
 
-  const email = getEmailFromBearer(req.headers);
-  if (email !== 'brunofamosobnb@gmail.com') {
+  const authHeader = extractAuthHeader(req.headers);
+  if (!authHeader.startsWith('Bearer ')) {
+    res.status(401).json({ ok: false, error: 'Autenticação obrigatória.' });
+    return;
+  }
+
+  const principal = await resolveAuthorizedPrincipal(authHeader);
+  if (!principal) {
+    res.status(401).json({ ok: false, error: 'Token Firebase inválido ou expirado.' });
+    return;
+  }
+
+  if (!principal.isMasterAdmin) {
     res.status(403).json({
       ok: false,
-      error: 'Acesso restrito exclusivamente ao Super Administrador.',
+      error: 'Acesso restrito exclusivamente ao Master Admin.',
     });
     return;
   }

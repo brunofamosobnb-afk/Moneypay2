@@ -28,8 +28,12 @@ service cloud.firestore {
       return resource.data;
     }
 
-    function isBootstrappedAdmin() {
-      return isVerified() && request.auth.token.email == 'brunofamosobnb@gmail.com';
+    // --- Authoritative Master Admin UID ---
+    // IMPORTANTE: Substituir 'SET_MASTER_ADMIN_UID_BEFORE_DEPLOY' pelo UID Firebase real
+    // da conta Master Admin antes de publicar estas regras em produção.
+    // Nunca utilizar endereços de email, substrings do email, nomes ou users/{uid}.role como prova de privilégio.
+    function isMasterAdmin() {
+      return isVerified() && request.auth.uid == 'SET_MASTER_ADMIN_UID_BEFORE_DEPLOY';
     }
 
     function adminDocExists() {
@@ -41,24 +45,23 @@ service cloud.firestore {
     }
 
     function isSuperAdmin() {
-      return isBootstrappedAdmin() || (
-        isVerified() && adminDocExists()
-        && adminDocData().role == 'super_admin'
-        && (!('active' in adminDocData()) || adminDocData().active == true)
-      );
+      return isMasterAdmin();
     }
 
     function isActiveStaff() {
-      return isSuperAdmin() || (
+      return isMasterAdmin() || (
         isVerified() && adminDocExists()
         && (!('active' in adminDocData()) || adminDocData().active == true)
+        && (!('status' in adminDocData()) || !(adminDocData().status in ['disabled', 'blocked', 'suspended', 'revoked', 'inactive']))
       );
     }
 
     function hasPermission(perm) {
-      return isSuperAdmin() || (
+      return isMasterAdmin() || (
         isVerified() && adminDocExists()
         && (!('active' in adminDocData()) || adminDocData().active == true)
+        && (!('status' in adminDocData()) || !(adminDocData().status in ['disabled', 'blocked', 'suspended', 'revoked', 'inactive']))
+        && perm != 'manage_staff'
         && ('permissions' in adminDocData())
         && perm in adminDocData().permissions
       );
@@ -69,18 +72,21 @@ service cloud.firestore {
     }
 
     function isPlatformAdmin() {
-      return isBootstrappedAdmin()
-        || isSuperAdmin()
+      return isMasterAdmin()
         || (
           isVerified() && adminDocExists()
-          && adminDocData().role in ['admin', 'super_admin']
+          && adminDocData().role in ['admin', 'ops_admin']
           && (!('active' in adminDocData()) || adminDocData().active == true)
-        )
-        || (
-          isVerified()
-          && exists(/databases/$(database)/documents/users/$(request.auth.uid))
-          && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['admin', 'super_admin']
+          && (!('status' in adminDocData()) || !(adminDocData().status in ['disabled', 'blocked', 'suspended', 'revoked', 'inactive']))
         );
+    }
+
+    function canManageP2P() {
+      return isMasterAdmin()
+        || isPlatformAdmin()
+        || hasPermission('manage_deposits')
+        || hasPermission('manage_withdrawals')
+        || hasPermission('manage_support');
     }
 
     function isOwner(uid) {
@@ -1042,28 +1048,39 @@ service cloud.firestore {
         && isValidId(docId);
     }
 
-    // --- Authoritative RBAC Admin/Staff Allowlist (Super Admin writes only) ---
+    // --- Authoritative RBAC Admin/Staff Allowlist (Sole Master Admin writes only) ---
     match /admins/{uid} {
-      allow get: if isValidId(uid) && (isOwner(uid) || isSuperAdmin());
-      allow list: if isSuperAdmin() || hasPermission('manage_staff');
-      allow create, update: if isSuperAdmin() && isValidId(uid) && incoming().uid == uid && isValidAdminMember(incoming());
-      allow delete: if isSuperAdmin() && isValidId(uid) && uid != request.auth.uid;
+      allow get: if isValidId(uid) && (isOwner(uid) || isMasterAdmin());
+      allow list: if isMasterAdmin();
+      allow create, update: if isMasterAdmin()
+        && isValidId(uid)
+        && incoming().uid == uid
+        && incoming().role != 'super_admin'
+        && isValidAdminMember(incoming());
+      allow delete: if isMasterAdmin() && isValidId(uid) && uid != request.auth.uid;
     }
 
-    // --- Staff Directory & Invitations (Super Admin writes only; zero passwords stored) ---
+    // --- Staff Directory & Invitations (Sole Master Admin writes only; zero passwords stored) ---
     match /staff/{staffId} {
-      allow get: if isValidId(staffId) && (isSuperAdmin() || hasPermission('manage_staff') || (isVerified() && existing().email == request.auth.token.email));
-      allow list: if isSuperAdmin() || hasPermission('manage_staff') || (isVerified() && resource.data.email == request.auth.token.email);
-      allow create, update: if isSuperAdmin() && isValidId(staffId) && incoming().id == staffId && isValidStaffInvite(incoming());
-      allow delete: if isSuperAdmin() && isValidId(staffId);
+      allow get: if isValidId(staffId) && (isMasterAdmin() || (isVerified() && existing().linkedUid == request.auth.uid));
+      allow list: if isMasterAdmin();
+      allow create, update: if isMasterAdmin()
+        && isValidId(staffId)
+        && incoming().id == staffId
+        && incoming().role != 'super_admin'
+        && isValidStaffInvite(incoming());
+      allow delete: if isMasterAdmin() && isValidId(staffId);
     }
 
-    // --- Real-Time Staff Members Directory (Super Admin writes only; zero passwords stored) ---
+    // --- Real-Time Staff Members Directory (Sole Master Admin writes only; zero passwords stored) ---
     match /staffMembers/{memberId} {
-      allow get: if isValidId(memberId) && (isSuperAdmin() || hasPermission('manage_staff') || (isVerified() && existing().email == request.auth.token.email.lower()));
-      allow list: if isSuperAdmin() || hasPermission('manage_staff') || (isVerified() && resource.data.email == request.auth.token.email.lower());
-      allow create, update: if isSuperAdmin() && isValidId(memberId) && isValidStaffMember(incoming());
-      allow delete: if isSuperAdmin() && isValidId(memberId);
+      allow get: if isValidId(memberId) && (isMasterAdmin() || (isVerified() && existing().email == request.auth.token.email.lower()));
+      allow list: if isMasterAdmin();
+      allow create, update: if isMasterAdmin()
+        && isValidId(memberId)
+        && incoming().role != 'super_admin'
+        && isValidStaffMember(incoming());
+      allow delete: if isMasterAdmin() && isValidId(memberId);
     }
 
     // --- MONEY PAY Pay Public Lookup Directory (Minimal masked identity only) ---
@@ -1097,7 +1114,7 @@ service cloud.firestore {
         && (!('uid' in incoming()) || incoming().uid == uid)
         && (
           incoming().role == 'customer'
-          || (incoming().role == 'super_admin' && isBootstrappedAdmin())
+          || (incoming().role == 'super_admin' && isMasterAdmin())
           || !('role' in incoming())
         )
         && (!('balanceAoa' in incoming()) || incoming().balanceAoa == 0)
@@ -1157,7 +1174,7 @@ service cloud.firestore {
             && (
               !incoming().diff(existing()).affectedKeys().hasAny(['role'])
               || incoming().role == existing().role
-              || (isBootstrappedAdmin() && incoming().role == 'super_admin')
+              || (isMasterAdmin() && incoming().role == 'super_admin')
             )
             && !incoming().diff(existing()).affectedKeys().hasAny([
               'reservedAoa', 'reservedEur', 'reservedUsd', 'balanceGbp', 'reservedGbp',
@@ -1415,8 +1432,7 @@ service cloud.firestore {
         && incoming().sellerId == existing().sellerId
         && incoming().createdAt == existing().createdAt
         && (
-          isSuperAdmin()
-          || isActiveStaff()
+          canManageP2P()
           || (
             !(existing().status in ['RELEASED', 'CANCELLED'])
             && (
@@ -1450,7 +1466,7 @@ service cloud.firestore {
 
       match /messages/{messageId} {
         allow read: if isValidId(orderId) && isSignedIn() && (
-          isActiveStaff()
+          canManageP2P()
           || get(/databases/$(database)/documents/p2pOrders/$(orderId)).data.buyerId == request.auth.uid
           || get(/databases/$(database)/documents/p2pOrders/$(orderId)).data.sellerId == request.auth.uid
         );
@@ -1464,7 +1480,7 @@ service cloud.firestore {
           && incoming().text is string && incoming().text.size() >= 1 && incoming().text.size() <= 1500
           && incoming().createdAt == request.time
           && (
-            isActiveStaff()
+            canManageP2P()
             || getAfter(/databases/$(database)/documents/p2pOrders/$(orderId)).data.buyerId == request.auth.uid
             || getAfter(/databases/$(database)/documents/p2pOrders/$(orderId)).data.sellerId == request.auth.uid
           );

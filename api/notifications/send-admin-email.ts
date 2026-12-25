@@ -11,8 +11,12 @@ import {
   quarantineAlertEmail,
   withdrawalCompletedEmail,
 } from '../_lib/emailTemplates.js';
+import {
+  evaluateAdminAccess,
+  fetchProtectedMemberDocs,
+  hasEmailNotificationPermission,
+} from '../_lib/authRbac.js';
 
-const BOOTSTRAPPED_ADMIN_EMAIL = 'brunofamosobnb@gmail.com';
 const DEFAULT_CLIENT_PROJECT_ID = 'brunofamoso-cd74b';
 const VALID_DOC_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 
@@ -167,135 +171,35 @@ async function verifyBearerWithFirebaseAdmin(
   }
 }
 
-function extractRestStringArray(field?: { arrayValue?: { values?: Array<{ stringValue?: string }> } }): string[] {
-  const values = field?.arrayValue?.values;
-  if (!Array.isArray(values)) return [];
-  return values.map((v) => String(v?.stringValue || '').trim()).filter(Boolean);
-}
-
-function hasRequiredPermissionForType(role: string, permissions: string[], emailType: AdminEmailType): boolean {
-  if (role === 'super_admin' || role === 'admin') return true;
-  if (emailType === 'kyc_status') {
-    return role === 'kyc_verifier' || permissions.includes('manage_kyc');
-  }
-  if (emailType === 'withdrawal_completed') {
-    return role === 'finance_manager' || permissions.includes('manage_withdrawals');
-  }
-  if (emailType === 'deposit_confirmed' || emailType === 'quarantine_alert') {
-    return role === 'finance_manager' || permissions.includes('manage_deposits');
-  }
-  return false;
-}
-
 async function verifySuperAdminOrStaff(params: {
   uid: string;
   email: string;
+  emailVerified: boolean;
   authHeader: string;
   projectId: string;
   databaseId: string;
   emailType: AdminEmailType;
 }): Promise<StaffAuthCheck> {
-  const { uid, email, authHeader, projectId, databaseId, emailType } = params;
-  const cleanEmail = email.trim().toLowerCase();
-  if (cleanEmail === BOOTSTRAPPED_ADMIN_EMAIL) {
-    return { authorized: true, role: 'super_admin', permissions: ['*'] };
-  }
-
-  const staffDocId = cleanEmail ? `stf_${cleanEmail.replace(/[^a-z0-9]/g, '_').slice(0, 80)}` : '';
-
-  if (process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
-    try {
-      const { app: adminApp } = getOrCreateAdminApp(projectId);
-      const fsDb =
-        databaseId && databaseId !== '(default)' ? getFirestore(adminApp, databaseId) : getFirestore(adminApp);
-
-      const adminSnap = await fsDb.collection('admins').doc(uid).get();
-      if (adminSnap.exists) {
-        const data = adminSnap.data() as {
-          role?: string;
-          status?: string;
-          active?: boolean;
-          permissions?: string[];
-        };
-        const role = String(data?.role || '').toLowerCase();
-        const isActive = data?.active !== false && (!data?.status || data.status.toLowerCase() === 'active');
-        const perms = Array.isArray(data?.permissions) ? data.permissions : [];
-        if (isActive && hasRequiredPermissionForType(role, perms, emailType)) {
-          return { authorized: true, role, permissions: perms };
-        }
-      }
-
-      const staffCandidates: Array<Record<string, any>> = [];
-      if (staffDocId) {
-        const byIdSnap = await fsDb.collection('staffMembers').doc(staffDocId).get();
-        if (byIdSnap.exists) staffCandidates.push(byIdSnap.data() as Record<string, any>);
-      }
-      if (!staffCandidates.length && cleanEmail) {
-        const byEmailSnap = await fsDb
-          .collection('staffMembers')
-          .where('email', '==', cleanEmail)
-          .limit(1)
-          .get();
-        if (!byEmailSnap.empty) staffCandidates.push(byEmailSnap.docs[0].data() as Record<string, any>);
-      }
-      if (!staffCandidates.length) {
-        const byUidSnap = await fsDb.collection('staffMembers').doc(uid).get();
-        if (byUidSnap.exists) staffCandidates.push(byUidSnap.data() as Record<string, any>);
-      }
-
-      for (const member of staffCandidates) {
-        const role = String(member?.role || '').toLowerCase();
-        const active =
-          member?.active === true ||
-          String(member?.status || '').toLowerCase() === 'active';
-        const perms = Array.isArray(member?.permissions)
-          ? member.permissions.map((p: unknown) => String(p))
-          : [];
-        if (active && hasRequiredPermissionForType(role, perms, emailType)) {
-          return { authorized: true, role, permissions: perms };
-        }
-      }
-    } catch {
-      // Fallback to Firestore REST API below
-    }
-  }
-
-  const base = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+  const { uid, email, emailVerified, authHeader, projectId, databaseId, emailType } = params;
+  const { adminDoc, staffDoc } = await fetchProtectedMemberDocs({
+    uid,
+    email,
+    authHeader,
     projectId,
-  )}/databases/${encodeURIComponent(databaseId)}/documents`;
-
-  const restTargets = [
-    { path: `admins/${encodeURIComponent(uid)}`, requireExplicitActive: false },
-    ...(staffDocId ? [{ path: `staffMembers/${encodeURIComponent(staffDocId)}`, requireExplicitActive: true }] : []),
-    { path: `staffMembers/${encodeURIComponent(uid)}`, requireExplicitActive: true },
-  ];
-
-  for (const target of restTargets) {
-    try {
-      const docRes = await fetch(`${base}/${target.path}`, {
-        headers: { Authorization: authHeader },
-      });
-      if (!docRes.ok) continue;
-      const docJson = (await docRes.json().catch(() => ({}))) as {
-        fields?: Record<string, any>;
-      };
-      const fields = docJson.fields || {};
-      const role = String(fields.role?.stringValue || '').toLowerCase();
-      const status = String(fields.status?.stringValue || '').toLowerCase();
-      const activeBool = fields.active?.booleanValue;
-      const isActive = target.requireExplicitActive
-        ? activeBool === true || status === 'active'
-        : activeBool !== false && (!status || status === 'active');
-      const perms = extractRestStringArray(fields.permissions);
-
-      if (isActive && hasRequiredPermissionForType(role, perms, emailType)) {
-        return { authorized: true, role, permissions: perms };
-      }
-    } catch {
-      // continue
-    }
+    databaseId,
+  });
+  const principal = evaluateAdminAccess({
+    identity: { uid, email, emailVerified, projectId },
+    adminDoc,
+    staffDoc,
+  });
+  if (hasEmailNotificationPermission(principal, emailType)) {
+    return {
+      authorized: true,
+      role: principal.effectiveRole,
+      permissions: principal.permissions,
+    };
   }
-
   return { authorized: false, role: '', permissions: [] };
 }
 
@@ -391,6 +295,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const authCheck = await verifySuperAdminOrStaff({
       uid: verified.decoded.uid,
       email: verified.decoded.email || '',
+      emailVerified: Boolean(verified.decoded.email_verified),
       authHeader,
       projectId: verified.projectId,
       databaseId,

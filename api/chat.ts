@@ -4,6 +4,7 @@ import {
   runAdminCopilot,
   runSupportAssistant,
 } from '../server/ai/geminiService.js';
+import { resolveAuthorizedPrincipal, verifyFirebaseRequestToken } from './_lib/authRbac.js';
 
 interface VercelReq {
   method?: string;
@@ -17,63 +18,10 @@ interface VercelRes {
   setHeader: (name: string, value: string) => void;
 }
 
-function getBearerToken(headers: VercelReq['headers']): string | null {
+function extractAuthHeader(headers: VercelReq['headers']): string {
   const raw = headers.authorization || headers.Authorization;
   const val = Array.isArray(raw) ? raw[0] : raw;
-  if (!val || !val.startsWith('Bearer ')) return null;
-  return val.slice(7).trim() || null;
-}
-
-async function verifyFirebaseIdToken(
-  token: string,
-): Promise<{ uid: string; email?: string } | null> {
-  const apiKey =
-    process.env.FIREBASE_API_KEY?.trim() ||
-    process.env.VITE_FIREBASE_API_KEY?.trim() ||
-    '';
-  const projectId =
-    process.env.FIREBASE_PROJECT_ID?.trim() ||
-    process.env.VITE_FIREBASE_PROJECT_ID?.trim() ||
-    'brunofamoso-cd74b';
-
-  if (apiKey) {
-    try {
-      const resp = await fetch(
-        `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ idToken: token }),
-        },
-      );
-      if (!resp.ok) return null;
-      const data = (await resp.json()) as {
-        users?: { localId?: string; email?: string }[];
-      };
-      const user = data.users?.[0];
-      if (!user?.localId) return null;
-      return { uid: user.localId, email: user.email };
-    } catch {
-      return null;
-    }
-  }
-
-  // Fallback decode audience/expiration check when FIREBASE_API_KEY is not set on Vercel
-  try {
-    const parts = token.split('.');
-    if (parts.length !== 3) return null;
-    const payload = JSON.parse(
-      Buffer.from(parts[1].replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'),
-    ) as { user_id?: string; sub?: string; aud?: string; exp?: number; email?: string };
-    const nowSec = Math.floor(Date.now() / 1000);
-    if (!payload.exp || payload.exp < nowSec) return null;
-    if (payload.aud && payload.aud !== projectId) return null;
-    const uid = payload.user_id || payload.sub;
-    if (!uid) return null;
-    return { uid, email: payload.email };
-  } catch {
-    return null;
-  }
+  return typeof val === 'string' ? val : '';
 }
 
 export default async function handler(req: VercelReq, res: VercelRes) {
@@ -83,15 +31,9 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     return;
   }
 
-  const token = getBearerToken(req.headers);
-  if (!token) {
+  const authHeader = extractAuthHeader(req.headers);
+  if (!authHeader.startsWith('Bearer ')) {
     res.status(401).json({ ok: false, error: 'Autenticação obrigatória.' });
-    return;
-  }
-
-  const authUser = await verifyFirebaseIdToken(token);
-  if (!authUser) {
-    res.status(401).json({ ok: false, error: 'Token Firebase inválido ou expirado.' });
     return;
   }
 
@@ -104,11 +46,15 @@ export default async function handler(req: VercelReq, res: VercelRes) {
   };
 
   if (body.mode === 'admin-copilot') {
-    const email = (authUser.email || '').trim().toLowerCase();
-    if (email !== 'brunofamosobnb@gmail.com') {
+    const principal = await resolveAuthorizedPrincipal(authHeader);
+    if (!principal) {
+      res.status(401).json({ ok: false, error: 'Token Firebase inválido ou expirado.' });
+      return;
+    }
+    if (!principal.isMasterAdmin) {
       res.status(403).json({
         ok: false,
-        error: 'Acesso restrito exclusivamente ao Super Administrador.',
+        error: 'Acesso restrito exclusivamente ao Master Admin.',
       });
       return;
     }
@@ -127,6 +73,12 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       proposal: result.proposal ?? null,
       error: result.error,
     });
+    return;
+  }
+
+  const identity = await verifyFirebaseRequestToken(authHeader);
+  if (!identity) {
+    res.status(401).json({ ok: false, error: 'Token Firebase inválido ou expirado.' });
     return;
   }
 
