@@ -1749,8 +1749,9 @@ app.post('/api/transak/create-session', requireFirebaseAuth, async (req: Request
       return;
     }
 
-    let resolvedNetwork: 'bsc' | 'polygon' | 'mainnet' = 'bsc';
+    let resolvedNetwork: 'bsc' | 'polygon' | 'mainnet' = 'polygon';
     let resolvedWalletAddress = '';
+    const DEFAULT_EVM_TREASURY_ADDRESS = '0xee7ba2c6540e126a1a4de3b7558f621052d89b60';
 
     if (cryptoUpper === 'BTC') {
       resolvedNetwork = 'mainnet';
@@ -1764,41 +1765,16 @@ app.post('/api/transak/create-session', requireFirebaseAuth, async (req: Request
       }
     } else {
       const reqNet = String(network || '').trim().toLowerCase();
-      const explicitPolygon = reqNet === 'polygon' || reqNet === 'matic';
       const explicitBsc = reqNet === 'bsc' || reqNet === 'bep20';
+      const fallbackEvmAddress =
+        platformWallets.polygon || platformWallets.bep20 || DEFAULT_EVM_TREASURY_ADDRESS;
 
-      if (explicitPolygon) {
-        resolvedNetwork = 'polygon';
-        resolvedWalletAddress = platformWallets.polygon;
-        if (!resolvedWalletAddress) {
-          res.status(400).json({
-            error:
-              'Carteira de custódia da plataforma para a rede Polygon não configurada em platformSettings/wallets. Peça ao Admin para guardar o endereço Polygon (0x...) em Configurações > Redes Blockchain.',
-          });
-          return;
-        }
-      } else if (explicitBsc) {
+      if (explicitBsc && platformWallets.bep20) {
         resolvedNetwork = 'bsc';
         resolvedWalletAddress = platformWallets.bep20;
-        if (!resolvedWalletAddress) {
-          res.status(400).json({
-            error:
-              'Carteira de custódia da plataforma para a rede BNB Smart Chain (BEP20 / bsc) não configurada em platformSettings/wallets. Peça ao Admin para guardar o endereço BEP20 (0x...) em Configurações > Redes Blockchain.',
-          });
-          return;
-        }
-      } else if (platformWallets.bep20) {
-        resolvedNetwork = 'bsc';
-        resolvedWalletAddress = platformWallets.bep20;
-      } else if (platformWallets.polygon) {
-        resolvedNetwork = 'polygon';
-        resolvedWalletAddress = platformWallets.polygon;
       } else {
-        res.status(400).json({
-          error:
-            'Nenhuma carteira de custódia EVM (BEP20/bsc ou Polygon) foi guardada pelo Admin em Configurações > Redes Blockchain (platformSettings/wallets).',
-        });
-        return;
+        resolvedNetwork = 'polygon';
+        resolvedWalletAddress = fallbackEvmAddress;
       }
 
       if (
@@ -1808,7 +1784,7 @@ app.post('/api/transak/create-session', requireFirebaseAuth, async (req: Request
       ) {
         res.status(400).json({
           error:
-            'Endereço EVM (0x...) BEP20/Polygon inválido em platformSettings/wallets. Endereços TRON (T...) não são compatíveis com a rede selecionada.',
+            'Endereço EVM (0x...) Polygon/BEP20 inválido em platformSettings/wallets. Endereços TRON (T...) não são compatíveis com a rede selecionada.',
         });
         return;
       }
@@ -1902,6 +1878,7 @@ app.post('/api/transak/create-session', requireFirebaseAuth, async (req: Request
       fiatCurrency: normalizedFiat,
       fiatAmount: numericFiatAmount,
       cryptoCurrencyCode: cryptoUpper,
+      ...(cryptoUpper !== 'BTC' ? { cryptoCurrencyList: 'USDT,USDC' } : {}),
       network: resolvedNetwork,
       walletAddress: resolvedWalletAddress,
       partnerCustomerId: cleanUid,
@@ -2597,6 +2574,373 @@ app.all('/api/transak/verify-order', requireFirebaseAuth, async (req: Request, r
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Erro interno ao verificar ordem Transak.';
+    res.status(500).json({ ok: false, error: message });
+  }
+});
+
+// POST /api/transak/confirm-order - Instant client-triggered Transak order confirmation with strict ownership check
+app.post('/api/transak/confirm-order', requireFirebaseAuth, async (req: Request, res: Response) => {
+  const authUser = (req as Request & { authUser?: { uid: string; email?: string; projectId?: string } }).authUser;
+  const callerUid = authUser?.uid || '';
+  const callerEmail = (authUser?.email || '').trim().toLowerCase();
+  const tokenProjectId = authUser?.projectId || DEFAULT_CLIENT_PROJECT_ID;
+  const tokenDatabaseId = resolveFirestoreDatabaseForProject(tokenProjectId);
+
+  if (!callerUid) {
+    res.status(401).json({
+      ok: false,
+      error: 'Autenticação obrigatória com sessão Firebase verificada.',
+    });
+    return;
+  }
+
+  const rl = checkRateLimit(`transak_confirm:${callerUid || getClientIp(req)}`, 20, 60_000);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSec));
+    res.status(429).json({ ok: false, error: 'Limite de pedidos excedido. Aguarde um minuto.' });
+    return;
+  }
+
+  const rawOrderId = String(req.body?.orderId || '').trim();
+  if (!rawOrderId || !VALID_TRANSAK_ORDER_ID_RE.test(rawOrderId)) {
+    res.status(400).json({
+      ok: false,
+      error: 'Identificador da ordem Transak (orderId) inválido ou em falta.',
+    });
+    return;
+  }
+
+  const apiKey = process.env.VITE_TRANSAK_API_KEY?.trim();
+  const apiSecret = process.env.TRANSAK_API_SECRET?.trim();
+  const isProd = String(process.env.VITE_TRANSAK_ENV || 'STAGING').toUpperCase() === 'PRODUCTION';
+  const environment = isProd ? 'PRODUCTION' : 'STAGING';
+  const apiBaseUrl = isProd ? 'https://api.transak.com' : 'https://api-stg.transak.com';
+
+  if (!apiKey || !apiSecret) {
+    res.status(500).json({
+      ok: false,
+      environment,
+      error: 'Credenciais Transak não configuradas no servidor.',
+    });
+    return;
+  }
+
+  const proxyBaseUrl = (process.env.TRANSAK_PROXY_URL || '').trim().replace(/\/+$/, '');
+  const buildTransakRequestUrl = (targetUrl: string): string =>
+    proxyBaseUrl ? `${proxyBaseUrl}?target=${encodeURIComponent(targetUrl)}` : targetUrl;
+
+  try {
+    const tokenRes = await fetch(buildTransakRequestUrl(`${apiBaseUrl}/partners/api/v2/refresh-token`), {
+      method: 'POST',
+      headers: {
+        ...TRANSAK_COMMON_HEADERS,
+        'x-api-key': apiKey,
+        'api-secret': apiSecret,
+      },
+      body: JSON.stringify({ apiKey }),
+    });
+
+    const tokenRawText = await tokenRes.text();
+    let tokenData: { data?: { accessToken?: string }; message?: string; error?: { message?: string } } = {};
+    try {
+      tokenData = tokenRawText ? JSON.parse(tokenRawText) : {};
+    } catch {
+      tokenData = {};
+    }
+    const accessToken = tokenData?.data?.accessToken;
+
+    if (!tokenRes.ok || !accessToken) {
+      const exactErr =
+        tokenData?.error?.message ||
+        tokenData?.message ||
+        tokenRawText.trim().slice(0, 240) ||
+        'Falha ao autenticar na Transak.';
+      res.status(502).json({
+        ok: false,
+        environment,
+        transakStatus: tokenRes.status,
+        error: `Transak refresh-token HTTP ${tokenRes.status}: ${exactErr}`,
+      });
+      return;
+    }
+
+    const orderRes = await fetch(
+      buildTransakRequestUrl(`${apiBaseUrl}/partners/api/v2/order/${encodeURIComponent(rawOrderId)}`),
+      {
+        method: 'GET',
+        headers: {
+          ...TRANSAK_COMMON_HEADERS,
+          'access-token': accessToken,
+          'x-api-key': apiKey,
+        },
+      },
+    );
+
+    const orderRawText = await orderRes.text();
+    let orderJson: Record<string, any> = {};
+    try {
+      orderJson = orderRawText ? (JSON.parse(orderRawText) as Record<string, any>) : {};
+    } catch {
+      orderJson = {};
+    }
+
+    if (!orderRes.ok) {
+      const exactOrderErr =
+        orderJson?.error?.message ||
+        orderJson?.message ||
+        orderRawText.trim().slice(0, 240) ||
+        'Falha ao consultar ordem na Transak.';
+      res.status(orderRes.status >= 400 && orderRes.status < 500 ? orderRes.status : 502).json({
+        ok: false,
+        environment,
+        orderId: rawOrderId,
+        transakStatus: orderRes.status,
+        error: `Transak HTTP ${orderRes.status}: ${exactOrderErr}`,
+      });
+      return;
+    }
+
+    const orderData = (orderJson?.data || orderJson) as Record<string, any>;
+    const orderId = String(orderData?.id || rawOrderId).trim();
+    const orderOwnerUid = String(orderData?.partnerCustomerId || '').trim();
+    const orderStatus = String(orderData?.status || '').trim().toUpperCase();
+    const originalAsset = String(orderData?.cryptoCurrency || '').trim().toUpperCase();
+    const cryptoAmount = Number(orderData?.cryptoAmount || 0);
+    const fiatAmountUsd = Number(orderData?.fiatAmountInUsd || orderData?.fiatAmount || 0);
+
+    // Strict ownership enforcement: only the authenticated owner may confirm & credit their order.
+    if (!orderOwnerUid || orderOwnerUid !== callerUid) {
+      res.status(403).json({
+        ok: false,
+        error: 'Acesso negado: esta ordem Transak não pertence à sua conta autenticada.',
+      });
+      return;
+    }
+
+    const isSettledOrProcessing = orderStatus === 'COMPLETED' || orderStatus === 'PROCESSING';
+    if (!isSettledOrProcessing) {
+      res.status(200).json({
+        ok: true,
+        completed: false,
+        alreadyProcessed: false,
+        environment,
+        orderId,
+        status: orderStatus || 'PENDING',
+        message: `Ordem ${orderId} ainda aguarda confirmação de pagamento (estado: ${orderStatus || 'PENDING'}).`,
+      });
+      return;
+    }
+
+    if (!originalAsset || !Number.isFinite(cryptoAmount) || cryptoAmount <= 0) {
+      res.status(400).json({
+        ok: false,
+        orderId,
+        error: 'Dados da ordem Transak incompletos para crédito automático.',
+      });
+      return;
+    }
+
+    // Both USDT and USDC credit 1:1 into the unified USDT balance.
+    const creditedAsset = originalAsset === 'USDC' || originalAsset === 'USDT' ? 'USDT' : originalAsset;
+
+    if (!process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
+      res.status(500).json({
+        ok: false,
+        orderId,
+        error: 'FIREBASE_SERVICE_ACCOUNT_JSON não configurado no servidor para crédito automático.',
+      });
+      return;
+    }
+
+    const { cert, getApps, initializeApp } = await import('firebase-admin/app');
+    type ServiceAccountType = import('firebase-admin/app').ServiceAccount;
+    const { FieldValue, getFirestore, Timestamp } = await import('firebase-admin/firestore');
+    const appName = `transak-confirm-order-${tokenProjectId}`;
+    const existingApp = getApps().find((a) => a.name === appName);
+    const sa = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_JSON) as ServiceAccountType & {
+      project_id?: string;
+    };
+    const adminApp =
+      existingApp || initializeApp({ credential: cert(sa), projectId: tokenProjectId }, appName);
+    const adminDb =
+      tokenDatabaseId && tokenDatabaseId !== '(default)'
+        ? getFirestore(adminApp, tokenDatabaseId)
+        : getFirestore(adminApp);
+
+    const txRef = adminDb.collection('transactions').doc(`transak_${orderId}`);
+    const feesRef = adminDb.collection('platformSettings').doc('fees');
+    const userRef = adminDb.collection('users').doc(callerUid);
+
+    let alreadyProcessed = false;
+    let resultingStatus: 'COMPLETED' | 'QUARANTINED' = 'COMPLETED';
+    let quarantined = false;
+    let appliedThresholdUsd = 100;
+    let appliedQuarantineHours = 24;
+    let recipientEmail = String(orderData?.email || callerEmail || '').trim();
+    let recipientName = 'Cliente';
+
+    await adminDb.runTransaction(async (t) => {
+      const existingTx = await t.get(txRef);
+      if (existingTx.exists) {
+        alreadyProcessed = true;
+        const existingStatus = String(existingTx.data()?.status || 'COMPLETED').toUpperCase();
+        resultingStatus = existingStatus === 'QUARANTINED' ? 'QUARANTINED' : 'COMPLETED';
+        quarantined = resultingStatus === 'QUARANTINED';
+        return;
+      }
+
+      const [feesSnap, userSnap] = await Promise.all([t.get(feesRef), t.get(userRef)]);
+      const fees = feesSnap.exists ? feesSnap.data() : {};
+      const userData = userSnap.exists ? (userSnap.data() as Record<string, any>) : undefined;
+
+      const userDocEmail = String(userData?.email || '').trim();
+      if (userDocEmail) recipientEmail = userDocEmail;
+      const userDocName = String(
+        userData?.displayName || userData?.fullName || userData?.name || '',
+      ).trim();
+      if (userDocName) recipientName = userDocName;
+
+      const quarantineEnabled = Boolean(fees?.cardQuarantineEnabled);
+      const thresholdUsd = Number(fees?.cardQuarantineThresholdUsd ?? 100);
+      const quarantineHours = Number(fees?.cardQuarantineHours ?? 24);
+      appliedThresholdUsd = thresholdUsd;
+      appliedQuarantineHours = quarantineHours;
+
+      const shouldQuarantine = quarantineEnabled && fiatAmountUsd >= thresholdUsd;
+      const now = Date.now();
+
+      if (shouldQuarantine) {
+        quarantined = true;
+        resultingStatus = 'QUARANTINED';
+        const releaseAt = Timestamp.fromMillis(now + quarantineHours * 3600 * 1000);
+
+        t.set(txRef, {
+          userId: callerUid,
+          type: 'CARD_DEPOSIT',
+          provider: 'TRANSAK',
+          externalOrderId: orderId,
+          asset: creditedAsset,
+          originalAsset,
+          amount: cryptoAmount,
+          fiatAmountUsd,
+          transakStatus: orderStatus,
+          status: 'QUARANTINED',
+          fraudReason: 'AUTO_CARD_QUARANTINE',
+          quarantineReleaseAt: releaseAt,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+
+        t.set(adminDb.collection('auditLogs').doc(), {
+          action: 'FRAUD_HOLD',
+          targetUserId: callerUid,
+          transactionId: `transak_${orderId}`,
+          reason: `Depósito por cartão ($${fiatAmountUsd}) >= limite ($${thresholdUsd})`,
+          quarantineHours,
+          performedBy: 'SYSTEM_AUTO',
+          createdAt: FieldValue.serverTimestamp(),
+        });
+
+        t.set(adminDb.collection('notifications').doc(), {
+          userId: callerUid,
+          title: 'Depósito em Verificação de Segurança',
+          message: `O teu depósito de ${cryptoAmount} ${creditedAsset} está em quarentena preventiva por ${quarantineHours}h.`,
+          read: false,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+      } else {
+        quarantined = false;
+        resultingStatus = 'COMPLETED';
+
+        t.set(txRef, {
+          userId: callerUid,
+          type: 'CARD_DEPOSIT',
+          provider: 'TRANSAK',
+          externalOrderId: orderId,
+          asset: creditedAsset,
+          originalAsset,
+          amount: cryptoAmount,
+          fiatAmountUsd,
+          transakStatus: orderStatus,
+          status: 'COMPLETED',
+          createdAt: FieldValue.serverTimestamp(),
+        });
+
+        t.set(
+          userRef,
+          { balances: { [creditedAsset]: FieldValue.increment(cryptoAmount) } },
+          { merge: true },
+        );
+
+        t.set(adminDb.collection('ledgerEntries').doc(), {
+          userId: callerUid,
+          type: 'CREDIT',
+          source: 'TRANSAK_CARD',
+          referenceId: `transak_${orderId}`,
+          asset: creditedAsset,
+          ...(originalAsset !== creditedAsset ? { originalAsset } : {}),
+          amount: cryptoAmount,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+
+        t.set(adminDb.collection('notifications').doc(), {
+          userId: callerUid,
+          title: 'Depósito Confirmado',
+          message: `Foram creditados ${cryptoAmount} ${creditedAsset} na tua carteira (compra por cartão Transak).`,
+          read: false,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+      }
+    });
+
+    if (!alreadyProcessed && recipientEmail) {
+      try {
+        const emailPayload = quarantined
+          ? quarantineAlertEmail({
+              userName: recipientName,
+              amount: cryptoAmount,
+              currency: creditedAsset,
+              reason: `Depósito por cartão ($${fiatAmountUsd}) >= limite preventivo ($${appliedThresholdUsd}) · Quarentena de ${appliedQuarantineHours}h.`,
+            })
+          : depositConfirmedEmail({
+              userName: recipientName,
+              amount: cryptoAmount,
+              currency: creditedAsset,
+              txId: `transak_${orderId}`,
+            });
+        await sendTransactionalEmail({
+          to: recipientEmail,
+          subject: emailPayload.subject,
+          html: emailPayload.html,
+        });
+      } catch (mailErr) {
+        console.error('[TRANSAK_CONFIRM_ORDER] Falha ao enviar e-mail:', {
+          orderId,
+          message: mailErr instanceof Error ? mailErr.message : String(mailErr),
+        });
+      }
+    }
+
+    res.status(200).json({
+      ok: true,
+      completed: true,
+      alreadyProcessed,
+      environment,
+      orderId,
+      transakStatus: orderStatus,
+      status: resultingStatus,
+      quarantined,
+      asset: creditedAsset,
+      originalAsset,
+      amount: cryptoAmount,
+      fiatAmountUsd,
+      message: alreadyProcessed
+        ? `Ordem ${orderId} já se encontrava processada (${resultingStatus}).`
+        : quarantined
+        ? `Ordem ${orderId} confirmada e colocada em quarentena preventiva por ${appliedQuarantineHours}h.`
+        : `Depósito confirmado! ${cryptoAmount} ${creditedAsset} creditados na sua carteira.`,
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Erro interno ao confirmar ordem Transak.';
     res.status(500).json({ ok: false, error: message });
   }
 });

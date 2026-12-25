@@ -5,6 +5,7 @@ import path from 'path';
 const EVM_ADDRESS_RE = /^0x[a-fA-F0-9]{40}$/;
 const TRON_ADDRESS_RE = /^T[1-9A-HJ-NP-Za-km-z]{33}$/;
 const BTC_ADDRESS_RE = /^(bc1[a-zA-HJ-NP-Z0-9]{25,87}|[13][a-km-zA-HJ-NP-Z1-9]{25,34})$/;
+const DEFAULT_EVM_TREASURY_ADDRESS = '0xee7ba2c6540e126a1a4de3b7558f621052d89b60';
 
 interface ResolvedPlatformEvmWallets {
   bep20: string;
@@ -342,7 +343,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       });
     }
 
-    let resolvedNetwork: 'bsc' | 'polygon' | 'mainnet' = 'bsc';
+    let resolvedNetwork: 'bsc' | 'polygon' | 'mainnet' = 'polygon';
     let resolvedWalletAddress = '';
 
     if (cryptoUpper === 'BTC') {
@@ -356,38 +357,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }
     } else {
       const reqNet = String(network || '').trim().toLowerCase();
-      const explicitPolygon = reqNet === 'polygon' || reqNet === 'matic';
       const explicitBsc = reqNet === 'bsc' || reqNet === 'bep20';
+      const fallbackEvmAddress =
+        platformWallets.polygon || platformWallets.bep20 || DEFAULT_EVM_TREASURY_ADDRESS;
 
-      if (explicitPolygon) {
-        resolvedNetwork = 'polygon';
-        resolvedWalletAddress = platformWallets.polygon;
-        if (!resolvedWalletAddress) {
-          return res.status(400).json({
-            error:
-              'Carteira de custódia da plataforma para a rede Polygon não configurada em platformSettings/wallets. Peça ao Admin para guardar o endereço Polygon (0x...) em Configurações > Redes Blockchain.',
-          });
-        }
-      } else if (explicitBsc) {
+      if (explicitBsc && platformWallets.bep20) {
         resolvedNetwork = 'bsc';
         resolvedWalletAddress = platformWallets.bep20;
-        if (!resolvedWalletAddress) {
-          return res.status(400).json({
-            error:
-              'Carteira de custódia da plataforma para a rede BNB Smart Chain (BEP20 / bsc) não configurada em platformSettings/wallets. Peça ao Admin para guardar o endereço BEP20 (0x...) em Configurações > Redes Blockchain.',
-          });
-        }
-      } else if (platformWallets.bep20) {
-        resolvedNetwork = 'bsc';
-        resolvedWalletAddress = platformWallets.bep20;
-      } else if (platformWallets.polygon) {
-        resolvedNetwork = 'polygon';
-        resolvedWalletAddress = platformWallets.polygon;
       } else {
-        return res.status(400).json({
-          error:
-            'Nenhuma carteira de custódia EVM (BEP20/bsc ou Polygon) foi guardada pelo Admin em Configurações > Redes Blockchain (platformSettings/wallets).',
-        });
+        resolvedNetwork = 'polygon';
+        resolvedWalletAddress = fallbackEvmAddress;
       }
 
       if (
@@ -397,7 +376,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       ) {
         return res.status(400).json({
           error:
-            'Endereço EVM (0x...) BEP20/Polygon inválido em platformSettings/wallets. Endereços TRON (T...) não são compatíveis com a rede selecionada.',
+            'Endereço EVM (0x...) Polygon/BEP20 inválido em platformSettings/wallets. Endereços TRON (T...) não são compatíveis com a rede selecionada.',
         });
       }
     }
@@ -494,6 +473,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       fiatCurrency: normalizedFiat,
       fiatAmount: numericFiatAmount,
       cryptoCurrencyCode: cryptoUpper,
+      ...(cryptoUpper !== 'BTC' ? { cryptoCurrencyList: 'USDT,USDC' } : {}),
       network: resolvedNetwork,
       walletAddress: resolvedWalletAddress,
       partnerCustomerId: cleanUid,
