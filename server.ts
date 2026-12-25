@@ -2878,68 +2878,31 @@ app.post('/api/moonpay/create-url', requireFirebaseAuth, (req: Request, res: Res
       return;
     }
 
-    if (isSandbox) {
-      const sandboxUrl = `https://buy-sandbox.moonpay.com?apiKey=${encodeURIComponent(apiKey)}&currencyCode=usdt_trx&externalCustomerId=${encodeURIComponent(uid)}`;
+    const baseUrl = isSandbox ? 'https://buy-sandbox.moonpay.com/' : 'https://buy.moonpay.com/';
+    const walletAddress =
+      cleanEnv(process.env.MOONPAY_WALLET_USDT_TRX) || 'TTEqC77hENdo3gQ9kZMW3z2oA3iYaWCqv2';
 
-      console.info('[MOONPAY_CREATE_URL] Sandbox URL (diagnostico):', {
-        env: 'SANDBOX',
-        apiKeyPrefix: apiKey.slice(0, 12),
-        apiKeyLen: apiKey.length,
-        secretKeyPrefix: secretKey.slice(0, 12),
-        secretKeyLen: secretKey.length,
-        signed: false,
-      });
+    const query = `?apiKey=${encodeURIComponent(apiKey)}&currencyCode=${encodeURIComponent('usdt_trx')}&externalCustomerId=${encodeURIComponent(uid)}&walletAddress=${encodeURIComponent(walletAddress)}`;
 
-      res.status(200).json({
-        url: sandboxUrl,
-        environment: 'SANDBOX',
-        defaultCurrencyCode: 'usdt_trx',
-        externalCustomerId: uid,
-        debugUrl: sandboxUrl,
-        apiKeyPrefix: apiKey.slice(0, 12),
-        secretKeyPrefix: secretKey.slice(0, 12),
-        secretKeyLength: secretKey.length,
-      });
-      return;
-    }
-
-    const baseUrl = 'https://buy.moonpay.com';
-
-    const wallets = {
-      usdt_trx:
-        cleanEnv(process.env.MOONPAY_WALLET_USDT_TRX) ||
-        cleanEnv(process.env.MOONPAY_TREASURY_WALLET_ADDRESS) ||
-        'TTEqC77hENdo3gQ9kZMW3z2oA3iYaWCqv2',
-      usdt_bsc:
-        cleanEnv(process.env.MOONPAY_WALLET_USDT_BSC) ||
-        '0xee7ba2c6540e126a1a4de3b7558f621052d89b60',
-    };
-
-    const url = new URL(baseUrl);
-    url.searchParams.set('apiKey', apiKey);
-    url.searchParams.set('defaultCurrencyCode', 'usdt_trx');
-    url.searchParams.set('externalCustomerId', uid);
-    url.searchParams.set('walletAddresses', JSON.stringify(wallets));
-
-    // MoonPay official signing rule: HMAC-SHA256 (Base64) over exact url.search starting with '?'
+    // MoonPay official signing rule: HMAC-SHA256 (Base64) over query starting with '?'
     const signature = crypto
       .createHmac('sha256', secretKey)
-      .update(url.search)
+      .update(query)
       .digest('base64');
-    url.searchParams.set('signature', signature);
 
-    console.info('[MOONPAY_CREATE_URL] Production URL assinada:', {
-      env: 'PRODUCTION',
-      apiKeyPrefix: apiKey.slice(0, 12),
+    const finalUrl = `${baseUrl}${query}&signature=${encodeURIComponent(signature)}`;
+
+    console.info('[MOONPAY_CREATE_URL] URL assinada:', {
+      env: isSandbox ? 'SANDBOX' : 'PRODUCTION',
+      apiKeyPrefix: apiKey.slice(0, 8),
       apiKeyLen: apiKey.length,
       secretKeyLen: secretKey.length,
-      paramKeys: Array.from(url.searchParams.keys()),
     });
 
     res.status(200).json({
-      url: url.toString(),
-      environment: 'PRODUCTION',
-      defaultCurrencyCode: 'usdt_trx',
+      url: finalUrl,
+      environment: isSandbox ? 'SANDBOX' : 'PRODUCTION',
+      currencyCode: 'usdt_trx',
       externalCustomerId: uid,
     });
   } catch (error) {

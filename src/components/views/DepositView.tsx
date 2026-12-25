@@ -110,10 +110,6 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
   const [activeCardCheckout, setActiveCardCheckout] = useState<{
     provider: CardProvider;
     url: string;
-    debugUrl?: string;
-    apiKeyPrefix?: string;
-    secretKeyPrefix?: string;
-    secretKeyLength?: number;
   } | null>(null);
   const [cardError, setCardError] = useState<string | null>(null);
   const moonpayEnv =
@@ -295,10 +291,6 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
 
       const payload = (await response.json().catch(() => ({}))) as {
         url?: string;
-        debugUrl?: string;
-        apiKeyPrefix?: string;
-        secretKeyPrefix?: string;
-        secretKeyLength?: number;
         error?: unknown;
       };
 
@@ -311,7 +303,7 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
         );
       }
 
-      // Pass exact unmodified backend URL directly into the iframe src
+      // Pass exact unmodified backend-signed URL directly into the iframe src
       const safeUrl = getAllowedWidgetUrl(payload.url, MOONPAY_WIDGET_ORIGINS);
       if (!safeUrl) {
         throw new Error('A API não devolveu uma URL segura válida para o checkout MoonPay.');
@@ -320,12 +312,6 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
       setActiveCardCheckout({
         provider: 'moonpay',
         url: safeUrl,
-        debugUrl: typeof payload.debugUrl === 'string' ? payload.debugUrl : undefined,
-        apiKeyPrefix: typeof payload.apiKeyPrefix === 'string' ? payload.apiKeyPrefix : undefined,
-        secretKeyPrefix:
-          typeof payload.secretKeyPrefix === 'string' ? payload.secretKeyPrefix : undefined,
-        secretKeyLength:
-          typeof payload.secretKeyLength === 'number' ? payload.secretKeyLength : undefined,
       });
       setActiveModal('card');
     } catch (err) {
@@ -935,39 +921,8 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
                 : 'Checkout Transak'
             }
             allow="accelerometer; autoplay; camera; gyroscope; payment"
-            className={`flex-1 min-h-0 w-full border-0 bg-[#0B0E14] ${
-              activeCardCheckout.provider === 'moonpay' &&
-              moonpayEnv === 'SANDBOX' &&
-              (activeCardCheckout.debugUrl || activeCardCheckout.secretKeyPrefix)
-                ? ''
-                : 'pb-[env(safe-area-inset-bottom)]'
-            }`}
+            className="flex-1 min-h-0 w-full border-0 bg-[#0B0E14] pb-[env(safe-area-inset-bottom)]"
           />
-
-          {activeCardCheckout.provider === 'moonpay' &&
-            moonpayEnv === 'SANDBOX' &&
-            (activeCardCheckout.debugUrl || activeCardCheckout.secretKeyPrefix) && (
-              <footer className="shrink-0 px-3 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] border-t border-white/10 bg-[#0B0E14] text-[10px] font-mono text-zinc-400 space-y-0.5 break-all">
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
-                  {activeCardCheckout.apiKeyPrefix && (
-                    <span>
-                      apiKey: <strong className="text-zinc-200">{activeCardCheckout.apiKeyPrefix}...</strong>
-                    </span>
-                  )}
-                  {activeCardCheckout.secretKeyPrefix && (
-                    <span>
-                      secret: <strong className="text-amber-300">{activeCardCheckout.secretKeyPrefix}...</strong>
-                      {typeof activeCardCheckout.secretKeyLength === 'number'
-                        ? ` (${activeCardCheckout.secretKeyLength})`
-                        : ''}
-                    </span>
-                  )}
-                </div>
-                {activeCardCheckout.debugUrl && (
-                  <p className="text-zinc-500 line-clamp-2">{activeCardCheckout.debugUrl}</p>
-                )}
-              </footer>
-            )}
         </div>
       )}
 
