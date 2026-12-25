@@ -15,6 +15,7 @@ import {
   QrCode,
   X,
 } from 'lucide-react';
+import { MoonPayBuyWidget, MoonPayProvider } from '@moonpay/moonpay-react';
 import { useApp } from '../../contexts/AppContext';
 import {
   AppView,
@@ -40,10 +41,10 @@ type CardProvider = 'moonpay' | 'transak';
 
 const EVM_ADDRESS_RE = /^0x[a-fA-F0-9]{40}$/;
 const TRON_ADDRESS_RE = /^T[1-9A-HJ-NP-Za-km-z]{33}$/;
-const MOONPAY_WIDGET_ORIGINS = new Set([
-  'https://buy.moonpay.com',
-  'https://buy-sandbox.moonpay.com',
-]);
+const DEFAULT_TREASURY_WALLETS = {
+  TRC20: 'TTEqC77hENdo3gQ9kZMW3z2oA3iYaWCqv2',
+  BEP20: '0xee7ba2c6540e126a1a4de3b7558f621052d89b60',
+};
 const TRANSAK_WIDGET_ORIGINS = new Set([
   'https://global.transak.com',
   'https://global-stg.transak.com',
@@ -109,12 +110,15 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
   const [cardSessionLoading, setCardSessionLoading] = useState<boolean>(false);
   const [activeCardCheckout, setActiveCardCheckout] = useState<{
     provider: CardProvider;
-    url: string;
+    url?: string;
     treasuryWallets?: { TRC20: string; BEP20: string };
   } | null>(null);
   const [moonpayCopyNetwork, setMoonpayCopyNetwork] = useState<'TRC20' | 'BEP20'>('TRC20');
   const [copiedTreasuryNet, setCopiedTreasuryNet] = useState<'TRC20' | 'BEP20' | null>(null);
   const [cardError, setCardError] = useState<string | null>(null);
+  const moonpayApiKey = String(import.meta.env.VITE_MOONPAY_API_KEY || '')
+    .replace(/['"]/g, '')
+    .trim();
   const moonpayEnv =
     String(import.meta.env.VITE_MOONPAY_ENV || 'SANDBOX').toUpperCase() === 'SANDBOX'
       ? 'SANDBOX'
@@ -268,81 +272,75 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
     return { usdEquivalent };
   };
 
-  const startMoonpayCardCheckout = async () => {
-    if (cardSessionLoading) return;
-    const check = validateCardPreconditions();
-    if (!check || !user?.uid) return;
-
-    setCardError(null);
-    setCardSessionLoading(true);
-
-    try {
-      const idToken = await user.getIdToken(true);
-      if (!idToken) {
-        throw new Error('Não foi possível obter o token de sessão Firebase. Recarregue a página e tente novamente.');
+  const handleMoonpayUrlSignatureRequested = useCallback(
+    async (url: string): Promise<string> => {
+      if (!user?.uid) {
+        const msg = 'Sessão Firebase expirada. Inicie sessão novamente.';
+        setCardError(msg);
+        pushToast({ type: 'error', title: 'Sessão necessária', description: msg });
+        throw new Error(msg);
       }
 
-      const response = await fetch('/api/moonpay/create-url', {
+      const idToken = await user.getIdToken(true);
+      if (!idToken) {
+        const msg = 'Não foi possível obter o token de sessão Firebase.';
+        setCardError(msg);
+        throw new Error(msg);
+      }
+
+      const response = await fetch('/api/moonpay/sign-url', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${idToken}`,
         },
-        body: JSON.stringify({
-          externalCustomerId: user.uid,
-        }),
+        body: JSON.stringify({ url }),
       });
 
       const payload = (await response.json().catch(() => ({}))) as {
-        url?: string;
-        treasuryWallets?: { TRC20?: string; BEP20?: string };
+        signature?: string;
         error?: unknown;
       };
 
-      if (!response.ok || !payload?.url) {
-        throw new Error(
-          toSafeErrorString(
-            payload?.error,
-            `Falha ao gerar checkout MoonPay (HTTP ${response.status}).`,
-          ),
+      if (!response.ok || typeof payload?.signature !== 'string' || !payload.signature) {
+        const msg = toSafeErrorString(
+          payload?.error,
+          `Falha ao assinar sessão MoonPay (HTTP ${response.status}).`,
         );
+        setCardError(msg);
+        pushToast({
+          type: 'error',
+          title: 'Erro ao assinar URL MoonPay',
+          description: msg,
+        });
+        throw new Error(msg);
       }
 
-      // Pass exact unmodified backend URL directly into the iframe src
-      const safeUrl = getAllowedWidgetUrl(payload.url, MOONPAY_WIDGET_ORIGINS);
-      if (!safeUrl) {
-        throw new Error('A API não devolveu uma URL segura válida para o checkout MoonPay.');
-      }
+      return payload.signature;
+    },
+    [user, pushToast],
+  );
 
-      const treasuryWallets = {
-        TRC20:
-          payload.treasuryWallets?.TRC20?.trim() || 'TTEqC77hENdo3gQ9kZMW3z2oA3iYaWCqv2',
-        BEP20:
-          payload.treasuryWallets?.BEP20?.trim() || '0xee7ba2c6540e126a1a4de3b7558f621052d89b60',
-      };
+  const startMoonpayCardCheckout = async () => {
+    if (cardSessionLoading) return;
+    const check = validateCardPreconditions();
+    if (!check || !user?.uid) return;
 
-      setMoonpayCopyNetwork('TRC20');
-      setCopiedTreasuryNet(null);
-      setActiveCardCheckout({
-        provider: 'moonpay',
-        url: safeUrl,
-        treasuryWallets,
-      });
-      setActiveModal('card');
-    } catch (err) {
-      const msg = toSafeErrorString(
-        err,
-        'Não foi possível iniciar o checkout MoonPay. Tente novamente.',
-      );
+    if (!moonpayApiKey) {
+      const msg = 'Chave pública VITE_MOONPAY_API_KEY não configurada no ambiente.';
       setCardError(msg);
-      pushToast({
-        type: 'error',
-        title: 'Erro ao iniciar checkout MoonPay',
-        description: msg,
-      });
-    } finally {
-      setCardSessionLoading(false);
+      pushToast({ type: 'error', title: 'Configuração MoonPay em falta', description: msg });
+      return;
     }
+
+    setCardError(null);
+    setMoonpayCopyNetwork('TRC20');
+    setCopiedTreasuryNet(null);
+    setActiveCardCheckout({
+      provider: 'moonpay',
+      treasuryWallets: DEFAULT_TREASURY_WALLETS,
+    });
+    setActiveModal('card');
   };
 
   const startTransakCardCheckout = async () => {
@@ -1010,17 +1008,28 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
             </div>
           )}
 
-          <iframe
-            src={activeCardCheckout.url}
-            title={
-              activeCardCheckout.provider === 'moonpay'
-                ? 'Checkout MoonPay'
-                : 'Checkout Transak'
-            }
-            allow="accelerometer; autoplay; camera; encrypted-media; gyroscope; payment"
-            sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-top-navigation-by-user-activation"
-            className="flex-1 min-h-0 w-full border-0 bg-[#0B0E14] pb-[env(safe-area-inset-bottom)]"
-          />
+          {activeCardCheckout.provider === 'moonpay' ? (
+            <div className="flex-1 min-h-0 w-full overflow-y-auto bg-[#0B0E14] pb-[env(safe-area-inset-bottom)]">
+              <MoonPayProvider apiKey={moonpayApiKey}>
+                <MoonPayBuyWidget
+                  variant="embedded"
+                  baseCurrencyCode={payCurrency === 'AOA' ? 'usd' : payCurrency.toLowerCase()}
+                  defaultCurrencyCode="usdt_trx"
+                  onUrlSignatureRequested={handleMoonpayUrlSignatureRequested}
+                  visible
+                  className="w-full min-h-full"
+                />
+              </MoonPayProvider>
+            </div>
+          ) : (
+            <iframe
+              src={activeCardCheckout.url || ''}
+              title="Checkout Transak"
+              allow="accelerometer; autoplay; camera; encrypted-media; gyroscope; payment"
+              sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-top-navigation-by-user-activation"
+              className="flex-1 min-h-0 w-full border-0 bg-[#0B0E14] pb-[env(safe-area-inset-bottom)]"
+            />
+          )}
         </div>
       )}
 

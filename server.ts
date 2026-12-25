@@ -2895,6 +2895,79 @@ app.post('/api/moonpay/create-url', requireFirebaseAuth, (req: Request, res: Res
   }
 });
 
+// POST /api/moonpay/sign-url - Sign official @moonpay/moonpay-react SDK URLs over parsed.search (raw Base64)
+const MOONPAY_SIGN_ALLOWED_ORIGINS = new Set([
+  'https://buy.moonpay.com',
+  'https://buy-sandbox.moonpay.com',
+]);
+
+app.post('/api/moonpay/sign-url', requireFirebaseAuth, (req: Request, res: Response) => {
+  try {
+    const authUser = (req as Request & { authUser?: { uid: string; email?: string } }).authUser;
+    if (!authUser?.uid) {
+      res.status(401).json({ error: 'Autenticação obrigatória com sessão Firebase verificada.' });
+      return;
+    }
+
+    const rawUrl = req.body?.url;
+    if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+      res.status(400).json({ error: 'Parâmetro url inválido.' });
+      return;
+    }
+
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl.trim());
+    } catch {
+      res.status(400).json({ error: 'Formato de URL inválido.' });
+      return;
+    }
+
+    if (parsed.protocol !== 'https:' || !MOONPAY_SIGN_ALLOWED_ORIGINS.has(parsed.origin)) {
+      res.status(400).json({ error: 'Origem da URL não permitida para assinatura MoonPay.' });
+      return;
+    }
+
+    if (!parsed.search || !parsed.search.startsWith('?')) {
+      res.status(400).json({ error: 'Query string da URL em falta para assinatura.' });
+      return;
+    }
+
+    const cleanEnv = (val?: string) => (val || '').replace(/['"]/g, '').trim();
+    const secretKey = cleanEnv(process.env.MOONPAY_SECRET_KEY);
+    const configuredApiKey = cleanEnv(process.env.VITE_MOONPAY_API_KEY);
+
+    if (!secretKey) {
+      console.error('[MOONPAY_SIGN_URL] MOONPAY_SECRET_KEY ausente no servidor.');
+      res.status(500).json({ error: 'MOONPAY_SECRET_KEY não configurada no servidor.' });
+      return;
+    }
+    if (secretKey.startsWith('wk_')) {
+      res.status(500).json({
+        error: 'MOONPAY_SECRET_KEY contém uma Webhook Key (wk_...). Use a Secret Key (sk_test_... ou sk_live_...).',
+      });
+      return;
+    }
+
+    const urlApiKey = parsed.searchParams.get('apiKey')?.trim();
+    if (configuredApiKey && urlApiKey && urlApiKey !== configuredApiKey) {
+      res.status(403).json({ error: 'apiKey da URL incompatível com a configuração da plataforma.' });
+      return;
+    }
+
+    const signature = crypto
+      .createHmac('sha256', secretKey)
+      .update(parsed.search)
+      .digest('base64');
+
+    res.status(200).json({ signature });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Erro interno ao assinar URL da MoonPay.';
+    console.error('[MOONPAY_SIGN_URL] Erro inesperado:', message);
+    res.status(500).json({ error: message });
+  }
+});
+
 // POST /api/webhooks/moonpay - Signed MoonPay webhook receiver (rawBody HMAC-SHA256)
 app.post('/api/webhooks/moonpay', async (req: RawBodyRequest, res: Response) => {
   try {
