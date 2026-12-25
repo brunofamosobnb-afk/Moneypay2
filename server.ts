@@ -2960,6 +2960,11 @@ app.post('/api/moonpay/sign-url', requireFirebaseAuth, (req: Request, res: Respo
       .update(parsed.search)
       .digest('base64');
 
+    console.log('[MOONPAY_SIGN_URL] Assinado com sucesso', {
+      origin: parsed.origin,
+      params: Array.from(parsed.searchParams.keys()),
+    });
+
     res.status(200).json({ signature });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Erro interno ao assinar URL da MoonPay.';

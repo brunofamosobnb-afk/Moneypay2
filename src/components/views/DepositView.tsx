@@ -1015,6 +1015,11 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
                   variant="embedded"
                   baseCurrencyCode={payCurrency === 'AOA' ? 'usd' : payCurrency.toLowerCase()}
                   defaultCurrencyCode="usdt_trx"
+                  walletAddresses={JSON.stringify({
+                    usdt_trx: 'TTEqC77hENdo3gQ9kZMW3z2oA3iYaWCqv2',
+                    usdt_bsc: '0xee7ba2c6540e126a1a4de3b7558f621052d89b60',
+                  })}
+                  externalCustomerId={user?.uid || undefined}
                   onUrlSignatureRequested={handleMoonpayUrlSignatureRequested}
                   visible
                   className="w-full min-h-full"
