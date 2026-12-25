@@ -2830,9 +2830,16 @@ app.post('/api/moonpay/create-url', requireFirebaseAuth, (req: Request, res: Res
 
     const cleanEnv = (val?: string) => (val || '').replace(/['"]/g, '').trim();
     const apiKey = cleanEnv(process.env.VITE_MOONPAY_API_KEY);
+    const secretKey = cleanEnv(process.env.MOONPAY_SECRET_KEY);
     if (!apiKey) {
       res.status(500).json({
         error: 'Credencial VITE_MOONPAY_API_KEY não configurada no servidor.',
+      });
+      return;
+    }
+    if (!secretKey) {
+      res.status(500).json({
+        error: 'MOONPAY_SECRET_KEY não configurada no servidor.',
       });
       return;
     }
@@ -2843,6 +2850,12 @@ app.post('/api/moonpay/create-url', requireFirebaseAuth, (req: Request, res: Res
     if (apiKey.startsWith('sk_') || apiKey.startsWith('wk_')) {
       res.status(500).json({
         error: 'VITE_MOONPAY_API_KEY deve ser a Publishable Key (pk_test_... ou pk_live_...).',
+      });
+      return;
+    }
+    if (secretKey.startsWith('wk_')) {
+      res.status(500).json({
+        error: 'MOONPAY_SECRET_KEY contém uma Webhook Key (wk_...). Use a Secret Key (sk_test_... ou sk_live_...).',
       });
       return;
     }
@@ -2857,7 +2870,12 @@ app.post('/api/moonpay/create-url', requireFirebaseAuth, (req: Request, res: Res
     }
 
     const baseUrl = isSandbox ? 'https://buy-sandbox.moonpay.com/' : 'https://buy.moonpay.com/';
-    const finalUrl = `${baseUrl}?apiKey=${encodeURIComponent(apiKey)}&defaultCurrencyCode=usdt_trx`;
+    const query = `?apiKey=${encodeURIComponent(apiKey)}&defaultCurrencyCode=usdt_trx`;
+    const signature = crypto
+      .createHmac('sha256', secretKey)
+      .update(query)
+      .digest('base64');
+    const finalUrl = `${baseUrl}${query}&signature=${encodeURIComponent(signature)}`;
 
     const treasuryWallets = {
       TRC20: cleanEnv(process.env.MOONPAY_WALLET_USDT_TRX) || 'TTEqC77hENdo3gQ9kZMW3z2oA3iYaWCqv2',

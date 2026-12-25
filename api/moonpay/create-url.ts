@@ -1,4 +1,5 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 
@@ -103,10 +104,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     const cleanEnv = (val?: string) => (val || '').replace(/['"]/g, '').trim();
     const apiKey = cleanEnv(process.env.VITE_MOONPAY_API_KEY);
+    const secretKey = cleanEnv(process.env.MOONPAY_SECRET_KEY);
     if (!apiKey) {
       console.error('[MOONPAY_CREATE_URL] VITE_MOONPAY_API_KEY em falta no servidor.');
       return res.status(500).json({
         error: 'Credencial VITE_MOONPAY_API_KEY não configurada no servidor.',
+      });
+    }
+    if (!secretKey) {
+      return res.status(500).json({
+        error: 'MOONPAY_SECRET_KEY não configurada no servidor.',
       });
     }
 
@@ -116,6 +123,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     if (apiKey.startsWith('sk_') || apiKey.startsWith('wk_')) {
       return res.status(500).json({
         error: 'VITE_MOONPAY_API_KEY deve ser a Publishable Key (pk_test_... ou pk_live_...).',
+      });
+    }
+    if (secretKey.startsWith('wk_')) {
+      return res.status(500).json({
+        error: 'MOONPAY_SECRET_KEY contém uma Webhook Key (wk_...). Use a Secret Key (sk_test_... ou sk_live_...).',
       });
     }
     if (
@@ -128,7 +140,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     const baseUrl = isSandbox ? 'https://buy-sandbox.moonpay.com/' : 'https://buy.moonpay.com/';
-    const finalUrl = `${baseUrl}?apiKey=${encodeURIComponent(apiKey)}&defaultCurrencyCode=usdt_trx`;
+    const query = `?apiKey=${encodeURIComponent(apiKey)}&defaultCurrencyCode=usdt_trx`;
+    const signature = crypto
+      .createHmac('sha256', secretKey)
+      .update(query)
+      .digest('base64');
+    const finalUrl = `${baseUrl}${query}&signature=${encodeURIComponent(signature)}`;
 
     const treasuryWallets = {
       TRC20: cleanEnv(process.env.MOONPAY_WALLET_USDT_TRX) || 'TTEqC77hENdo3gQ9kZMW3z2oA3iYaWCqv2',
