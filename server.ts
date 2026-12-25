@@ -2830,10 +2830,9 @@ app.post('/api/moonpay/create-url', requireFirebaseAuth, (req: Request, res: Res
 
     const cleanEnv = (val?: string) => (val || '').replace(/['"]/g, '').trim();
     const apiKey = cleanEnv(process.env.VITE_MOONPAY_API_KEY);
-    const secretKey = cleanEnv(process.env.MOONPAY_SECRET_KEY);
-    if (!apiKey || !secretKey) {
+    if (!apiKey) {
       res.status(500).json({
-        error: 'Credenciais MoonPay (VITE_MOONPAY_API_KEY / MOONPAY_SECRET_KEY) não configuradas no servidor.',
+        error: 'Credencial VITE_MOONPAY_API_KEY não configurada no servidor.',
       });
       return;
     }
@@ -2841,30 +2840,9 @@ app.post('/api/moonpay/create-url', requireFirebaseAuth, (req: Request, res: Res
     const rawEnv = cleanEnv(process.env.VITE_MOONPAY_ENV) || 'SANDBOX';
     const isSandbox = rawEnv.toUpperCase() === 'SANDBOX';
 
-    if (secretKey.startsWith('wk_')) {
+    if (apiKey.startsWith('sk_') || apiKey.startsWith('wk_')) {
       res.status(500).json({
-        error: 'MOONPAY_SECRET_KEY contém uma Webhook Key (wk_...). Use a Secret Key (sk_test_... ou sk_live_...) do painel da MoonPay.',
-      });
-      return;
-    }
-    if (apiKey.startsWith('sk_')) {
-      res.status(500).json({
-        error: 'VITE_MOONPAY_API_KEY contém uma Secret Key (sk_...). Use a Publishable Key (pk_test_... ou pk_live_...).',
-      });
-      return;
-    }
-    if (!secretKey.startsWith('sk_test_') && !secretKey.startsWith('sk_live_')) {
-      res.status(500).json({
-        error: 'MOONPAY_SECRET_KEY inválida: deve começar por sk_test_ (Sandbox) ou sk_live_ (Produção).',
-      });
-      return;
-    }
-    if (
-      (apiKey.startsWith('pk_test_') && !secretKey.startsWith('sk_test_')) ||
-      (apiKey.startsWith('pk_live_') && !secretKey.startsWith('sk_live_'))
-    ) {
-      res.status(500).json({
-        error: 'VITE_MOONPAY_API_KEY e MOONPAY_SECRET_KEY pertencem a ambientes diferentes (test vs live).',
+        error: 'VITE_MOONPAY_API_KEY deve ser a Publishable Key (pk_test_... ou pk_live_...).',
       });
       return;
     }
@@ -2879,31 +2857,18 @@ app.post('/api/moonpay/create-url', requireFirebaseAuth, (req: Request, res: Res
     }
 
     const baseUrl = isSandbox ? 'https://buy-sandbox.moonpay.com/' : 'https://buy.moonpay.com/';
-    const walletAddress =
-      cleanEnv(process.env.MOONPAY_WALLET_USDT_TRX) || 'TTEqC77hENdo3gQ9kZMW3z2oA3iYaWCqv2';
+    const finalUrl = `${baseUrl}?apiKey=${encodeURIComponent(apiKey)}&defaultCurrencyCode=usdt_trx`;
 
-    const query = `?apiKey=${encodeURIComponent(apiKey)}&currencyCode=${encodeURIComponent('usdt_trx')}&externalCustomerId=${encodeURIComponent(uid)}&walletAddress=${encodeURIComponent(walletAddress)}`;
-
-    // MoonPay official signing rule: HMAC-SHA256 (Base64) over query starting with '?'
-    const signature = crypto
-      .createHmac('sha256', secretKey)
-      .update(query)
-      .digest('base64');
-
-    const finalUrl = `${baseUrl}${query}&signature=${encodeURIComponent(signature)}`;
-
-    console.info('[MOONPAY_CREATE_URL] URL assinada:', {
-      env: isSandbox ? 'SANDBOX' : 'PRODUCTION',
-      apiKeyPrefix: apiKey.slice(0, 8),
-      apiKeyLen: apiKey.length,
-      secretKeyLen: secretKey.length,
-    });
+    const treasuryWallets = {
+      TRC20: cleanEnv(process.env.MOONPAY_WALLET_USDT_TRX) || 'TTEqC77hENdo3gQ9kZMW3z2oA3iYaWCqv2',
+      BEP20: cleanEnv(process.env.MOONPAY_WALLET_USDT_BSC) || '0xee7ba2c6540e126a1a4de3b7558f621052d89b60',
+    };
 
     res.status(200).json({
       url: finalUrl,
       environment: isSandbox ? 'SANDBOX' : 'PRODUCTION',
-      currencyCode: 'usdt_trx',
-      externalCustomerId: uid,
+      defaultCurrencyCode: 'usdt_trx',
+      treasuryWallets,
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Erro interno ao gerar URL da MoonPay.';
@@ -2975,11 +2940,12 @@ app.post('/api/webhooks/moonpay', async (req: RawBodyRequest, res: Response) => 
     }
 
     const orderId = String(data?.id || '').trim();
-    const uid = String(data?.externalCustomerId || '').trim();
+    const externalUid = String(data?.externalCustomerId || '').trim();
+    const buyerEmail = String(data?.customer?.email || data?.email || '').trim();
     const cryptoAmount = Number(data?.quoteCurrencyAmount || 0);
     const fiatAmountUsd = Number(data?.baseCurrencyAmount || 0);
 
-    if (!orderId || !uid || !Number.isFinite(cryptoAmount) || cryptoAmount <= 0) {
+    if (!orderId || (!externalUid && !buyerEmail) || !Number.isFinite(cryptoAmount) || cryptoAmount <= 0) {
       res.status(400).json({ error: 'Dados da transação incompletos.' });
       return;
     }
@@ -3002,6 +2968,32 @@ app.post('/api/webhooks/moonpay', async (req: RawBodyRequest, res: Response) => 
     const db =
       databaseId && databaseId !== '(default)' ? getFirestore(adminApp, databaseId) : getFirestore(adminApp);
 
+    let uid = externalUid;
+    if (!uid && buyerEmail) {
+      const exactSnap = await db.collection('users').where('email', '==', buyerEmail).limit(1).get();
+      if (!exactSnap.empty) {
+        uid = exactSnap.docs[0].id;
+      } else {
+        const lowerEmail = buyerEmail.toLowerCase();
+        if (lowerEmail !== buyerEmail) {
+          const lowerSnap = await db.collection('users').where('email', '==', lowerEmail).limit(1).get();
+          if (!lowerSnap.empty) {
+            uid = lowerSnap.docs[0].id;
+          }
+        }
+      }
+    }
+
+    if (!uid) {
+      console.error('[MOONPAY_WEBHOOK] Nenhum utilizador encontrado para transação concluída:', {
+        orderId,
+        hasExternalCustomerId: Boolean(externalUid),
+        hasBuyerEmail: Boolean(buyerEmail),
+      });
+      res.status(404).json({ error: 'Utilizador correspondente não encontrado.' });
+      return;
+    }
+
     const asset = 'USDT';
     const txRef = db.collection('transactions').doc(`moonpay_${orderId}`);
     const feesRef = db.collection('platformSettings').doc('fees');
@@ -3011,7 +3003,7 @@ app.post('/api/webhooks/moonpay', async (req: RawBodyRequest, res: Response) => 
     let quarantined = false;
     let appliedThresholdUsd = 100;
     let appliedQuarantineHours = 24;
-    let recipientEmail = String(data?.customer?.email || data?.email || '').trim();
+    let recipientEmail = buyerEmail;
     let recipientName = 'Cliente';
 
     await db.runTransaction(async (t) => {

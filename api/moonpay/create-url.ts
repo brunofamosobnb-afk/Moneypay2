@@ -1,5 +1,4 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 
@@ -104,41 +103,19 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     const cleanEnv = (val?: string) => (val || '').replace(/['"]/g, '').trim();
     const apiKey = cleanEnv(process.env.VITE_MOONPAY_API_KEY);
-    const secretKey = cleanEnv(process.env.MOONPAY_SECRET_KEY);
-    if (!apiKey || !secretKey) {
-      console.error('[MOONPAY_CREATE_URL] Credenciais MoonPay em falta:', {
-        hasApiKey: Boolean(apiKey),
-        hasSecretKey: Boolean(secretKey),
-      });
+    if (!apiKey) {
+      console.error('[MOONPAY_CREATE_URL] VITE_MOONPAY_API_KEY em falta no servidor.');
       return res.status(500).json({
-        error: 'Credenciais MoonPay (VITE_MOONPAY_API_KEY / MOONPAY_SECRET_KEY) não configuradas no servidor.',
+        error: 'Credencial VITE_MOONPAY_API_KEY não configurada no servidor.',
       });
     }
 
     const rawEnv = cleanEnv(process.env.VITE_MOONPAY_ENV) || 'SANDBOX';
     const isSandbox = rawEnv.toUpperCase() === 'SANDBOX';
 
-    if (secretKey.startsWith('wk_')) {
+    if (apiKey.startsWith('sk_') || apiKey.startsWith('wk_')) {
       return res.status(500).json({
-        error: 'MOONPAY_SECRET_KEY contém uma Webhook Key (wk_...). Use a Secret Key (sk_test_... ou sk_live_...) do painel da MoonPay.',
-      });
-    }
-    if (apiKey.startsWith('sk_')) {
-      return res.status(500).json({
-        error: 'VITE_MOONPAY_API_KEY contém uma Secret Key (sk_...). Use a Publishable Key (pk_test_... ou pk_live_...).',
-      });
-    }
-    if (!secretKey.startsWith('sk_test_') && !secretKey.startsWith('sk_live_')) {
-      return res.status(500).json({
-        error: 'MOONPAY_SECRET_KEY inválida: deve começar por sk_test_ (Sandbox) ou sk_live_ (Produção).',
-      });
-    }
-    if (
-      (apiKey.startsWith('pk_test_') && !secretKey.startsWith('sk_test_')) ||
-      (apiKey.startsWith('pk_live_') && !secretKey.startsWith('sk_live_'))
-    ) {
-      return res.status(500).json({
-        error: 'VITE_MOONPAY_API_KEY e MOONPAY_SECRET_KEY pertencem a ambientes diferentes (test vs live).',
+        error: 'VITE_MOONPAY_API_KEY deve ser a Publishable Key (pk_test_... ou pk_live_...).',
       });
     }
     if (
@@ -151,31 +128,18 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     const baseUrl = isSandbox ? 'https://buy-sandbox.moonpay.com/' : 'https://buy.moonpay.com/';
-    const walletAddress =
-      cleanEnv(process.env.MOONPAY_WALLET_USDT_TRX) || 'TTEqC77hENdo3gQ9kZMW3z2oA3iYaWCqv2';
+    const finalUrl = `${baseUrl}?apiKey=${encodeURIComponent(apiKey)}&defaultCurrencyCode=usdt_trx`;
 
-    const query = `?apiKey=${encodeURIComponent(apiKey)}&currencyCode=${encodeURIComponent('usdt_trx')}&externalCustomerId=${encodeURIComponent(verifiedUser.uid)}&walletAddress=${encodeURIComponent(walletAddress)}`;
-
-    // MoonPay official signing rule: HMAC-SHA256 (Base64) over query starting with '?'
-    const signature = crypto
-      .createHmac('sha256', secretKey)
-      .update(query)
-      .digest('base64');
-
-    const finalUrl = `${baseUrl}${query}&signature=${encodeURIComponent(signature)}`;
-
-    console.info('[MOONPAY_CREATE_URL] URL assinada:', {
-      env: isSandbox ? 'SANDBOX' : 'PRODUCTION',
-      apiKeyPrefix: apiKey.slice(0, 8),
-      apiKeyLen: apiKey.length,
-      secretKeyLen: secretKey.length,
-    });
+    const treasuryWallets = {
+      TRC20: cleanEnv(process.env.MOONPAY_WALLET_USDT_TRX) || 'TTEqC77hENdo3gQ9kZMW3z2oA3iYaWCqv2',
+      BEP20: cleanEnv(process.env.MOONPAY_WALLET_USDT_BSC) || '0xee7ba2c6540e126a1a4de3b7558f621052d89b60',
+    };
 
     return res.status(200).json({
       url: finalUrl,
       environment: isSandbox ? 'SANDBOX' : 'PRODUCTION',
-      currencyCode: 'usdt_trx',
-      externalCustomerId: verifiedUser.uid,
+      defaultCurrencyCode: 'usdt_trx',
+      treasuryWallets,
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Erro interno ao gerar URL da MoonPay.';

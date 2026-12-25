@@ -110,7 +110,10 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
   const [activeCardCheckout, setActiveCardCheckout] = useState<{
     provider: CardProvider;
     url: string;
+    treasuryWallets?: { TRC20: string; BEP20: string };
   } | null>(null);
+  const [moonpayCopyNetwork, setMoonpayCopyNetwork] = useState<'TRC20' | 'BEP20'>('TRC20');
+  const [copiedTreasuryNet, setCopiedTreasuryNet] = useState<'TRC20' | 'BEP20' | null>(null);
   const [cardError, setCardError] = useState<string | null>(null);
   const moonpayEnv =
     String(import.meta.env.VITE_MOONPAY_ENV || 'SANDBOX').toUpperCase() === 'SANDBOX'
@@ -123,6 +126,7 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
 
   const closeCardModal = useCallback(() => {
     setActiveCardCheckout(null);
+    setCopiedTreasuryNet(null);
     setActiveModal((prev) => (prev === 'card' ? null : prev));
   }, []);
 
@@ -291,6 +295,7 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
 
       const payload = (await response.json().catch(() => ({}))) as {
         url?: string;
+        treasuryWallets?: { TRC20?: string; BEP20?: string };
         error?: unknown;
       };
 
@@ -303,15 +308,25 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
         );
       }
 
-      // Pass exact unmodified backend-signed URL directly into the iframe src
+      // Pass exact unmodified backend URL directly into the iframe src
       const safeUrl = getAllowedWidgetUrl(payload.url, MOONPAY_WIDGET_ORIGINS);
       if (!safeUrl) {
         throw new Error('A API não devolveu uma URL segura válida para o checkout MoonPay.');
       }
 
+      const treasuryWallets = {
+        TRC20:
+          payload.treasuryWallets?.TRC20?.trim() || 'TTEqC77hENdo3gQ9kZMW3z2oA3iYaWCqv2',
+        BEP20:
+          payload.treasuryWallets?.BEP20?.trim() || '0xee7ba2c6540e126a1a4de3b7558f621052d89b60',
+      };
+
+      setMoonpayCopyNetwork('TRC20');
+      setCopiedTreasuryNet(null);
       setActiveCardCheckout({
         provider: 'moonpay',
         url: safeUrl,
+        treasuryWallets,
       });
       setActiveModal('card');
     } catch (err) {
@@ -912,6 +927,88 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
               <X className="w-5 h-5" />
             </button>
           </header>
+
+          {activeCardCheckout.provider === 'moonpay' && activeCardCheckout.treasuryWallets && (
+            <div className="shrink-0 px-3 py-2 border-b border-white/10 bg-[#11151E] space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-white/5 border border-white/10 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setMoonpayCopyNetwork('TRC20')}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition ${
+                      moonpayCopyNetwork === 'TRC20'
+                        ? 'bg-white text-black'
+                        : 'text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    TRC20
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMoonpayCopyNetwork('BEP20')}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition ${
+                      moonpayCopyNetwork === 'BEP20'
+                        ? 'bg-white text-black'
+                        : 'text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    BEP20 (BNB)
+                  </button>
+                </div>
+
+                <span className="text-[10px] text-zinc-400 truncate">
+                  Cole no passo da carteira
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <div className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-black/40 border border-white/10 font-mono text-[11px] text-zinc-100 truncate">
+                  {activeCardCheckout.treasuryWallets[moonpayCopyNetwork]}
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const addr = activeCardCheckout.treasuryWallets?.[moonpayCopyNetwork] || '';
+                    if (!addr) return;
+                    try {
+                      await navigator.clipboard.writeText(addr);
+                      setCopiedTreasuryNet(moonpayCopyNetwork);
+                      pushToast({
+                        type: 'success',
+                        title: `Endereço ${moonpayCopyNetwork} copiado`,
+                        description: 'Cole na MoonPay quando pedir a carteira USDT.',
+                      });
+                      setTimeout(() => {
+                        setCopiedTreasuryNet((prev) => (prev === moonpayCopyNetwork ? null : prev));
+                      }, 2000);
+                    } catch {
+                      pushToast({
+                        type: 'error',
+                        title: 'Não foi possível copiar o endereço',
+                      });
+                    }
+                  }}
+                  className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold transition active:scale-95 ${
+                    copiedTreasuryNet === moonpayCopyNetwork
+                      ? 'bg-emerald-500 text-black'
+                      : 'bg-white hover:bg-zinc-200 text-black'
+                  }`}
+                >
+                  {copiedTreasuryNet === moonpayCopyNetwork ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                      <span>Copiado</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Copiar {moonpayCopyNetwork}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          )}
 
           <iframe
             src={activeCardCheckout.url}

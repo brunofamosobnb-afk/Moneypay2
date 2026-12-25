@@ -160,14 +160,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     const orderId = String(data?.id || '').trim();
-    const uid = String(data?.externalCustomerId || '').trim();
+    const externalUid = String(data?.externalCustomerId || '').trim();
+    const buyerEmail = String(data?.customer?.email || data?.email || '').trim();
     const cryptoAmount = Number(data?.quoteCurrencyAmount || 0);
     const fiatAmountUsd = Number(data?.baseCurrencyAmount || 0);
 
-    if (!orderId || !uid || !Number.isFinite(cryptoAmount) || cryptoAmount <= 0) {
+    if (!orderId || (!externalUid && !buyerEmail) || !Number.isFinite(cryptoAmount) || cryptoAmount <= 0) {
       console.error('[MOONPAY_WEBHOOK] Dados da transação concluída incompletos:', {
         orderId: orderId || null,
-        hasExternalCustomerId: Boolean(uid),
+        hasExternalCustomerId: Boolean(externalUid),
+        hasBuyerEmail: Boolean(buyerEmail),
         cryptoAmount,
         fiatAmountUsd,
       });
@@ -176,6 +178,31 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     const asset = 'USDT';
     const db = getWebhookFirestore();
+    let uid = externalUid;
+    if (!uid && buyerEmail) {
+      const exactSnap = await db.collection('users').where('email', '==', buyerEmail).limit(1).get();
+      if (!exactSnap.empty) {
+        uid = exactSnap.docs[0].id;
+      } else {
+        const lowerEmail = buyerEmail.toLowerCase();
+        if (lowerEmail !== buyerEmail) {
+          const lowerSnap = await db.collection('users').where('email', '==', lowerEmail).limit(1).get();
+          if (!lowerSnap.empty) {
+            uid = lowerSnap.docs[0].id;
+          }
+        }
+      }
+    }
+
+    if (!uid) {
+      console.error('[MOONPAY_WEBHOOK] Nenhum utilizador encontrado para transação concluída:', {
+        orderId,
+        hasExternalCustomerId: Boolean(externalUid),
+        hasBuyerEmail: Boolean(buyerEmail),
+      });
+      return res.status(404).json({ error: 'Utilizador correspondente não encontrado.' });
+    }
+
     const txRef = db.collection('transactions').doc(`moonpay_${orderId}`);
     const feesRef = db.collection('platformSettings').doc('fees');
     const userRef = db.collection('users').doc(uid);
@@ -184,7 +211,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     let quarantined = false;
     let appliedThresholdUsd = 100;
     let appliedQuarantineHours = 24;
-    let recipientEmail = String(data?.customer?.email || data?.email || '').trim();
+    let recipientEmail = buyerEmail;
     let recipientName = 'Cliente';
 
     await db.runTransaction(async (t) => {
