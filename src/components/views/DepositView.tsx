@@ -920,7 +920,8 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
                 ? 'Checkout MoonPay'
                 : 'Checkout Transak'
             }
-            allow="accelerometer; autoplay; camera; gyroscope; payment"
+            allow="accelerometer; autoplay; camera; encrypted-media; gyroscope; payment"
+            sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-top-navigation-by-user-activation"
             className="flex-1 min-h-0 w-full border-0 bg-[#0B0E14] pb-[env(safe-area-inset-bottom)]"
           />
         </div>
