@@ -90,6 +90,13 @@ import {
   type TransakDbAdapter,
 } from './api/_lib/transakCore.js';
 import {
+  buildTransakPublicEndpointUrls,
+  detectTransakProxyConfig,
+  isTransakCloudflareHtml,
+  sanitizeTransportError,
+  transakOutboundFetch,
+} from './api/_lib/transakTransport.js';
+import {
   canManageAdminTarget,
   canResolveP2PDispute,
   canViewAllP2POrders,
@@ -2075,20 +2082,10 @@ app.post('/api/transak/options', requireFirebaseAuth, async (req: Request, res: 
     const isProd = rawTransakEnv === 'PRODUCTION';
     const environment = isProd ? 'PRODUCTION' : 'STAGING';
     const apiBaseUrl = isProd ? 'https://api.transak.com' : 'https://api-stg.transak.com';
-    const rawProxyUrl = cleanEnvVal(process.env.TRANSAK_PROXY_URL).replace(/\/+$/, '');
-    let proxyBaseUrl = '';
-    if (rawProxyUrl) {
-      try {
-        const parsedProxy = new URL(rawProxyUrl);
-        if (parsedProxy.protocol === 'https:' || parsedProxy.protocol === 'http:') {
-          proxyBaseUrl = rawProxyUrl;
-        }
-      } catch {
-        proxyBaseUrl = '';
-      }
-    }
-    const buildUrl = (target: string) =>
-      proxyBaseUrl ? `${proxyBaseUrl}?target=${encodeURIComponent(target)}` : target;
+    const rawProxyUrl = cleanEnvVal(process.env.TRANSAK_PROXY_URL);
+    const rawProxyMode = cleanEnvVal(process.env.TRANSAK_PROXY_MODE);
+    const proxyConfig = detectTransakProxyConfig(rawProxyUrl, rawProxyMode);
+    const publicEndpoints = buildTransakPublicEndpointUrls(apiBaseUrl);
 
     const resolvedNet =
       cryptoUpper === 'BTC'
@@ -2109,18 +2106,93 @@ app.post('/api/transak/options', requireFirebaseAuth, async (req: Request, res: 
       network: resolvedNet,
       configuredNetworks,
       tronSupportedByTransak: false,
+      viaProxy: proxyConfig.viaProxy,
+      proxyMode: proxyConfig.mode,
     };
 
     if (!apiKey) {
+      const missingKeyMsg = 'Chave Transak ausente no servidor — disponibilidade real não confirmada.';
       res.status(200).json({
         ...baseResponse,
         liveAvailable: false,
         paymentOptions: null,
         quote: null,
-        reason: 'Chave Transak ausente no servidor — disponibilidade real não confirmada.',
+        fiatHttpStatus: null,
+        quoteHttpStatus: null,
+        cfBlocked: false,
+        endpointVersion: 'none' as const,
+        providerError: missingKeyMsg,
+        reason: missingKeyMsg,
       });
       return;
     }
+
+    if (proxyConfig.mode === 'invalid') {
+      const invalidProxyMsg = proxyConfig.error || 'TRANSAK_PROXY_URL inválida.';
+      res.status(200).json({
+        ...baseResponse,
+        liveAvailable: false,
+        paymentOptions: null,
+        quote: null,
+        fiatHttpStatus: null,
+        quoteHttpStatus: null,
+        cfBlocked: false,
+        endpointVersion: 'none' as const,
+        providerError: invalidProxyMsg,
+        reason: invalidProxyMsg,
+      });
+      return;
+    }
+
+    const extractSafeProviderMessage = (rawText: string, status: number): string => {
+      try {
+        const parsed = rawText ? (JSON.parse(rawText) as Record<string, any>) : {};
+        const msg =
+          parsed?.error?.message ||
+          parsed?.message ||
+          (typeof parsed?.error === 'string' ? parsed.error : '') ||
+          '';
+        if (msg) return sanitizeFailureReason(String(msg));
+      } catch {
+        // non-JSON response
+      }
+      return `Resposta HTTP ${status} da Transak.`;
+    };
+
+    const fetchWithControlledV1Fallback = async (
+      v1Url: string,
+      v2FallbackUrl: string,
+    ): Promise<{
+      resp: globalThis.Response;
+      rawText: string;
+      cfBlocked: boolean;
+      version: 'v1' | 'v2-fallback';
+    }> => {
+      const headers = { ...TRANSAK_COMMON_HEADERS, 'x-api-key': apiKey };
+      const first = await transakOutboundFetch(
+        v1Url,
+        { method: 'GET', headers, signal: AbortSignal.timeout(8_000) },
+        { proxyUrl: rawProxyUrl, proxyModeOverride: rawProxyMode, timeoutMs: 8_000 },
+      );
+      const firstRaw = await first.response.text();
+      const firstCf = isTransakCloudflareHtml(firstRaw, first.response.headers.get('content-type'));
+
+      // Never mask 401, 403 (including Cloudflare WAF), or 404 — only fall back to v2 on 405 / 410 / 501.
+      const canFallbackToV2 =
+        !firstCf && [405, 410, 501].includes(first.response.status);
+      if (!canFallbackToV2) {
+        return { resp: first.response, rawText: firstRaw, cfBlocked: firstCf, version: 'v1' };
+      }
+
+      const second = await transakOutboundFetch(
+        v2FallbackUrl,
+        { method: 'GET', headers, signal: AbortSignal.timeout(8_000) },
+        { proxyUrl: rawProxyUrl, proxyModeOverride: rawProxyMode, timeoutMs: 8_000 },
+      );
+      const secondRaw = await second.response.text();
+      const secondCf = isTransakCloudflareHtml(secondRaw, second.response.headers.get('content-type'));
+      return { resp: second.response, rawText: secondRaw, cfBlocked: secondCf, version: 'v2-fallback' };
+    };
 
     let paymentOptions: Array<{
       id: string;
@@ -2142,17 +2214,29 @@ app.post('/api/transak/options', requireFirebaseAuth, async (req: Request, res: 
       paymentMethod?: string;
     } | null = null;
     let liveAvailable = false;
-    let liveError = '';
+    let fiatHttpStatus: number | null = null;
+    let quoteHttpStatus: number | null = null;
+    let cfBlocked = false;
+    let endpointVersion: 'v1' | 'v2-fallback' | 'none' = 'none';
+    const errors: string[] = [];
 
     try {
-      const fiatResp = await fetch(buildUrl(`${apiBaseUrl}/api/v2/currencies/fiat-currencies`), {
-        method: 'GET',
-        headers: { ...TRANSAK_COMMON_HEADERS, 'x-api-key': apiKey },
-        signal: AbortSignal.timeout(8_000),
-      });
-      const fiatRaw = await fiatResp.text();
-      if (!isTransakCloudflareBlock(fiatRaw, fiatResp.headers.get('content-type')) && fiatResp.ok) {
-        const fiatJson = JSON.parse(fiatRaw) as { response?: Array<Record<string, any>>; data?: Array<Record<string, any>> };
+      const fiatRes = await fetchWithControlledV1Fallback(
+        publicEndpoints.fiat.v1,
+        publicEndpoints.fiat.v2Fallback,
+      );
+      fiatHttpStatus = fiatRes.resp.status;
+      endpointVersion = fiatRes.version;
+      if (fiatRes.cfBlocked) {
+        cfBlocked = true;
+        errors.push(
+          `Cloudflare WAF bloqueou /fiat/public/v1/currencies/fiat-currencies (HTTP ${fiatRes.resp.status}). Necessário IP de saída estático (TRANSAK_PROXY_URL) autorizado na whitelist da Transak (${environment}).`,
+        );
+      } else if (fiatRes.resp.ok) {
+        const fiatJson = JSON.parse(fiatRes.rawText) as {
+          response?: Array<Record<string, any>>;
+          data?: Array<Record<string, any>>;
+        };
         const list = Array.isArray(fiatJson?.response)
           ? fiatJson.response
           : Array.isArray(fiatJson?.data)
@@ -2169,12 +2253,18 @@ app.post('/api/transak/options', requireFirebaseAuth, async (req: Request, res: 
             ...(Number.isFinite(Number(po?.maxAmount)) ? { maxAmount: Number(po.maxAmount) } : {}),
             ...(typeof po?.processingTime === 'string' ? { processingTime: po.processingTime } : {}),
           }));
+        } else {
+          errors.push(`Moeda ${normalizedFiat} não devolvida com paymentOptions pela Transak.`);
         }
-      } else if (isTransakCloudflareBlock(fiatRaw, fiatResp.headers.get('content-type'))) {
-        liveError = 'Consulta pública bloqueada temporariamente pelo Cloudflare da Transak.';
+      } else {
+        errors.push(
+          `Falha ao consultar moedas/métodos (${fiatRes.version}, HTTP ${fiatRes.resp.status}): ${extractSafeProviderMessage(fiatRes.rawText, fiatRes.resp.status)}`,
+        );
       }
-    } catch {
-      liveError = 'Timeout ao consultar métodos de pagamento na Transak.';
+    } catch (fiatErr) {
+      errors.push(
+        `Erro de transporte ao consultar moedas Transak: ${sanitizeTransportError(fiatErr)}`,
+      );
     }
 
     if (hasValidAmount) {
@@ -2187,17 +2277,29 @@ app.post('/api/transak/options', requireFirebaseAuth, async (req: Request, res: 
           network: resolvedNet,
           isBuyOrSell: 'BUY',
         });
-        const quoteResp = await fetch(
-          buildUrl(`${apiBaseUrl}/api/v2/pricing/public/quotes?${qParams.toString()}`),
-          {
-            method: 'GET',
-            headers: { ...TRANSAK_COMMON_HEADERS, 'x-api-key': apiKey },
-            signal: AbortSignal.timeout(8_000),
-          },
+        const quoteUrls = buildTransakPublicEndpointUrls(apiBaseUrl, qParams.toString());
+        const quoteRes = await fetchWithControlledV1Fallback(
+          quoteUrls.quotes.v1,
+          quoteUrls.quotes.v2Fallback,
         );
-        const quoteRaw = await quoteResp.text();
-        if (!isTransakCloudflareBlock(quoteRaw, quoteResp.headers.get('content-type')) && quoteResp.ok) {
-          const qJson = JSON.parse(quoteRaw) as { response?: Record<string, any>; data?: Record<string, any> };
+        quoteHttpStatus = quoteRes.resp.status;
+        if (endpointVersion === 'none') {
+          endpointVersion = quoteRes.version;
+        } else if (quoteRes.version === 'v2-fallback') {
+          endpointVersion = 'v2-fallback';
+        }
+        if (quoteRes.cfBlocked) {
+          cfBlocked = true;
+          if (!errors.some((e) => e.includes('Cloudflare WAF'))) {
+            errors.push(
+              `Cloudflare WAF bloqueou /pricing/public/v1/quotes (HTTP ${quoteRes.resp.status}). Necessário IP de saída estático (TRANSAK_PROXY_URL) autorizado na whitelist da Transak (${environment}).`,
+            );
+          }
+        } else if (quoteRes.resp.ok) {
+          const qJson = JSON.parse(quoteRes.rawText) as {
+            response?: Record<string, any>;
+            data?: Record<string, any>;
+          };
           const qData = qJson?.response || qJson?.data;
           if (qData && typeof qData === 'object' && Number.isFinite(Number(qData.cryptoAmount))) {
             liveAvailable = true;
@@ -2212,22 +2314,37 @@ app.post('/api/transak/options', requireFirebaseAuth, async (req: Request, res: 
               ...(Number.isFinite(Number(qData.networkFee)) ? { networkFee: Number(qData.networkFee) } : {}),
               ...(typeof qData.paymentMethod === 'string' ? { paymentMethod: qData.paymentMethod } : {}),
             };
+          } else {
+            errors.push('Transak devolveu resposta de cotação sem cryptoAmount válido.');
           }
+        } else {
+          errors.push(
+            `Falha ao consultar cotação (${quoteRes.version}, HTTP ${quoteRes.resp.status}): ${extractSafeProviderMessage(quoteRes.rawText, quoteRes.resp.status)}`,
+          );
         }
-      } catch {
-        if (!liveError) liveError = 'Timeout ao consultar cotação na Transak.';
+      } catch (quoteErr) {
+        errors.push(
+          `Erro de transporte ao consultar cotação Transak: ${sanitizeTransportError(quoteErr)}`,
+        );
       }
     }
+
+    const providerError = errors.length > 0 ? errors.join(' | ').slice(0, 500) : null;
 
     res.status(200).json({
       ...baseResponse,
       liveAvailable,
       paymentOptions,
       quote,
-      ...(liveError ? { reason: liveError } : {}),
+      fiatHttpStatus,
+      quoteHttpStatus,
+      cfBlocked,
+      endpointVersion,
+      providerError,
+      ...(providerError ? { reason: providerError } : {}),
     });
   } catch (err) {
-    const safeMsg = sanitizeFailureReason(err instanceof Error ? err.message : 'Erro interno');
+    const safeMsg = sanitizeTransportError(err instanceof Error ? err.message : 'Erro interno');
     res.status(200).json({
       ok: true,
       requestId,
@@ -2236,6 +2353,13 @@ app.post('/api/transak/options', requireFirebaseAuth, async (req: Request, res: 
       quote: null,
       configuredNetworks: [],
       tronSupportedByTransak: false,
+      fiatHttpStatus: null,
+      quoteHttpStatus: null,
+      cfBlocked: false,
+      viaProxy: false,
+      proxyMode: 'direct' as const,
+      endpointVersion: 'none' as const,
+      providerError: safeMsg,
       reason: safeMsg,
     });
   }
@@ -2391,42 +2515,46 @@ app.post('/api/transak/create-session', requireFirebaseAuth, async (req: Request
       (typeof email === 'string' && email.trim()) || authUser?.email?.trim() || undefined;
     const widgetBaseUrl = isProd ? 'https://global.transak.com' : 'https://global-stg.transak.com';
 
-    const rawProxyUrl = cleanEnvVal(process.env.TRANSAK_PROXY_URL).replace(/\/+$/, '');
-    let proxyBaseUrl = '';
-    if (rawProxyUrl) {
-      try {
-        const parsedProxy = new URL(rawProxyUrl);
-        if (parsedProxy.protocol === 'https:' || parsedProxy.protocol === 'http:') {
-          proxyBaseUrl = rawProxyUrl;
-        }
-      } catch {
-        console.warn('[TRANSAK_CREATE_SESSION] TRANSAK_PROXY_URL inválida ignorada:', {
-          requestId,
-          environment,
-        });
-      }
+    const rawProxyUrl = cleanEnvVal(process.env.TRANSAK_PROXY_URL);
+    const rawProxyMode = cleanEnvVal(process.env.TRANSAK_PROXY_MODE);
+    const sessionProxyConfig = detectTransakProxyConfig(rawProxyUrl, rawProxyMode);
+    if (sessionProxyConfig.mode === 'invalid') {
+      console.warn('[TRANSAK_CREATE_SESSION] TRANSAK_PROXY_URL inválida:', {
+        requestId,
+        environment,
+        proxyMode: sessionProxyConfig.mode,
+      });
+      res.status(502).json({
+        error: sessionProxyConfig.error || 'TRANSAK_PROXY_URL inválida no servidor.',
+        requestId,
+      });
+      return;
     }
-    const buildTransakRequestUrl = (targetUrl: string): string =>
-      proxyBaseUrl ? `${proxyBaseUrl}?target=${encodeURIComponent(targetUrl)}` : targetUrl;
 
     let tokenRes: globalThis.Response;
     try {
-      tokenRes = await fetch(buildTransakRequestUrl(`${apiBaseUrl}/partners/api/v2/refresh-token`), {
-        method: 'POST',
-        headers: {
-          ...TRANSAK_COMMON_HEADERS,
-          'x-api-key': apiKey,
-          'api-secret': apiSecret,
+      const tokenOut = await transakOutboundFetch(
+        `${apiBaseUrl}/partners/api/v2/refresh-token`,
+        {
+          method: 'POST',
+          headers: {
+            ...TRANSAK_COMMON_HEADERS,
+            'x-api-key': apiKey,
+            'api-secret': apiSecret,
+          },
+          body: JSON.stringify({ apiKey }),
+          signal: AbortSignal.timeout(15_000),
         },
-        body: JSON.stringify({ apiKey }),
-        signal: AbortSignal.timeout(15_000),
-      });
+        { proxyUrl: rawProxyUrl, proxyModeOverride: rawProxyMode, timeoutMs: 15_000 },
+      );
+      tokenRes = tokenOut.response;
     } catch (netErr) {
-      const msg = sanitizeFailureReason(netErr instanceof Error ? netErr.message : String(netErr));
+      const msg = sanitizeTransportError(netErr instanceof Error ? netErr.message : String(netErr));
       console.error('[TRANSAK_CREATE_SESSION] Erro de rede/timeout no refresh-token:', {
         requestId,
         environment,
-        viaProxy: Boolean(proxyBaseUrl),
+        viaProxy: sessionProxyConfig.viaProxy,
+        proxyMode: sessionProxyConfig.mode,
         reason: msg,
       });
       res.status(502).json({
@@ -2456,7 +2584,8 @@ app.post('/api/transak/create-session', requireFirebaseAuth, async (req: Request
         environment,
         status: tokenRes.status,
         cfBlocked: tokenBlockedByCf,
-        viaProxy: Boolean(proxyBaseUrl),
+        viaProxy: sessionProxyConfig.viaProxy,
+        proxyMode: sessionProxyConfig.mode,
         reason: tokenErrText,
       });
       res.status(502).json({
@@ -2532,14 +2661,19 @@ app.post('/api/transak/create-session', requireFirebaseAuth, async (req: Request
         widgetParams.email = cleanEmail;
       }
 
-      const resp = await fetch(buildTransakRequestUrl(`${gatewayBaseUrl}/api/v2/auth/session`), {
-        method: 'POST',
-        headers: widgetHeaders,
-        body: JSON.stringify({ widgetParams }),
-        signal: AbortSignal.timeout(15_000),
-      });
+      const respOut = await transakOutboundFetch(
+        `${gatewayBaseUrl}/api/v2/auth/session`,
+        {
+          method: 'POST',
+          headers: widgetHeaders,
+          body: JSON.stringify({ widgetParams }),
+          signal: AbortSignal.timeout(15_000),
+        },
+        { proxyUrl: rawProxyUrl, proxyModeOverride: rawProxyMode, timeoutMs: 15_000 },
+      );
+      const resp = respOut.response;
       const rawText = await resp.text();
-      const blockedByCf = isTransakCloudflareBlock(rawText, resp.headers.get('content-type'));
+      const blockedByCf = isTransakCloudflareHtml(rawText, resp.headers.get('content-type'));
       let data: Record<string, any> = {};
       if (!blockedByCf) {
         try {
@@ -2583,13 +2717,14 @@ app.post('/api/transak/create-session', requireFirebaseAuth, async (req: Request
         attempt = await callTransakSession(false);
       }
     } catch (sessionNetErr) {
-      const msg = sanitizeFailureReason(
+      const msg = sanitizeTransportError(
         sessionNetErr instanceof Error ? sessionNetErr.message : String(sessionNetErr),
       );
       console.error('[TRANSAK_CREATE_SESSION] Erro de rede/timeout em /auth/session:', {
         requestId,
         environment,
-        viaProxy: Boolean(proxyBaseUrl),
+        viaProxy: sessionProxyConfig.viaProxy,
+        proxyMode: sessionProxyConfig.mode,
         network: resolvedNetwork,
         crypto: cryptoUpper,
         reason: msg,
@@ -2612,7 +2747,8 @@ app.post('/api/transak/create-session', requireFirebaseAuth, async (req: Request
         environment,
         status: attempt.resp.status,
         cfBlocked: attempt.blockedByCf,
-        viaProxy: Boolean(proxyBaseUrl),
+        viaProxy: sessionProxyConfig.viaProxy,
+        proxyMode: sessionProxyConfig.mode,
         network: resolvedNetwork,
         crypto: cryptoUpper,
         referrerDomain,
@@ -2676,9 +2812,9 @@ app.post('/api/transak/register-webhook', requirePermission('manage_integrations
   const isProd = requestedEnv === 'PRODUCTION';
   const environment = isProd ? 'PRODUCTION' : 'STAGING';
   const baseUrl = isProd ? 'https://api.transak.com' : 'https://api-stg.transak.com';
-  const proxyBaseUrl = (process.env.TRANSAK_PROXY_URL || '').trim().replace(/\/+$/, '');
-  const buildTransakUrl = (targetUrl: string): string =>
-    proxyBaseUrl ? `${proxyBaseUrl}?target=${encodeURIComponent(targetUrl)}` : targetUrl;
+  const rawProxyUrl = (process.env.TRANSAK_PROXY_URL || '').trim();
+  const rawProxyMode = (process.env.TRANSAK_PROXY_MODE || '').trim();
+  const webhookProxyConfig = detectTransakProxyConfig(rawProxyUrl, rawProxyMode);
 
   const extractSafeMessage = (data: unknown, fallback: string): string => {
     if (typeof data === 'string' && data.trim()) return data.trim();
@@ -2716,16 +2852,22 @@ app.post('/api/transak/register-webhook', requirePermission('manage_integrations
 
   try {
     // 1. Obter accessToken ativo via /partners/api/v2/refresh-token
-    const tokenRes = await fetch(buildTransakUrl(`${baseUrl}/partners/api/v2/refresh-token`), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        'api-secret': apiSecret,
-        'x-api-key': apiKey,
+    const tokenOut = await transakOutboundFetch(
+      `${baseUrl}/partners/api/v2/refresh-token`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'api-secret': apiSecret,
+          'x-api-key': apiKey,
+        },
+        body: JSON.stringify({ apiKey }),
+        signal: AbortSignal.timeout(15_000),
       },
-      body: JSON.stringify({ apiKey }),
-    });
+      { proxyUrl: rawProxyUrl, proxyModeOverride: rawProxyMode, timeoutMs: 15_000 },
+    );
+    const tokenRes = tokenOut.response;
 
     const tokenRawText = await tokenRes.text();
     let tokenData: unknown = null;
@@ -2749,7 +2891,8 @@ app.post('/api/transak/register-webhook', requirePermission('manage_integrations
           )}`;
       console.error('[TRANSAK_REGISTER_WEBHOOK] Falha no refresh-token:', {
         status: tokenRes.status,
-        viaProxy: Boolean(proxyBaseUrl),
+        viaProxy: webhookProxyConfig.viaProxy,
+        proxyMode: webhookProxyConfig.mode,
         environment,
         cfBlocked,
       });
@@ -2764,20 +2907,26 @@ app.post('/api/transak/register-webhook', requirePermission('manage_integrations
     }
 
     // 2. Atualizar webhook via /api/v2/partner/update-webhook
-    const transakRes = await fetch(buildTransakUrl(`${baseUrl}/api/v2/partner/update-webhook`), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        'access-token': accessToken,
-        'api-secret': apiSecret,
-        'x-api-key': apiKey,
+    const transakOut = await transakOutboundFetch(
+      `${baseUrl}/api/v2/partner/update-webhook`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'access-token': accessToken,
+          'api-secret': apiSecret,
+          'x-api-key': apiKey,
+        },
+        signal: AbortSignal.timeout(15_000),
+        body: JSON.stringify({
+          partnerAPISecret: apiSecret,
+          webhookURL,
+        }),
       },
-      body: JSON.stringify({
-        partnerAPISecret: apiSecret,
-        webhookURL,
-      }),
-    });
+      { proxyUrl: rawProxyUrl, proxyModeOverride: rawProxyMode, timeoutMs: 15_000 },
+    );
+    const transakRes = transakOut.response;
 
     const rawText = await transakRes.text();
     let transakData: unknown = null;
@@ -2794,7 +2943,8 @@ app.post('/api/transak/register-webhook', requirePermission('manage_integrations
         : `Resposta inesperada da Transak (HTTP ${transakRes.status}).`;
       console.error('[TRANSAK_REGISTER_WEBHOOK] Resposta não-JSON da Transak:', {
         status: transakRes.status,
-        viaProxy: Boolean(proxyBaseUrl),
+        viaProxy: webhookProxyConfig.viaProxy,
+        proxyMode: webhookProxyConfig.mode,
         environment,
         cfBlocked,
       });
@@ -2820,7 +2970,8 @@ app.post('/api/transak/register-webhook', requirePermission('manage_integrations
       )}`;
       console.error('[TRANSAK_REGISTER_WEBHOOK] Transak rejeitou registo do webhook:', {
         status: transakRes.status,
-        viaProxy: Boolean(proxyBaseUrl),
+        viaProxy: webhookProxyConfig.viaProxy,
+        proxyMode: webhookProxyConfig.mode,
         environment,
         webhookURL,
       });

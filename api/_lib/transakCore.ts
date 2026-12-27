@@ -1,6 +1,7 @@
 import jwt from 'jsonwebtoken';
 import fs from 'fs';
 import path from 'path';
+import { detectTransakProxyConfig, transakOutboundFetch } from './transakTransport.js';
 
 export const VALID_TRANSAK_ORDER_ID_RE = /^[a-zA-Z0-9_-]{4,128}$/;
 export const EVM_ADDRESS_RE = /^0x[a-fA-F0-9]{40}$/;
@@ -698,12 +699,12 @@ export interface TransakApiResult<T> {
 
 export function createTransakApiClient(config: TransakApiClientConfig) {
   const apiBaseUrl = config.isProduction ? 'https://api.transak.com' : 'https://api-stg.transak.com';
-  const proxy = (config.proxyBaseUrl || '').trim().replace(/\/+$/, '');
+  const proxy = (config.proxyBaseUrl || '').trim();
+  const proxyCfg = detectTransakProxyConfig(proxy, process.env.TRANSAK_PROXY_MODE);
   const fetchFn = config.fetchImpl || fetch;
   const timeoutMs = config.timeoutMs ?? 15_000;
 
-  const buildUrl = (target: string) =>
-    proxy ? `${proxy}?target=${encodeURIComponent(target)}` : target;
+  const buildUrl = (target: string) => target;
 
   async function safeFetchJson(
     url: string,
@@ -713,7 +714,16 @@ export function createTransakApiClient(config: TransakApiClientConfig) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
-        const resp = await fetchFn(url, { ...init, signal: controller.signal });
+        const { response: resp } = await transakOutboundFetch(
+          url,
+          { ...init, signal: controller.signal },
+          {
+            proxyUrl: proxy,
+            proxyModeOverride: process.env.TRANSAK_PROXY_MODE,
+            fetchImpl: fetchFn,
+            timeoutMs,
+          },
+        );
         const rawText = await resp.text().catch(() => '');
         const cfBlocked = isCloudflareBlockResponse(rawText, resp.headers?.get?.('content-type'));
         if (cfBlocked) {
@@ -721,7 +731,7 @@ export function createTransakApiClient(config: TransakApiClientConfig) {
             ok: false,
             status: resp.status || 502,
             cloudflareBlocked: true,
-            error: `Bloqueio Cloudflare da Transak (HTTP ${resp.status}).`,
+            error: `Bloqueio Cloudflare da Transak (HTTP ${resp.status}${proxyCfg.viaProxy ? `, via ${proxyCfg.mode}` : ''}).`,
           };
         }
         let parsed: Record<string, any> = {};

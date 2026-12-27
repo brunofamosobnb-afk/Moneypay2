@@ -21,6 +21,10 @@ import {
   type TransakDocRef,
   type TransakDocSnapshot,
 } from '../api/_lib/transakCore.js';
+import {
+  detectTransakProxyConfig,
+  sanitizeTransportError,
+} from '../api/_lib/transakTransport.js';
 
 const INCREMENT_SYM = Symbol('increment');
 const SERVER_TS_SYM = Symbol('serverTimestamp');
@@ -573,22 +577,27 @@ describe('HTTP integration: /api/transak/options & EUR/BSC/TRON create-session',
     }
   });
 
-  it('POST /api/transak/options preserves EUR, reports tronSupportedByTransak=false, handles missing key/CF block honestly, and parses live quote + SEPA', async () => {
+  it('POST /api/transak/options uses official v1 endpoints, never masks 401/403/404, falls back only on 405/501, and returns sanitized diagnostics', async () => {
     const origFetch = globalThis.fetch;
     const envBackup = {
       VITE_TRANSAK_ENV: process.env.VITE_TRANSAK_ENV,
       VITE_TRANSAK_API_KEY: process.env.VITE_TRANSAK_API_KEY,
       TRANSAK_API_SECRET: process.env.TRANSAK_API_SECRET,
+      TRANSAK_PROXY_URL: process.env.TRANSAK_PROXY_URL,
+      TRANSAK_PROXY_MODE: process.env.TRANSAK_PROXY_MODE,
       TRANSAK_ALLOWED_WALLET_POLYGON: process.env.TRANSAK_ALLOWED_WALLET_POLYGON,
       TRANSAK_ALLOWED_WALLET_BSC: process.env.TRANSAK_ALLOWED_WALLET_BSC,
     };
-    let mode: 'missing_key' | 'cloudflare' | 'live' = 'missing_key';
+    let mode: 'missing_key' | 'cloudflare' | 'http_401' | 'http_404' | 'v1_501_fallback' | 'live' = 'missing_key';
+    const calledUrls: string[] = [];
 
     process.env.VITE_TRANSAK_ENV = 'STAGING';
     process.env.TRANSAK_ALLOWED_WALLET_POLYGON = AUTHORIZED_WALLETS.polygon;
     process.env.TRANSAK_ALLOWED_WALLET_BSC = AUTHORIZED_WALLETS.bsc;
     delete process.env.VITE_TRANSAK_API_KEY;
     delete process.env.TRANSAK_API_SECRET;
+    delete process.env.TRANSAK_PROXY_URL;
+    delete process.env.TRANSAK_PROXY_MODE;
 
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
@@ -602,11 +611,35 @@ describe('HTTP integration: /api/transak/options & EUR/BSC/TRON create-session',
       if (url.includes('firestore.googleapis.com')) {
         return new Response(JSON.stringify({ error: { code: 404 } }), { status: 404 });
       }
-      if (url.includes('/api/v2/currencies/fiat-currencies')) {
+      calledUrls.push(url);
+      const isV1Fiat = url.includes('/fiat/public/v1/currencies/fiat-currencies');
+      const isV2Fiat = url.includes('/api/v2/currencies/fiat-currencies');
+      const isV1Quote = url.includes('/pricing/public/v1/quotes');
+      const isV2Quote = url.includes('/api/v2/pricing/public/quotes');
+
+      if (isV1Fiat || isV2Fiat) {
         if (mode === 'cloudflare') {
           return new Response('<html><title>Attention Required! | Cloudflare</title></html>', {
             status: 403,
             headers: { 'Content-Type': 'text/html' },
+          });
+        }
+        if (mode === 'http_401') {
+          return new Response(JSON.stringify({ message: 'Invalid API key' }), {
+            status: 401,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (mode === 'http_404') {
+          return new Response(JSON.stringify({ message: 'Not found' }), {
+            status: 404,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (mode === 'v1_501_fallback' && isV1Fiat) {
+          return new Response(JSON.stringify({ message: 'Not implemented' }), {
+            status: 501,
+            headers: { 'Content-Type': 'application/json' },
           });
         }
         return new Response(
@@ -625,11 +658,29 @@ describe('HTTP integration: /api/transak/options & EUR/BSC/TRON create-session',
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
-      if (url.includes('/api/v2/pricing/public/quotes')) {
+      if (isV1Quote || isV2Quote) {
         if (mode === 'cloudflare') {
           return new Response('<html><title>Attention Required! | Cloudflare</title></html>', {
             status: 403,
             headers: { 'Content-Type': 'text/html' },
+          });
+        }
+        if (mode === 'http_401') {
+          return new Response(JSON.stringify({ message: 'Unauthorized quote' }), {
+            status: 401,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (mode === 'http_404') {
+          return new Response(JSON.stringify({ message: 'Quote route missing' }), {
+            status: 404,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (mode === 'v1_501_fallback' && isV1Quote) {
+          return new Response(JSON.stringify({ message: 'Not implemented' }), {
+            status: 501,
+            headers: { 'Content-Type': 'application/json' },
           });
         }
         return new Response(
@@ -653,7 +704,7 @@ describe('HTTP integration: /api/transak/options & EUR/BSC/TRON create-session',
     }) as typeof fetch;
 
     try {
-      // Missing API key -> honest liveAvailable: false
+      // Missing API key -> honest liveAvailable: false + sanitized diagnostics
       const resNoKey = await origFetch(`${baseUrl}/api/transak/options`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
@@ -667,6 +718,11 @@ describe('HTTP integration: /api/transak/options & EUR/BSC/TRON create-session',
       assert.equal(jsonNoKey.liveAvailable, false);
       assert.equal(jsonNoKey.paymentOptions, null);
       assert.equal(jsonNoKey.quote, null);
+      assert.equal(jsonNoKey.endpointVersion, 'none');
+      assert.equal(jsonNoKey.viaProxy, false);
+      assert.equal(jsonNoKey.fiatHttpStatus, null);
+      assert.equal(jsonNoKey.quoteHttpStatus, null);
+      assert.equal(jsonNoKey.cfBlocked, false);
 
       // AOA converts to USD while EUR is preserved
       const resAoa = await origFetch(`${baseUrl}/api/transak/options`, {
@@ -678,8 +734,9 @@ describe('HTTP integration: /api/transak/options & EUR/BSC/TRON create-session',
       assert.equal(jsonAoa.fiatCurrency, 'USD');
       assert.equal(jsonAoa.fiatPreserved, false);
 
-      // Cloudflare 403 -> honest liveAvailable: false, no fake payment options
+      // Cloudflare 403 -> honest liveAvailable: false, NO fallback to v2, clear static-IP guidance
       process.env.VITE_TRANSAK_API_KEY = 'pub_stg_key';
+      calledUrls.length = 0;
       mode = 'cloudflare';
       const resCf = await origFetch(`${baseUrl}/api/transak/options`, {
         method: 'POST',
@@ -689,9 +746,51 @@ describe('HTTP integration: /api/transak/options & EUR/BSC/TRON create-session',
       const jsonCf = (await resCf.json()) as Record<string, any>;
       assert.equal(jsonCf.liveAvailable, false);
       assert.equal(jsonCf.paymentOptions, null);
-      assert.match(String(jsonCf.reason || ''), /Cloudflare/i);
+      assert.equal(jsonCf.fiatHttpStatus, 403);
+      assert.equal(jsonCf.quoteHttpStatus, 403);
+      assert.equal(jsonCf.cfBlocked, true);
+      assert.equal(jsonCf.endpointVersion, 'v1');
+      assert.equal(jsonCf.viaProxy, false);
+      assert.match(String(jsonCf.providerError || ''), /Cloudflare WAF|whitelist/i);
+      assert.equal(calledUrls.some((u) => u.includes('/api/v2/')), false, '403 MUST NOT fall back to v2');
 
-      // Live Transak response -> returns real quote and active SEPA/Apple Pay/Card
+      // HTTP 401 and 404 -> NEVER masked by v2 fallback
+      for (const errMode of ['http_401', 'http_404'] as const) {
+        calledUrls.length = 0;
+        mode = errMode;
+        const expectedCode = errMode === 'http_401' ? 401 : 404;
+        const resErr = await origFetch(`${baseUrl}/api/transak/options`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+          body: JSON.stringify({ fiatCurrency: 'EUR', fiatAmount: 100, cryptoCurrencyCode: 'USDT', network: 'polygon' }),
+        });
+        const jsonErr = (await resErr.json()) as Record<string, any>;
+        assert.equal(jsonErr.liveAvailable, false);
+        assert.equal(jsonErr.fiatHttpStatus, expectedCode);
+        assert.equal(jsonErr.quoteHttpStatus, expectedCode);
+        assert.equal(jsonErr.cfBlocked, false);
+        assert.equal(jsonErr.endpointVersion, 'v1');
+        assert.equal(calledUrls.some((u) => u.includes('/api/v2/')), false, `${expectedCode} MUST NOT fall back to v2`);
+      }
+
+      // HTTP 501 on v1 -> controlled fallback to v2 reported transparently
+      calledUrls.length = 0;
+      mode = 'v1_501_fallback';
+      const resFallback = await origFetch(`${baseUrl}/api/transak/options`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+        body: JSON.stringify({ fiatCurrency: 'EUR', fiatAmount: 100, cryptoCurrencyCode: 'USDT', network: 'bsc' }),
+      });
+      const jsonFallback = (await resFallback.json()) as Record<string, any>;
+      assert.equal(jsonFallback.liveAvailable, true);
+      assert.equal(jsonFallback.endpointVersion, 'v2-fallback');
+      assert.equal(jsonFallback.fiatHttpStatus, 200);
+      assert.equal(jsonFallback.quoteHttpStatus, 200);
+      assert.equal(calledUrls.some((u) => u.includes('/fiat/public/v1/')), true);
+      assert.equal(calledUrls.some((u) => u.includes('/api/v2/currencies/fiat-currencies')), true);
+
+      // Live Transak v1 response -> returns real quote and active SEPA/Apple Pay/Card
+      calledUrls.length = 0;
       mode = 'live';
       const resLive = await origFetch(`${baseUrl}/api/transak/options`, {
         method: 'POST',
@@ -700,12 +799,31 @@ describe('HTTP integration: /api/transak/options & EUR/BSC/TRON create-session',
       });
       const jsonLive = (await resLive.json()) as Record<string, any>;
       assert.equal(jsonLive.liveAvailable, true);
+      assert.equal(jsonLive.endpointVersion, 'v1');
+      assert.equal(jsonLive.fiatHttpStatus, 200);
+      assert.equal(jsonLive.quoteHttpStatus, 200);
+      assert.equal(jsonLive.cfBlocked, false);
       assert.equal(jsonLive.fiatCurrency, 'EUR');
       assert.equal(jsonLive.network, 'bsc');
       assert.equal(jsonLive.paymentOptions.length, 3);
       assert.ok(jsonLive.paymentOptions.some((po: any) => po.id === 'sepa_bank_transfer' && po.isActive));
       assert.equal(jsonLive.quote.cryptoAmount, 104.75);
       assert.equal(jsonLive.quote.totalFee, 3.99);
+      assert.equal(calledUrls.every((u) => !u.includes('/api/v2/')), true, 'Live v1 should not touch v2');
+
+      // Proxy detection tests (no credentials exposed)
+      assert.equal(detectTransakProxyConfig('').mode, 'direct');
+      assert.equal(detectTransakProxyConfig('https://relay.example.workers.dev/transak').mode, 'relay_https');
+      const tunnelCfg = detectTransakProxyConfig('http://secretUser:secretPass@static.quotaguard.com:9293');
+      assert.equal(tunnelCfg.mode, 'http_tunnel');
+      assert.equal(tunnelCfg.viaProxy, true);
+      assert.equal(tunnelCfg.tunnel?.hasAuth, true);
+      assert.equal(detectTransakProxyConfig('http://169.254.169.254/latest/meta-data').mode, 'invalid');
+      assert.equal(detectTransakProxyConfig('http://user:pass@relay.example.com/proxy', 'relay').mode, 'invalid');
+      assert.equal(
+        sanitizeTransportError('Error connecting to http://alice:s3cr3t@proxy.example.com:9293').includes('s3cr3t'),
+        false,
+      );
     } finally {
       globalThis.fetch = origFetch;
       for (const [k, v] of Object.entries(envBackup)) {

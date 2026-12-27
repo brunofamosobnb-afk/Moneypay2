@@ -150,6 +150,15 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
   const [transakLiveQuote, setTransakLiveQuote] = useState<TransakLiveQuote | null>(null);
   const [transakLiveChecked, setTransakLiveChecked] = useState<boolean>(false);
   const [transakLiveReason, setTransakLiveReason] = useState<string | null>(null);
+  const [transakLiveDiag, setTransakLiveDiag] = useState<{
+    fiatHttpStatus: number | null;
+    quoteHttpStatus: number | null;
+    cfBlocked: boolean;
+    viaProxy: boolean;
+    proxyMode?: string;
+    endpointVersion?: string;
+    providerError?: string | null;
+  } | null>(null);
   const [showMoreMethodDetails, setShowMoreMethodDetails] = useState<boolean>(false);
   const confirmingOrdersRef = useRef<Set<string>>(new Set());
   const transakEnv =
@@ -632,18 +641,35 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
           liveAvailable?: boolean;
           paymentOptions?: TransakLiveOption[] | null;
           quote?: TransakLiveQuote | null;
+          fiatHttpStatus?: number | null;
+          quoteHttpStatus?: number | null;
+          cfBlocked?: boolean;
+          viaProxy?: boolean;
+          proxyMode?: string;
+          endpointVersion?: string;
+          providerError?: string | null;
           reason?: string;
         } | null;
         if (!data || cancelled) return;
         setTransakLiveChecked(true);
         setTransakLiveOptions(Array.isArray(data.paymentOptions) ? data.paymentOptions : null);
         setTransakLiveQuote(data.quote || null);
-        setTransakLiveReason(data.reason || null);
+        setTransakLiveReason(data.providerError || data.reason || null);
+        setTransakLiveDiag({
+          fiatHttpStatus: typeof data.fiatHttpStatus === 'number' ? data.fiatHttpStatus : null,
+          quoteHttpStatus: typeof data.quoteHttpStatus === 'number' ? data.quoteHttpStatus : null,
+          cfBlocked: Boolean(data.cfBlocked),
+          viaProxy: Boolean(data.viaProxy),
+          proxyMode: data.proxyMode,
+          endpointVersion: data.endpointVersion,
+          providerError: data.providerError ?? null,
+        });
       } catch {
         if (!cancelled) {
           setTransakLiveChecked(true);
           setTransakLiveOptions(null);
           setTransakLiveQuote(null);
+          setTransakLiveDiag(null);
         }
       }
     }, 450);
@@ -1221,6 +1247,11 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
               <p>• <strong>Transak ({transakEnv}):</strong> preserva {payCurrency === 'AOA' ? 'USD (AOA não suportado)' : payCurrency} → {receiveAsset}. Redes configuradas: {configuredTransakEvmNetworks.map((n) => (n === 'bsc' ? 'BNB Smart Chain (BEP20)' : 'Polygon')).join(', ')}{receiveAsset === 'BTC' ? ' / Bitcoin Mainnet' : ''}.</p>
               <p>• <strong>TRON (TRC20):</strong> disponível exclusivamente em «Cripto Multi-Rede» (não suportado no checkout EVM da Transak).</p>
               <p>• <strong>SEPA &amp; Apple Pay na Transak:</strong> exibidos automaticamente apenas quando confirmados ativos para {payCurrency === 'AOA' ? 'USD' : payCurrency} na conta Transak.</p>
+              {transakLiveDiag && (
+                <p className="text-zinc-300">
+                  • Diagnóstico API ({transakLiveDiag.endpointVersion || 'v1'}): moedas HTTP {transakLiveDiag.fiatHttpStatus ?? '—'} · cotação HTTP {transakLiveDiag.quoteHttpStatus ?? '—'} · via proxy: {transakLiveDiag.viaProxy ? `sim (${transakLiveDiag.proxyMode || 'proxy'})` : 'não'}{transakLiveDiag.cfBlocked ? ' · bloqueio Cloudflare ativo' : ''}.
+                </p>
+              )}
               {transakLiveReason && (
                 <p className="text-amber-300/90">• Estado da consulta ao vivo: {transakLiveReason}</p>
               )}
