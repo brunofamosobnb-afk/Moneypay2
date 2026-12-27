@@ -1,5 +1,5 @@
-import { CustodyEnvironment } from './types';
-import { markAndCheckWebhookReplay } from './security';
+import { CustodyEnvironment } from './types.js';
+import { markAndCheckWebhookReplay } from './security.js';
 
 const BITGO_TEST_BASE_V2 = 'https://app.bitgo-test.com/api/v2';
 const BITGO_PROD_BASE_V2 = 'https://app.bitgo.com/api/v2';

@@ -84,6 +84,7 @@ import {
 import {
   createTransakApiClient,
   reconcileTransakOrders,
+  sanitizeFailureReason,
   settleTransakOrder,
   verifyTransakWebhookJwt,
   type TransakDbAdapter,
@@ -103,8 +104,10 @@ import {
   type AuthPrincipal,
 } from './api/_lib/authRbac.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+const __filename =
+  typeof import.meta?.url === 'string' ? fileURLToPath(import.meta.url) : process.cwd();
+const __dirname =
+  typeof import.meta?.url === 'string' ? path.dirname(__filename) : process.cwd();
 
 const DEFAULT_CLIENT_PROJECT_ID = 'brunofamoso-cd74b';
 
@@ -1989,6 +1992,7 @@ function sanitizeTransakReferrerDomain(raw: string): string {
   const cleaned = String(raw || '')
     .trim()
     .replace(/^https?:\/\//i, '')
+    .split(',')[0]
     .split('/')[0]
     .split('?')[0]
     .split(':')[0]
@@ -2006,20 +2010,21 @@ function formatReadableTransakError(status: number, data: Record<string, any>, r
       ? data.error
       : data?.error?.message || data?.message || data?.data?.message;
   if (nestedMsg && typeof nestedMsg === 'string') {
-    return nestedMsg;
+    return sanitizeFailureReason(nestedMsg) || `HTTP ${status}`;
   }
   if (errPayload && typeof errPayload === 'object' && Object.keys(errPayload).length > 0) {
-    return JSON.stringify(errPayload);
+    return sanitizeFailureReason(JSON.stringify(errPayload)) || `HTTP ${status}`;
   }
   const cleanRaw = (rawText || '').trim();
   if (cleanRaw) {
-    return cleanRaw.slice(0, 300);
+    return sanitizeFailureReason(cleanRaw.slice(0, 300)) || `HTTP ${status}`;
   }
   return `HTTP ${status}`;
 }
 
 // POST /api/transak/create-session - Create Transak secure widget checkout session
 app.post('/api/transak/create-session', requireFirebaseAuth, async (req: Request, res: Response) => {
+  const requestId = `req_${crypto.randomBytes(6).toString('hex')}`;
   try {
     const authUser = (req as Request & { authUser?: { uid: string; email?: string } }).authUser;
     const {
@@ -2036,19 +2041,20 @@ app.post('/api/transak/create-session', requireFirebaseAuth, async (req: Request
     const cleanUid = authUser?.uid || '';
     const requestedUid = typeof uid === 'string' ? uid.trim() : '';
     if (!cleanUid) {
-      res.status(401).json({ error: 'Sessão Firebase obrigatória para iniciar o checkout.' });
+      res.status(401).json({ error: 'Sessão Firebase obrigatória para iniciar o checkout.', requestId });
       return;
     }
     if (requestedUid && requestedUid !== cleanUid) {
       res.status(403).json({
         error: 'Identificador de utilizador incompatível com a sessão autenticada.',
+        requestId,
       });
       return;
     }
 
     const numericFiatAmount = Number(fiatAmount);
     if (!Number.isFinite(numericFiatAmount) || numericFiatAmount <= 0) {
-      res.status(400).json({ error: 'Parâmetros obrigatórios em falta.' });
+      res.status(400).json({ error: 'Parâmetros obrigatórios em falta.', requestId });
       return;
     }
 
@@ -2062,6 +2068,7 @@ app.post('/api/transak/create-session', requireFirebaseAuth, async (req: Request
     if (!walletLookup.foundDoc && walletLookup.restStatus === 401) {
       res.status(401).json({
         error: 'Sessão Firebase expirada ou inválida ao consultar carteiras da plataforma. Recarregue e tente novamente.',
+        requestId,
       });
       return;
     }
@@ -2069,6 +2076,7 @@ app.post('/api/transak/create-session', requireFirebaseAuth, async (req: Request
     if (!['USDT', 'USDC', 'BTC'].includes(cryptoUpper)) {
       res.status(400).json({
         error: `Ativo não autorizado para compra por cartão: ${cryptoUpper}. Permitidos: USDT, USDC ou BTC.`,
+        requestId,
       });
       return;
     }
@@ -2084,6 +2092,7 @@ app.post('/api/transak/create-session', requireFirebaseAuth, async (req: Request
         res.status(400).json({
           error:
             'Carteira de custódia da plataforma para Bitcoin (mainnet) não configurada. Configure um endereço BTC válido em platformSettings/wallets (ou TRANSAK_ALLOWED_WALLET_BTC).',
+          requestId,
         });
         return;
       }
@@ -2109,6 +2118,7 @@ app.post('/api/transak/create-session', requireFirebaseAuth, async (req: Request
       if (!resolvedWalletAddress) {
         res.status(400).json({
           error: `Carteira de custódia autorizada para a rede ${resolvedNetwork} não configurada em platformSettings/wallets (ou variável TRANSAK_ALLOWED_WALLET_${resolvedNetwork.toUpperCase()}). Por segurança, nenhum endereço fixo é utilizado como fallback.`,
+          requestId,
         });
         return;
       }
@@ -2119,19 +2129,32 @@ app.post('/api/transak/create-session', requireFirebaseAuth, async (req: Request
       ) {
         res.status(400).json({
           error: `Endereço EVM (0x...) inválido configurado para a rede ${resolvedNetwork}. Endereços TRON (T...) não são compatíveis.`,
+          requestId,
         });
         return;
       }
     }
 
-    const apiKey = process.env.VITE_TRANSAK_API_KEY;
-    const apiSecret = process.env.TRANSAK_API_SECRET;
-    const isProd = String(process.env.VITE_TRANSAK_ENV || 'STAGING').toUpperCase() === 'PRODUCTION';
+    const cleanEnvVal = (v?: string) => (v || '').replace(/^['"]|['"]$/g, '').trim();
+    const apiKey = cleanEnvVal(process.env.VITE_TRANSAK_API_KEY);
+    const apiSecret = cleanEnvVal(process.env.TRANSAK_API_SECRET);
+    const rawTransakEnv = cleanEnvVal(process.env.VITE_TRANSAK_ENV || 'STAGING').toUpperCase();
+    const isProd = rawTransakEnv === 'PRODUCTION';
+    const environment = isProd ? 'PRODUCTION' : 'STAGING';
     const apiBaseUrl = isProd ? 'https://api.transak.com' : 'https://api-stg.transak.com';
     const gatewayBaseUrl = isProd ? 'https://api-gateway.transak.com' : 'https://api-gateway-stg.transak.com';
 
     if (!apiKey || !apiSecret) {
-      res.status(500).json({ error: 'Credenciais Transak não configuradas no servidor.' });
+      console.error('[TRANSAK_CREATE_SESSION] Credenciais ausentes no servidor:', {
+        requestId,
+        environment,
+        hasApiKey: Boolean(apiKey),
+        hasApiSecret: Boolean(apiSecret),
+      });
+      res.status(500).json({
+        error: 'Credenciais Transak não configuradas no servidor.',
+        requestId,
+      });
       return;
     }
 
@@ -2140,18 +2163,50 @@ app.post('/api/transak/create-session', requireFirebaseAuth, async (req: Request
       (typeof email === 'string' && email.trim()) || authUser?.email?.trim() || undefined;
     const widgetBaseUrl = isProd ? 'https://global.transak.com' : 'https://global-stg.transak.com';
 
-    const proxyBaseUrl = (process.env.TRANSAK_PROXY_URL || '').trim().replace(/\/+$/, '');
+    const rawProxyUrl = cleanEnvVal(process.env.TRANSAK_PROXY_URL).replace(/\/+$/, '');
+    let proxyBaseUrl = '';
+    if (rawProxyUrl) {
+      try {
+        const parsedProxy = new URL(rawProxyUrl);
+        if (parsedProxy.protocol === 'https:' || parsedProxy.protocol === 'http:') {
+          proxyBaseUrl = rawProxyUrl;
+        }
+      } catch {
+        console.warn('[TRANSAK_CREATE_SESSION] TRANSAK_PROXY_URL inválida ignorada:', {
+          requestId,
+          environment,
+        });
+      }
+    }
     const buildTransakRequestUrl = (targetUrl: string): string =>
       proxyBaseUrl ? `${proxyBaseUrl}?target=${encodeURIComponent(targetUrl)}` : targetUrl;
 
-    const tokenRes = await fetch(buildTransakRequestUrl(`${apiBaseUrl}/partners/api/v2/refresh-token`), {
-      method: 'POST',
-      headers: {
-        ...TRANSAK_COMMON_HEADERS,
-        'api-secret': apiSecret,
-      },
-      body: JSON.stringify({ apiKey }),
-    });
+    let tokenRes: globalThis.Response;
+    try {
+      tokenRes = await fetch(buildTransakRequestUrl(`${apiBaseUrl}/partners/api/v2/refresh-token`), {
+        method: 'POST',
+        headers: {
+          ...TRANSAK_COMMON_HEADERS,
+          'x-api-key': apiKey,
+          'api-secret': apiSecret,
+        },
+        body: JSON.stringify({ apiKey }),
+        signal: AbortSignal.timeout(15_000),
+      });
+    } catch (netErr) {
+      const msg = sanitizeFailureReason(netErr instanceof Error ? netErr.message : String(netErr));
+      console.error('[TRANSAK_CREATE_SESSION] Erro de rede/timeout no refresh-token:', {
+        requestId,
+        environment,
+        viaProxy: Boolean(proxyBaseUrl),
+        reason: msg,
+      });
+      res.status(502).json({
+        error: 'Não foi possível contactar o servidor de autenticação da Transak. Tente novamente.',
+        requestId,
+      });
+      return;
+    }
 
     const tokenRawText = await tokenRes.text();
     const tokenBlockedByCf = isTransakCloudflareBlock(tokenRawText, tokenRes.headers.get('content-type'));
@@ -2163,12 +2218,22 @@ app.post('/api/transak/create-session', requireFirebaseAuth, async (req: Request
         tokenData = {};
       }
     }
-    const accessToken = tokenData?.data?.accessToken;
+    const accessToken =
+      typeof tokenData?.data?.accessToken === 'string' ? tokenData.data.accessToken.trim() : '';
 
     if (tokenBlockedByCf || !tokenRes.ok || !accessToken) {
       const tokenErrText = formatReadableTransakError(tokenRes.status, tokenData || {}, tokenRawText);
+      console.error('[TRANSAK_CREATE_SESSION] Falha no refresh-token Transak:', {
+        requestId,
+        environment,
+        status: tokenRes.status,
+        cfBlocked: tokenBlockedByCf,
+        viaProxy: Boolean(proxyBaseUrl),
+        reason: tokenErrText,
+      });
       res.status(502).json({
         error: `Falha ao autenticar na Transak: ${tokenErrText}`,
+        requestId,
         transakStatus: tokenRes.status,
         details: tokenBlockedByCf ? { message: tokenErrText } : tokenData,
       });
@@ -2239,6 +2304,7 @@ app.post('/api/transak/create-session', requireFirebaseAuth, async (req: Request
         method: 'POST',
         headers: widgetHeaders,
         body: JSON.stringify({ widgetParams }),
+        signal: AbortSignal.timeout(15_000),
       });
       const rawText = await resp.text();
       const blockedByCf = isTransakCloudflareBlock(rawText, resp.headers.get('content-type'));
@@ -2271,16 +2337,36 @@ app.post('/api/transak/create-session', requireFirebaseAuth, async (req: Request
       return { resp, rawText, data, url, sessionId, blockedByCf };
     };
 
-    let attempt = await callTransakSession(Boolean(cleanEmail));
+    let attempt: Awaited<ReturnType<typeof callTransakSession>>;
+    try {
+      attempt = await callTransakSession(Boolean(cleanEmail));
 
-    // Never strip partnerCustomerId: on customer conflict, retry with partnerCustomerId only (without email).
-    if (
-      !attempt.blockedByCf &&
-      (!attempt.resp.ok || !attempt.url) &&
-      cleanEmail &&
-      isTransakCustomerConflict(attempt.resp.status, attempt.data, attempt.rawText)
-    ) {
-      attempt = await callTransakSession(false);
+      // Never strip partnerCustomerId: on customer conflict, retry with partnerCustomerId only (without email).
+      if (
+        !attempt.blockedByCf &&
+        (!attempt.resp.ok || !attempt.url) &&
+        cleanEmail &&
+        isTransakCustomerConflict(attempt.resp.status, attempt.data, attempt.rawText)
+      ) {
+        attempt = await callTransakSession(false);
+      }
+    } catch (sessionNetErr) {
+      const msg = sanitizeFailureReason(
+        sessionNetErr instanceof Error ? sessionNetErr.message : String(sessionNetErr),
+      );
+      console.error('[TRANSAK_CREATE_SESSION] Erro de rede/timeout em /auth/session:', {
+        requestId,
+        environment,
+        viaProxy: Boolean(proxyBaseUrl),
+        network: resolvedNetwork,
+        crypto: cryptoUpper,
+        reason: msg,
+      });
+      res.status(502).json({
+        error: 'Não foi possível gerar a sessão de checkout junto da Transak. Tente novamente.',
+        requestId,
+      });
+      return;
     }
 
     if (attempt.blockedByCf || !attempt.resp.ok || !attempt.url) {
@@ -2289,8 +2375,20 @@ app.post('/api/transak/create-session', requireFirebaseAuth, async (req: Request
         attempt.data,
         attempt.rawText,
       );
+      console.error('[TRANSAK_CREATE_SESSION] Transak rejeitou criação de sessão:', {
+        requestId,
+        environment,
+        status: attempt.resp.status,
+        cfBlocked: attempt.blockedByCf,
+        viaProxy: Boolean(proxyBaseUrl),
+        network: resolvedNetwork,
+        crypto: cryptoUpper,
+        referrerDomain,
+        reason: readableReason,
+      });
       res.status(502).json({
         error: `Falha ao gerar URL do checkout: ${readableReason}`,
+        requestId,
         transakStatus: attempt.resp.status,
         details:
           !attempt.blockedByCf && attempt.data && Object.keys(attempt.data).length > 0
@@ -2301,6 +2399,7 @@ app.post('/api/transak/create-session', requireFirebaseAuth, async (req: Request
     }
 
     res.status(200).json({
+      requestId,
       widgetUrl: attempt.url,
       ...(attempt.sessionId ? { sessionId: attempt.sessionId } : {}),
       partnerCustomerId: cleanUid,
@@ -2311,8 +2410,18 @@ app.post('/api/transak/create-session', requireFirebaseAuth, async (req: Request
       defaultPaymentMethod,
     });
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Erro interno no servidor.';
-    res.status(500).json({ error: message });
+    const safeMsg = sanitizeFailureReason(
+      error instanceof Error ? error.message : 'Erro interno no servidor.',
+    );
+    console.error('[TRANSAK_CREATE_SESSION] Erro inesperado:', {
+      requestId,
+      name: error instanceof Error ? error.name : 'Error',
+      reason: safeMsg || 'UNSPECIFIED',
+    });
+    res.status(500).json({
+      error: safeMsg || 'Erro interno ao gerar checkout Transak.',
+      requestId,
+    });
   }
 });
 

@@ -6,8 +6,8 @@ import {
   CustodyProviderAdapter,
   ProviderConfigStatus,
   WalletBalanceQueryResult,
-} from './types';
-import { validateAllowedHttpsUrl, verifyRsaSha512Base64 } from './security';
+} from './types.js';
+import { validateAllowedHttpsUrl, verifyRsaSha512Base64 } from './security.js';
 
 const FIREBLOCKS_PROD_URL = 'https://api.fireblocks.io';
 const FIREBLOCKS_SANDBOX_URL = 'https://sandbox-api.fireblocks.io';

@@ -1,12 +1,12 @@
-import { bitgoAdapter } from './bitgoAdapter';
-import { fireblocksAdapter } from './fireblocksAdapter';
+import { bitgoAdapter } from './bitgoAdapter.js';
+import { fireblocksAdapter } from './fireblocksAdapter.js';
 import {
   CustodyEnvironment,
   CustodyProviderAdapter,
   CustodyProviderId,
   ProviderConfigStatus,
   SupportedAssetNetworkPair,
-} from './types';
+} from './types.js';
 
 /**
  * Authoritative supported asset × network matrix for custody providers.

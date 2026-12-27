@@ -8,8 +8,8 @@ import {
   WalletBalanceQueryResult,
   WalletDiagnosticCheck,
   WalletDiagnosticResult,
-} from './types';
-import { validateAllowedHttpsUrl, verifyHmacSha256Hex } from './security';
+} from './types.js';
+import { validateAllowedHttpsUrl, verifyHmacSha256Hex } from './security.js';
 
 const BITGO_PROD_URL = 'https://app.bitgo.com/api/v2';
 const BITGO_SANDBOX_URL = 'https://app.bitgo-test.com/api/v2';

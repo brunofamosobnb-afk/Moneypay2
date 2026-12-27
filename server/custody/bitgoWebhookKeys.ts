@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { markAndCheckWebhookReplay } from './security';
+import { markAndCheckWebhookReplay } from './security.js';
 
 const BITGO_TEST_ORIGIN = 'https://app.bitgo-test.com';
 const BITGO_TEST_JWKS_URL = `${BITGO_TEST_ORIGIN}/.well-known/jwks.json`;
