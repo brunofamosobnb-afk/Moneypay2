@@ -438,79 +438,70 @@ service cloud.firestore {
       && data.createdAt == request.time;
     }
 
-    function isSinglePayBalanceCredit(key, ex, inc) {
-      return inc.diff(ex).affectedKeys().hasOnly([key, 'updatedAt'])
-        && inc[key] is number
-        && inc[key] > ex.get(key, 0)
-        && inc[key] <= ex.get(key, 0) + 10000000
-        && inc.updatedAt == request.time;
+    function hasFinancialStaffPermission() {
+      return isMasterAdmin() || (
+        isVerified()
+        && adminDocExists()
+        && isAdminDocActive(adminDocData())
+        && 'permissions' in adminDocData()
+        && adminDocData().permissions.hasAny(['manage_deposits', 'manage_withdrawals'])
+      );
     }
 
-    function isP2PEscrowConservationLock(assetKey, balKey, ex, inc) {
-      return inc.diff(ex).affectedKeys().hasOnly([balKey, 'lockedBalances', 'lastP2pOrderId', 'updatedAt'])
-        && inc.lastP2pOrderId is string
-        && isValidId(inc.lastP2pOrderId)
-        && inc.updatedAt == request.time
-        && inc[balKey] is number
-        && inc[balKey] >= 0
-        && inc[balKey] < ex.get(balKey, 0)
-        && inc.lockedBalances is map
-        && inc.lockedBalances.get(assetKey, 0) is number
-        && inc.lockedBalances.get(assetKey, 0) > ex.get('lockedBalances', {}).get(assetKey, 0)
-        && (inc[balKey] + inc.lockedBalances.get(assetKey, 0)) >= (ex.get(balKey, 0) + ex.get('lockedBalances', {}).get(assetKey, 0) - 0.001)
-        && (inc[balKey] + inc.lockedBalances.get(assetKey, 0)) <= (ex.get(balKey, 0) + ex.get('lockedBalances', {}).get(assetKey, 0) + 0.001)
-        && existsAfter(/databases/$(database)/documents/p2pOrders/$(inc.lastP2pOrderId))
-        && getAfter(/databases/$(database)/documents/p2pOrders/$(inc.lastP2pOrderId)).data.status == 'AWAITING_PAYMENT'
-        && getAfter(/databases/$(database)/documents/p2pOrders/$(inc.lastP2pOrderId)).data.asset == assetKey;
+    function isAdminDocActive(d) {
+      return (!('active' in d) || d.active == true)
+        && (!('status' in d) || !(d.status in ['disabled', 'blocked', 'suspended', 'revoked', 'inactive']));
     }
 
-    function isP2PEscrowSellerReleaseUnlock(uid, ex, inc) {
-      return isVerified()
-        && request.auth.uid == uid
-        && inc.diff(ex).affectedKeys().hasOnly(['lockedBalances', 'lastP2pOrderId', 'updatedAt'])
-        && inc.lastP2pOrderId is string
-        && isValidId(inc.lastP2pOrderId)
-        && inc.updatedAt == request.time
-        && inc.lockedBalances is map
-        && existsAfter(/databases/$(database)/documents/p2pOrders/$(inc.lastP2pOrderId))
-        && getAfter(/databases/$(database)/documents/p2pOrders/$(inc.lastP2pOrderId)).data.status == 'RELEASED'
-        && getAfter(/databases/$(database)/documents/p2pOrders/$(inc.lastP2pOrderId)).data.sellerId == uid
-        && (
-          (
-            getAfter(/databases/$(database)/documents/p2pOrders/$(inc.lastP2pOrderId)).data.asset == 'USDT'
-            && inc.lockedBalances.get('USDT', 0) is number
-            && inc.lockedBalances.get('USDT', 0) >= 0
-            && inc.lockedBalances.get('USDT', 0) < ex.get('lockedBalances', {}).get('USDT', 0)
-          )
-          || (
-            getAfter(/databases/$(database)/documents/p2pOrders/$(inc.lastP2pOrderId)).data.asset == 'USDC'
-            && inc.lockedBalances.get('USDC', 0) is number
-            && inc.lockedBalances.get('USDC', 0) >= 0
-            && inc.lockedBalances.get('USDC', 0) < ex.get('lockedBalances', {}).get('USDC', 0)
-          )
-        );
+    function isOwnerProfileSelfUpdate(ex, inc) {
+      let changed = inc.diff(ex).affectedKeys();
+      return changed.hasOnly([
+        'payId', 'fullName', 'phone', 'dateOfBirth', 'country', 'preferredLang',
+        'kycStatus', 'kycDocumentType', 'kycDocumentNumber', 'kycDocumentFileName',
+        'kycFrontUrl', 'kycBackUrl', 'kycSelfieUrl', 'kycSelfieConfirmed',
+        'cardStatus', 'cardFrozen', 'cardDailyLimitUsd', 'cardPerTxLimitUsd',
+        'cardPaymentPriority', 'twoFactorEnabled', 'pinHash', 'referralCode',
+        'referredBy', 'updatedAt'
+      ])
+      && inc.updatedAt == request.time
+      && (!changed.hasAny(['payId']) || (inc.payId is string && inc.payId.matches('^[0-9]{8}$')))
+      && (!changed.hasAny(['fullName']) || (inc.fullName is string && inc.fullName.size() >= 1 && inc.fullName.size() <= 120))
+      && (!changed.hasAny(['phone']) || (inc.phone is string && inc.phone.size() <= 32))
+      && (!changed.hasAny(['dateOfBirth']) || (inc.dateOfBirth is string && inc.dateOfBirth.size() <= 32))
+      && (!changed.hasAny(['country']) || (inc.country is string && inc.country.size() <= 80))
+      && (!changed.hasAny(['preferredLang']) || inc.preferredLang in ['pt', 'en'])
+      && (!changed.hasAny(['kycStatus']) || inc.kycStatus == 'pending')
+      && (!changed.hasAny(['kycDocumentType']) || (inc.kycDocumentType is string && inc.kycDocumentType.size() <= 60))
+      && (!changed.hasAny(['kycDocumentNumber']) || (inc.kycDocumentNumber is string && inc.kycDocumentNumber.size() <= 64))
+      && (!changed.hasAny(['kycDocumentFileName']) || (inc.kycDocumentFileName is string && inc.kycDocumentFileName.size() <= 240))
+      && (!changed.hasAny(['kycFrontUrl']) || (inc.kycFrontUrl is string && inc.kycFrontUrl.size() <= 500))
+      && (!changed.hasAny(['kycBackUrl']) || (inc.kycBackUrl is string && inc.kycBackUrl.size() <= 500))
+      && (!changed.hasAny(['kycSelfieUrl']) || (inc.kycSelfieUrl is string && inc.kycSelfieUrl.size() <= 500))
+      && (!changed.hasAny(['kycSelfieConfirmed']) || inc.kycSelfieConfirmed is bool)
+      && (!changed.hasAny(['cardStatus']) || (
+        inc.cardStatus in ['frozen', 'pending_issuance', 'replacement_requested']
+        || (
+          inc.cardStatus == 'active'
+          && ex.get('kycStatus', 'unverified') in ['verified', 'approved']
+          && ex.get('cardStatus', 'not_issued') == 'frozen'
+        )
+      ))
+      && (!changed.hasAny(['cardFrozen']) || inc.cardFrozen is bool)
+      && (!changed.hasAny(['cardDailyLimitUsd']) || (inc.cardDailyLimitUsd is number && inc.cardDailyLimitUsd >= 50 && inc.cardDailyLimitUsd <= 50000))
+      && (!changed.hasAny(['cardPerTxLimitUsd']) || (inc.cardPerTxLimitUsd is number && inc.cardPerTxLimitUsd >= 10 && inc.cardPerTxLimitUsd <= 50000))
+      && (!changed.hasAny(['cardPaymentPriority']) || (inc.cardPaymentPriority is list && inc.cardPaymentPriority.size() >= 1 && inc.cardPaymentPriority.size() <= 4))
+      && (!changed.hasAny(['twoFactorEnabled']) || inc.twoFactorEnabled is bool)
+      && (!changed.hasAny(['pinHash']) || (inc.pinHash is string && inc.pinHash.size() <= 200))
+      && (!changed.hasAny(['referralCode']) || (inc.referralCode is string && inc.referralCode.size() >= 4 && inc.referralCode.size() <= 32))
+      && (!changed.hasAny(['referredBy']) || (inc.referredBy is string && inc.referredBy.size() >= 4 && inc.referredBy.size() <= 32));
     }
 
-    function isP2PEscrowCancelRefund(uid, assetKey, balKey, ex, inc) {
-      return isVerified()
-        && request.auth.uid != uid
-        && inc.diff(ex).affectedKeys().hasOnly([balKey, 'lockedBalances', 'lastP2pOrderId', 'updatedAt'])
-        && inc.lastP2pOrderId is string
-        && isValidId(inc.lastP2pOrderId)
-        && inc.updatedAt == request.time
-        && inc[balKey] is number
-        && inc[balKey] > ex.get(balKey, 0)
-        && inc.lockedBalances is map
-        && inc.lockedBalances.get(assetKey, 0) is number
-        && inc.lockedBalances.get(assetKey, 0) >= 0
-        && inc.lockedBalances.get(assetKey, 0) < ex.get('lockedBalances', {}).get(assetKey, 0)
-        && (inc[balKey] + inc.lockedBalances.get(assetKey, 0)) >= (ex.get(balKey, 0) + ex.get('lockedBalances', {}).get(assetKey, 0) - 0.001)
-        && (inc[balKey] + inc.lockedBalances.get(assetKey, 0)) <= (ex.get(balKey, 0) + ex.get('lockedBalances', {}).get(assetKey, 0) + 0.001)
-        && exists(/databases/$(database)/documents/p2pOrders/$(inc.lastP2pOrderId))
-        && get(/databases/$(database)/documents/p2pOrders/$(inc.lastP2pOrderId)).data.status == 'AWAITING_PAYMENT'
-        && get(/databases/$(database)/documents/p2pOrders/$(inc.lastP2pOrderId)).data.buyerId == request.auth.uid
-        && get(/databases/$(database)/documents/p2pOrders/$(inc.lastP2pOrderId)).data.sellerId == uid
-        && getAfter(/databases/$(database)/documents/p2pOrders/$(inc.lastP2pOrderId)).data.status == 'CANCELLED';
+    function isZeroOrAbsent(data, key) {
+      return !(key in data) || (data[key] is number && data[key] == 0);
+    }
+
+    function isEmptyMapOrAbsent(data, key) {
+      return !(key in data) || (data[key] is map && data[key].size() == 0);
     }
 
     function isValidBlockedAddress(data) {
@@ -1020,7 +1011,7 @@ service cloud.firestore {
         && isValidCustomerDepositAddress(incoming());
     }
 
-    // --- Immutable Central Double-Entry Financial Ledger (NO update, NO delete) ---
+    // --- Immutable Central Double-Entry Financial Ledger (NO client create, NO update, NO delete) ---
     match /ledgerEntries/{entryId} {
       allow get: if isValidId(entryId) && (hasPermission('view_ledger') || hasPermission('view_reports') || hasPermission('view_audit') || isSuperAdmin() || (isVerified() && existing().ownerId == request.auth.uid));
       allow list: if hasPermission('view_ledger') || hasPermission('view_reports') || hasPermission('view_audit') || isSuperAdmin() || (isVerified() && resource.data.ownerId == request.auth.uid);
@@ -1028,20 +1019,7 @@ service cloud.firestore {
         && incoming().id == entryId
         && incoming().actorUid == request.auth.uid
         && isValidLedgerEntry(incoming())
-        && (
-          isActiveStaff()
-          || incoming().ownerId == request.auth.uid
-          || (
-            incoming().entryType == 'pay_transfer'
-            && incoming().channel == 'PAY'
-            && incoming().direction == 'CREDIT'
-          )
-          || (
-            incoming().entryType in ['p2p_escrow_hold', 'p2p_escrow_release', 'p2p_escrow_cancel']
-            && incoming().channel == 'P2P'
-            && incoming().direction in ['LOCK', 'UNLOCK', 'DEBIT', 'CREDIT']
-          )
-        );
+        && hasFinancialStaffPermission();
       allow update, delete: if false;
     }
 
@@ -1132,81 +1110,57 @@ service cloud.firestore {
           || (incoming().role == 'super_admin' && isMasterAdmin())
           || !('role' in incoming())
         )
-        && (!('balanceAoa' in incoming()) || incoming().balanceAoa == 0)
-        && (!('reservedAoa' in incoming()) || incoming().reservedAoa == 0)
-        && (!('balanceUsdt' in incoming()) || incoming().balanceUsdt == 0)
-        && (!('reservedUsdt' in incoming()) || incoming().reservedUsdt == 0)
-        && (!('balanceBtc' in incoming()) || incoming().balanceBtc == 0)
-        && (!('reservedBtc' in incoming()) || incoming().reservedBtc == 0);
+        && isZeroOrAbsent(incoming(), 'balanceAoa')
+        && isZeroOrAbsent(incoming(), 'reservedAoa')
+        && isZeroOrAbsent(incoming(), 'balanceEur')
+        && isZeroOrAbsent(incoming(), 'reservedEur')
+        && isZeroOrAbsent(incoming(), 'balanceUsd')
+        && isZeroOrAbsent(incoming(), 'reservedUsd')
+        && isZeroOrAbsent(incoming(), 'balanceGbp')
+        && isZeroOrAbsent(incoming(), 'reservedGbp')
+        && isZeroOrAbsent(incoming(), 'balanceUsdt')
+        && isZeroOrAbsent(incoming(), 'reservedUsdt')
+        && isZeroOrAbsent(incoming(), 'balanceUsdc')
+        && isZeroOrAbsent(incoming(), 'reservedUsdc')
+        && isZeroOrAbsent(incoming(), 'balanceBtc')
+        && isZeroOrAbsent(incoming(), 'reservedBtc')
+        && isZeroOrAbsent(incoming(), 'balanceEth')
+        && isZeroOrAbsent(incoming(), 'reservedEth')
+        && isEmptyMapOrAbsent(incoming(), 'lockedBalances')
+        && isEmptyMapOrAbsent(incoming(), 'extraBalances')
+        && isEmptyMapOrAbsent(incoming(), 'extraReserved')
+        && isEmptyMapOrAbsent(incoming(), 'cardQuarantineAmounts')
+        && (!('kycStatus' in incoming()) || incoming().kycStatus in ['unverified', 'pending'])
+        && (!('cardIssuerAuthorized' in incoming()) || incoming().cardIssuerAuthorized == false)
+        && (!('accountFrozen' in incoming()) || incoming().accountFrozen == false);
 
-      allow update: if isValidId(uid)
+      allow update: if isValidId(uid) && request.auth != null
         && (
-          isSuperAdmin()
-          || (
-            hasPermission('manage_kyc')
-            && incoming().role == existing().role
-            && incoming().diff(existing()).affectedKeys().hasOnly(['kycStatus', 'cardStatus', 'updatedAt'])
+          (
+            request.auth.uid == uid
+            && isOwnerProfileSelfUpdate(existing(), incoming())
           )
-          || (
-            (hasPermission('manage_deposits') || hasPermission('manage_withdrawals'))
-            && incoming().role == existing().role
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'balanceAoa', 'reservedAoa', 'balanceEur', 'reservedEur',
-              'balanceUsd', 'reservedUsd', 'balanceGbp', 'reservedGbp',
-              'balanceUsdt', 'reservedUsdt', 'balanceUsdc', 'reservedUsdc',
-              'balanceBtc', 'reservedBtc', 'balanceEth', 'reservedEth',
-              'lockedBalances', 'extraBalances', 'extraReserved', 'updatedAt'
-            ])
-          )
+          || isSuperAdmin()
           || (
             isVerified()
-            && request.auth.uid != uid
+            && adminDocExists()
+            && isAdminDocActive(adminDocData())
+            && incoming().role == existing().role
+            && 'permissions' in adminDocData()
             && (
-              isSinglePayBalanceCredit('balanceUsdt', existing(), incoming())
-              || isSinglePayBalanceCredit('balanceUsdc', existing(), incoming())
-              || isSinglePayBalanceCredit('balanceEur', existing(), incoming())
-              || isSinglePayBalanceCredit('balanceUsd', existing(), incoming())
-              || isSinglePayBalanceCredit('balanceAoa', existing(), incoming())
-              || isP2PEscrowConservationLock('USDT', 'balanceUsdt', existing(), incoming())
-              || isP2PEscrowConservationLock('USDC', 'balanceUsdc', existing(), incoming())
-              || isP2PEscrowCancelRefund(uid, 'USDT', 'balanceUsdt', existing(), incoming())
-              || isP2PEscrowCancelRefund(uid, 'USDC', 'balanceUsdc', existing(), incoming())
-            )
-          )
-          || (
-            isVerified()
-            && request.auth.uid == uid
-            && (
-              isP2PEscrowConservationLock('USDT', 'balanceUsdt', existing(), incoming())
-              || isP2PEscrowConservationLock('USDC', 'balanceUsdc', existing(), incoming())
-              || isP2PEscrowSellerReleaseUnlock(uid, existing(), incoming())
-            )
-          )
-          || (
-            request.auth != null
-            && request.auth.uid == uid
-            && (!('uid' in incoming()) || incoming().uid == existing().uid)
-            && (
-              !incoming().diff(existing()).affectedKeys().hasAny(['role'])
-              || incoming().role == existing().role
-              || (isMasterAdmin() && incoming().role == 'super_admin')
-            )
-            && !incoming().diff(existing()).affectedKeys().hasAny([
-              'reservedAoa', 'reservedEur', 'reservedUsd', 'balanceGbp', 'reservedGbp',
-              'reservedUsdt', 'reservedUsdc', 'reservedBtc', 'reservedEth',
-              'extraBalances', 'extraReserved'
-            ])
-            && (
-              !incoming().diff(existing()).affectedKeys().hasAny(['balanceUsdt', 'balanceUsdc', 'balanceEur', 'balanceUsd', 'balanceAoa', 'balanceBtc', 'balanceEth', 'lockedBalances'])
+              (
+                'manage_kyc' in adminDocData().permissions
+                && incoming().diff(existing()).affectedKeys().hasOnly(['kycStatus', 'cardStatus', 'updatedAt'])
+              )
               || (
-                isVerified()
-                && (!incoming().diff(existing()).affectedKeys().hasAny(['balanceUsdt']) || (incoming().balanceUsdt is number && incoming().balanceUsdt >= 0))
-                && (!incoming().diff(existing()).affectedKeys().hasAny(['balanceUsdc']) || (incoming().balanceUsdc is number && incoming().balanceUsdc >= 0))
-                && (!incoming().diff(existing()).affectedKeys().hasAny(['balanceEur']) || (incoming().balanceEur is number && incoming().balanceEur >= 0 && incoming().balanceEur <= existing().get('balanceEur', 0)))
-                && (!incoming().diff(existing()).affectedKeys().hasAny(['balanceUsd']) || (incoming().balanceUsd is number && incoming().balanceUsd >= 0 && incoming().balanceUsd <= existing().get('balanceUsd', 0)))
-                && (!incoming().diff(existing()).affectedKeys().hasAny(['balanceAoa']) || (incoming().balanceAoa is number && incoming().balanceAoa >= 0 && incoming().balanceAoa <= existing().get('balanceAoa', 0)))
-                && (!incoming().diff(existing()).affectedKeys().hasAny(['balanceBtc']) || (incoming().balanceBtc is number && incoming().balanceBtc >= 0))
-                && (!incoming().diff(existing()).affectedKeys().hasAny(['balanceEth']) || (incoming().balanceEth is number && incoming().balanceEth >= 0))
+                adminDocData().permissions.hasAny(['manage_deposits', 'manage_withdrawals'])
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'balanceAoa', 'reservedAoa', 'balanceEur', 'reservedEur',
+                  'balanceUsd', 'reservedUsd', 'balanceGbp', 'reservedGbp',
+                  'balanceUsdt', 'reservedUsdt', 'balanceUsdc', 'reservedUsdc',
+                  'balanceBtc', 'reservedBtc', 'balanceEth', 'reservedEth',
+                  'lockedBalances', 'extraBalances', 'extraReserved', 'updatedAt'
+                ])
               )
             )
           )
@@ -1257,11 +1211,13 @@ service cloud.firestore {
         || (isVerified() && resource.data.ownerId == request.auth.uid);
       allow create: if isValidId(txId) && isVerified() && isValidTransaction(incoming())
         && incoming().id == txId
-        && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
         && (
-          incoming().type in ['conversion', 'sell_crypto', 'card_purchase', 'card_refund', 'pay_transfer']
-          || incoming().status in ['pending', 'under_review']
+          (
+            incoming().ownerId == request.auth.uid
+            && incoming().status in ['pending', 'under_review']
+          )
+          || hasFinancialStaffPermission()
         );
       allow update: if isValidId(txId) && isValidTransaction(incoming())
         && incoming().id == existing().id
@@ -1270,15 +1226,14 @@ service cloud.firestore {
         && incoming().idempotencyKey == existing().idempotencyKey
         && incoming().createdAt == existing().createdAt
         && (
-          hasPermission('manage_deposits')
-          || hasPermission('manage_withdrawals')
-          || isSuperAdmin()
-          || (
+          (
             isOwner(existing().ownerId)
             && !(existing().status in ['completed', 'rejected', 'refunded', 'returned', 'cancelled', 'expired', 'failed'])
             && incoming().diff(existing()).affectedKeys().hasOnly(['proofNote', 'notes', 'updatedAt'])
           )
+          || hasFinancialStaffPermission()
         );
+      allow delete: if false;
     }
 
     // --- Refunds Queue ---
@@ -1532,17 +1487,15 @@ service cloud.firestore {
       allow get: if isValidId(subId) && (isActiveStaff() || (isSignedIn() && existing().ownerId == request.auth.uid));
       allow list: if isActiveStaff() || (isSignedIn() && resource.data.ownerId == request.auth.uid);
       allow create: if isValidId(subId)
-        && isVerified()
+        && hasFinancialStaffPermission()
         && incoming().id == subId
-        && incoming().ownerId == request.auth.uid
         && incoming().asset in ['USDT', 'USDC']
         && incoming().planType in ['flexible', 'locked_30d']
         && incoming().principal is number && incoming().principal > 0
         && incoming().status == 'ACTIVE'
         && incoming().createdAt == request.time;
       allow update: if isValidId(subId)
-        && isVerified()
-        && (isActiveStaff() || existing().ownerId == request.auth.uid)
+        && hasFinancialStaffPermission()
         && incoming().id == existing().id
         && incoming().ownerId == existing().ownerId
         && existing().status == 'ACTIVE'
@@ -1556,9 +1509,8 @@ service cloud.firestore {
       allow get: if isValidId(loanId) && (isActiveStaff() || (isSignedIn() && existing().ownerId == request.auth.uid));
       allow list: if isActiveStaff() || (isSignedIn() && resource.data.ownerId == request.auth.uid);
       allow create: if isValidId(loanId)
-        && isVerified()
+        && hasFinancialStaffPermission()
         && incoming().id == loanId
-        && incoming().ownerId == request.auth.uid
         && incoming().collateralAsset in ['BTC', 'ETH']
         && incoming().collateralAmount is number && incoming().collateralAmount > 0
         && incoming().principalUsdt is number && incoming().principalUsdt > 0
@@ -1566,8 +1518,7 @@ service cloud.firestore {
         && incoming().status == 'ACTIVE'
         && incoming().createdAt == request.time;
       allow update: if isValidId(loanId)
-        && isVerified()
-        && (isActiveStaff() || existing().ownerId == request.auth.uid)
+        && hasFinancialStaffPermission()
         && incoming().id == existing().id
         && incoming().ownerId == existing().ownerId
         && existing().status == 'ACTIVE'
@@ -1582,36 +1533,40 @@ service cloud.firestore {
         isActiveStaff()
         || existing().referredUid == request.auth.uid
         || existing().referrerUid == request.auth.uid
-        || existing().referrerCode is string
       );
-      allow list: if isSignedIn();
+      allow list: if isActiveStaff() || (isSignedIn() && (
+        resource.data.referredUid == request.auth.uid
+        || resource.data.referrerUid == request.auth.uid
+      ));
       allow create: if isValidId(refId)
         && isSignedIn()
         && incoming().id == refId
         && incoming().referredUid == request.auth.uid
         && incoming().referrerCode is string && incoming().referrerCode.size() >= 4 && incoming().referrerCode.size() <= 32
+        && (!('status' in incoming()) || incoming().status == 'registered')
+        && isZeroOrAbsent(incoming(), 'rewardUsd')
         && incoming().createdAt == request.time;
       allow update: if isActiveStaff();
       allow delete: if false;
     }
 
-    // --- Legacy Mercado P2P Collections (Compatibilidade) ---
+    // --- Legacy Mercado P2P Collections (Hardened) ---
     match /p2p_offers/{offerId} {
-      allow get, list: if true;
-      allow create: if isValidId(offerId) && isSignedIn()
+      allow get, list: if isSignedIn();
+      allow create: if isValidId(offerId) && isVerified()
         && incoming().creatorId == request.auth.uid;
-      allow update: if isValidId(offerId) && isSignedIn()
+      allow update: if isValidId(offerId) && isVerified()
         && (existing().creatorId == request.auth.uid || isActiveStaff());
-      allow delete: if isValidId(offerId) && (existing().creatorId == request.auth.uid || isActiveStaff());
+      allow delete: if isValidId(offerId) && isVerified() && (existing().creatorId == request.auth.uid || isSuperAdmin());
     }
 
     match /p2p_orders/{orderId} {
       allow get: if isValidId(orderId) && isSignedIn()
         && (existing().buyerId == request.auth.uid || existing().sellerId == request.auth.uid || isActiveStaff());
-      allow list: if isSignedIn();
-      allow create: if isValidId(orderId) && isSignedIn()
+      allow list: if isActiveStaff() || (isSignedIn() && (resource.data.buyerId == request.auth.uid || resource.data.sellerId == request.auth.uid));
+      allow create: if isValidId(orderId) && isVerified()
         && (incoming().buyerId == request.auth.uid || incoming().sellerId == request.auth.uid);
-      allow update: if isValidId(orderId) && isSignedIn()
+      allow update: if isValidId(orderId) && isVerified()
         && (existing().buyerId == request.auth.uid || existing().sellerId == request.auth.uid || isActiveStaff());
 
       match /messages/{msgId} {
@@ -1623,7 +1578,7 @@ service cloud.firestore {
     }
 
     match /p2p_messages/{msgId} {
-      allow read, write: if isValidId(msgId) && isSignedIn();
+      allow read, write: if isValidId(msgId) && isActiveStaff();
     }
   }
 }

@@ -20,7 +20,12 @@ import { FEATURED_FIAT_CODES, RECEIVE_CRYPTOS, WALLET_PROVIDERS } from '../../li
 import { ISO_CURRENCIES, findCurrency } from '../../lib/isoCurrencies';
 import { CryptoLogo } from '../AssetLogos';
 import { FrozenAccountBanner } from '../FrozenAccountBanner';
-import { getTransakOrderIdFromTx, isTransakTransaction } from '../../lib/safeRecords';
+import {
+  getMoonPayOrderIdFromTx,
+  getTransakOrderIdFromTx,
+  isMoonPayTransaction,
+  isTransakTransaction,
+} from '../../lib/safeRecords';
 import {
   downloadTransactionReceipt,
   formatAOA,
@@ -62,13 +67,15 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate, onBack }) 
   const [txSearch, setTxSearch] = useState('');
   const [verifyingOrderId, setVerifyingOrderId] = useState<string | null>(null);
 
-  const handleVerifyTransakTx = async (tx: (typeof transactions)[number]) => {
-    const orderId = getTransakOrderIdFromTx(tx);
+  const handleVerifyProviderTx = async (tx: (typeof transactions)[number]) => {
+    const isMp = isMoonPayTransaction(tx);
+    const orderId = isMp ? getMoonPayOrderIdFromTx(tx) : getTransakOrderIdFromTx(tx);
     if (!orderId || !user?.uid || verifyingOrderId) return;
     setVerifyingOrderId(orderId);
     try {
       const idToken = await user.getIdToken(true);
-      const resp = await fetch('/api/transak/confirm-order', {
+      const endpoint = isMp ? '/api/moonpay/confirm-order' : '/api/transak/confirm-order';
+      const resp = await fetch(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -83,6 +90,7 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate, onBack }) 
         quarantined?: boolean;
         status?: string;
         transakStatus?: string;
+        moonpayStatus?: string;
         asset?: string;
         amount?: number;
         message?: string;
@@ -104,16 +112,18 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate, onBack }) 
           description: data.message || 'Ordem não concluída. Nenhum crédito efetuado.',
         });
       } else {
+        const providerLabel = isMp ? 'MoonPay' : 'Transak';
+        const remoteStatus = (isMp ? data.moonpayStatus : data.transakStatus) || data.status || 'PENDING';
         pushToast({
           type: 'info',
           title: 'Estado sincronizado',
-          description: data.message || `Estado atual na Transak: ${data.transakStatus || data.status || 'PENDING'}.`,
+          description: data.message || `Estado atual na ${providerLabel}: ${remoteStatus}.`,
         });
       }
     } catch (err) {
       pushToast({
         type: 'error',
-        title: 'Erro ao verificar ordem Transak',
+        title: isMp ? 'Erro ao verificar ordem MoonPay' : 'Erro ao verificar ordem Transak',
         description: err instanceof Error ? err.message : 'Tente novamente dentro de instantes.',
       });
     } finally {
@@ -553,16 +563,22 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate, onBack }) 
                       </td>
                       <td className="py-3 pl-4 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-3">
-                          {isTransakTransaction(tx) &&
-                            Boolean(getTransakOrderIdFromTx(tx)) &&
+                          {(isTransakTransaction(tx) || isMoonPayTransaction(tx)) &&
+                            Boolean(isMoonPayTransaction(tx) ? getMoonPayOrderIdFromTx(tx) : getTransakOrderIdFromTx(tx)) &&
                             (tx.status === 'pending' || tx.status === 'processing' || tx.status === 'under_review') && (
                               <button
                                 type="button"
                                 disabled={verifyingOrderId !== null}
-                                onClick={() => void handleVerifyTransakTx(tx)}
+                                onClick={() => void handleVerifyProviderTx(tx)}
                                 className="inline-flex items-center gap-1 text-xs font-semibold text-sky-400 hover:text-sky-300 hover:underline disabled:opacity-50"
                               >
-                                <RefreshCw className={`w-3.5 h-3.5 ${verifyingOrderId === getTransakOrderIdFromTx(tx) ? 'animate-spin' : ''}`} />
+                                <RefreshCw
+                                  className={`w-3.5 h-3.5 ${
+                                    verifyingOrderId === (isMoonPayTransaction(tx) ? getMoonPayOrderIdFromTx(tx) : getTransakOrderIdFromTx(tx))
+                                      ? 'animate-spin'
+                                      : ''
+                                  }`}
+                                />
                                 Verificar
                               </button>
                             )}

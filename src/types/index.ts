@@ -581,7 +581,9 @@ export interface TransactionRecord {
   provider?: string;
   channel?: string;
   transakStatus?: string;
+  moonpayStatus?: string;
   externalOrderId?: string;
+  externalTransactionId?: string;
   failureReason?: string;
   refundedAfterSettlement?: boolean;
   idempotencyKey: string;

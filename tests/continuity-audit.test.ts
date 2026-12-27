@@ -619,8 +619,15 @@ test('11. Static audit guard checks confirm documented open vulnerabilities', ()
 
   // Verify exact security remediation and remaining tracked findings:
   assert.equal(serverTs.includes("email.includes('admin')"), false);
-  assert.equal(rules.includes('incoming().balanceUsdt >= 0'), true);
-  assert.equal(moonpayWh.includes('balances: { USDT:'), true);
-  assert.equal(moonpayWh.includes('externalCustomerId'), true);
-  assert.equal(/Math\.abs\(.*timestamp/.test(moonpayWh), false);
+  assert.equal(rules.includes('incoming().balanceUsdt >= 0'), false);
+  assert.equal(rules.includes('isSinglePayBalanceCredit'), false);
+  assert.equal(rules.includes('isP2PEscrowConservationLock'), false);
+  assert.equal(rules.includes('hasFinancialStaffPermission()'), true);
+  assert.equal(rules.includes('allow update, delete: if false;'), true);
+  const moonpayCoreTs = fs.readFileSync(path.join(root, 'api/_lib/moonpayCore.ts'), 'utf8');
+  assert.equal(moonpayWh.includes('balances: { USDT:'), false);
+  assert.equal(moonpayWh.includes('verifyMoonPayWebhookSignature'), true);
+  assert.equal(moonpayWh.includes('settleMoonPayOrder'), true);
+  assert.equal(/Math\.abs\(.*timestamp/.test(moonpayCoreTs), true);
+  assert.equal(moonpayCoreTs.includes('externalCustomerId'), true);
 });

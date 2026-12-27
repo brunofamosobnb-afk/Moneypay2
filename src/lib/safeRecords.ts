@@ -63,9 +63,14 @@ export function normalizeTransactionRecord(
   const data = raw || {};
   const id = safeString(data.id, docId).trim() || docId;
   const externalOrderId = typeof data.externalOrderId === 'string' ? data.externalOrderId.trim() : undefined;
+  const isMoonPay =
+    safeString(data.provider).toUpperCase() === 'MOONPAY' ||
+    safeString(data.channel).toUpperCase() === 'MOONPAY_CARD' ||
+    docId.startsWith('moonpay_') ||
+    id.startsWith('moonpay_');
   const reference =
     safeString(data.reference).trim() ||
-    (externalOrderId ? `transak_${externalOrderId}` : '') ||
+    (externalOrderId ? `${isMoonPay ? 'moonpay' : 'transak'}_${externalOrderId}` : '') ||
     id;
 
   return {
@@ -158,3 +163,31 @@ export function getTransakOrderIdFromTx(
   if (id.startsWith('transak_')) return id.slice('transak_'.length).trim();
   return '';
 }
+
+export function isMoonPayTransaction(
+  tx: Partial<Pick<TransactionRecord, 'provider' | 'reference' | 'id' | 'externalOrderId' | 'channel'>>,
+): boolean {
+  const provider = safeString(tx.provider).toUpperCase();
+  const ref = safeString(tx.reference);
+  const id = safeString(tx.id);
+  const channel = safeString(tx.channel).toUpperCase();
+  return (
+    provider === 'MOONPAY' ||
+    channel === 'MOONPAY_CARD' ||
+    ref.startsWith('moonpay_') ||
+    id.startsWith('moonpay_')
+  );
+}
+
+export function getMoonPayOrderIdFromTx(
+  tx: Partial<Pick<TransactionRecord, 'externalOrderId' | 'reference' | 'id'>>,
+): string {
+  const ext = safeString(tx.externalOrderId).trim();
+  if (ext) return ext;
+  const ref = safeString(tx.reference).trim();
+  if (ref.startsWith('moonpay_')) return ref.slice('moonpay_'.length).trim();
+  const id = safeString(tx.id).trim();
+  if (id.startsWith('moonpay_')) return id.slice('moonpay_'.length).trim();
+  return '';
+}
+

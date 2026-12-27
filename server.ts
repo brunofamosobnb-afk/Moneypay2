@@ -97,6 +97,28 @@ import {
   transakOutboundFetch,
 } from './api/_lib/transakTransport.js';
 import {
+  buildSignedMoonPayWidgetUrl,
+  createMoonPayApiClient,
+  extractAuthorizedMoonPayWallets,
+  MOONPAY_ALLOWED_PAYMENT_METHODS,
+  MOONPAY_NETWORK_DISPLAY_CODE,
+  MOONPAY_NETWORK_LABEL,
+  normalizeMoonPayAsset,
+  normalizeMoonPayFiat,
+  normalizeMoonPayNetwork,
+  normalizeMoonPayOrder,
+  reconcileMoonPayOrders,
+  resolveMoonPayCurrencyCode,
+  settleMoonPayOrder,
+  validateMoonPayConfig,
+  verifyMoonPaySignUrlRequest,
+  verifyMoonPayWebhookSignature,
+  type AuthorizedMoonPayNetwork,
+  type AuthorizedMoonPayWallets,
+  type MoonPayDbAdapter,
+  type MoonPayPaymentMethod,
+} from './api/_lib/moonpayCore.js';
+import {
   canManageAdminTarget,
   canResolveP2PDispute,
   canViewAllP2POrders,
@@ -3995,100 +4017,341 @@ app.post('/api/notifications/send-admin-email', requireFirebaseAuth, async (req:
   }
 });
 
-// POST /api/moonpay/create-url - Generate signed MoonPay widget URL for authenticated user
-app.post('/api/moonpay/create-url', requireFirebaseAuth, (req: Request, res: Response) => {
+// =========================================================================
+// MOONPAY ON-RAMP INTEGRATION (Hardened: signed URL, V2 anti-replay, atomic ledger)
+// =========================================================================
+
+async function fetchPlatformWalletsForMoonPay(
+  authHeader: string,
+  projectId: string,
+  databaseId: string,
+): Promise<AuthorizedMoonPayWallets> {
+  const finalProjectId = projectId || DEFAULT_CLIENT_PROJECT_ID;
+  const finalDatabaseId = databaseId || resolveFirestoreDatabaseForProject(finalProjectId);
+
   try {
-    const authUser = (req as Request & { authUser?: { uid: string; email?: string } }).authUser;
-    const uid = authUser?.uid || '';
-    if (!uid) {
-      res.status(401).json({ error: 'Autenticação obrigatória com sessão Firebase verificada.' });
+    const restUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      finalProjectId,
+    )}/databases/${encodeURIComponent(finalDatabaseId)}/documents/platformSettings/wallets`;
+    const docRes = await fetch(restUrl, {
+      headers: { Authorization: authHeader },
+    });
+    if (docRes.ok) {
+      const docJson = (await docRes.json().catch(() => ({}))) as { fields?: Record<string, any> };
+      const fields = docJson.fields || {};
+      const netFields = fields.networkAddresses?.mapValue?.fields || {};
+      const cryptoFields = fields.cryptoAddresses?.mapValue?.fields || {};
+      const plainDoc = {
+        polygonAddress: fields.polygonAddress?.stringValue,
+        bep20Address: fields.bep20Address?.stringValue,
+        trc20Address: fields.trc20Address?.stringValue,
+        networkAddresses: {
+          polygon: netFields.polygon?.stringValue || netFields.POLYGON?.stringValue || netFields.matic?.stringValue || netFields.MATIC?.stringValue,
+          bsc: netFields.bsc?.stringValue || netFields.BSC?.stringValue || netFields.bep20?.stringValue || netFields.BEP20?.stringValue,
+          trc20: netFields.trc20?.stringValue || netFields.TRC20?.stringValue || netFields.tron?.stringValue || netFields.TRON?.stringValue || netFields.trx?.stringValue,
+        },
+        cryptoAddresses: {
+          Polygon: cryptoFields.Polygon?.stringValue || cryptoFields.POLYGON?.stringValue,
+          BEP20: cryptoFields.BEP20?.stringValue || cryptoFields.BSC?.stringValue,
+          TRC20: cryptoFields.TRC20?.stringValue || cryptoFields.TRON?.stringValue,
+        },
+      };
+      return extractAuthorizedMoonPayWallets(plainDoc, process.env);
+    }
+  } catch {
+    // Continue to optional Admin SDK fallback
+  }
+
+  if (process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
+    try {
+      const { adminDb } = await getTransakAdminFirestore(finalProjectId, finalDatabaseId, `moonpay-wallets-${finalProjectId}`);
+      const snap = await adminDb.collection('platformSettings').doc('wallets').get();
+      if (snap.exists) {
+        return extractAuthorizedMoonPayWallets(snap.data() as Record<string, any>, process.env);
+      }
+    } catch {
+      // Fall back to explicit env vars only (zero hardcoded wallets)
+    }
+  }
+
+  return extractAuthorizedMoonPayWallets(undefined, process.env);
+}
+
+// POST /api/moonpay/options - Real-time compatibility & quote check (strictly verified against MoonPay /v3/currencies)
+app.post('/api/moonpay/options', requireFirebaseAuth, async (req: Request, res: Response) => {
+  const reqId = `mp_opt_${crypto.randomBytes(6).toString('hex')}`;
+  try {
+    const authUser = (req as Request & { authUser?: { uid: string; email?: string; projectId?: string } }).authUser;
+    if (!authUser?.uid) {
+      res.status(401).json({ ok: false, requestId: reqId, error: 'Autenticação obrigatória.' });
       return;
     }
 
-    const {
-      externalCustomerId,
-      uid: bodyUid,
-    } = req.body || {};
-
-    const requestedUid = String(externalCustomerId || bodyUid || '').trim();
-    if (requestedUid && requestedUid !== uid) {
-      res.status(403).json({ error: 'Identificador de utilizador incompatível com a sessão autenticada.' });
-      return;
-    }
-
-    const cleanEnv = (val?: string) => (val || '').replace(/['"]/g, '').trim();
-    const apiKey = cleanEnv(process.env.VITE_MOONPAY_API_KEY);
-    const secretKey = cleanEnv(process.env.MOONPAY_SECRET_KEY);
-    if (!apiKey) {
-      res.status(500).json({
-        error: 'Credencial VITE_MOONPAY_API_KEY não configurada no servidor.',
+    const cfgResult = validateMoonPayConfig(process.env);
+    const rawEnv = String(process.env.VITE_MOONPAY_ENV || 'SANDBOX').trim().toUpperCase() === 'PRODUCTION' ? 'PRODUCTION' : 'SANDBOX';
+    if (!cfgResult.ok || !cfgResult.config) {
+      res.status(200).json({
+        ok: true,
+        requestId: reqId,
+        environment: rawEnv,
+        configured: false,
+        configCode: cfgResult.code,
+        liveAvailable: false,
+        supportedNetworks: [],
+        availablePaymentMethods: [],
+        quote: null,
+        providerError: cfgResult.error || 'MoonPay ainda não configurada no servidor.',
       });
       return;
     }
-    if (!secretKey) {
-      res.status(500).json({
-        error: 'MOONPAY_SECRET_KEY não configurada no servidor.',
-      });
-      return;
+
+    const cfg = cfgResult.config;
+    const asset = normalizeMoonPayAsset(req.body?.asset || req.body?.cryptoCurrencyCode) || 'USDT';
+    const fiat = normalizeMoonPayFiat(req.body?.fiatCurrency || req.body?.baseCurrencyCode) || 'EUR';
+    const requestedNetwork = normalizeMoonPayNetwork(req.body?.network);
+    const requestedAmount = Number(req.body?.fiatAmount ?? req.body?.baseCurrencyAmount ?? 50);
+    const fiatAmount = Number.isFinite(requestedAmount) && requestedAmount > 0 ? Number(requestedAmount.toFixed(2)) : 50;
+    const rawPm = String(req.body?.paymentMethod || 'credit_debit_card').trim().toLowerCase() as MoonPayPaymentMethod;
+    const paymentMethod: MoonPayPaymentMethod = MOONPAY_ALLOWED_PAYMENT_METHODS.includes(rawPm)
+      ? rawPm
+      : 'credit_debit_card';
+
+    const authHeader = String(req.headers.authorization || '');
+    const projectId = authUser.projectId || DEFAULT_CLIENT_PROJECT_ID;
+    const databaseId = resolveFirestoreDatabaseForProject(projectId);
+    const wallets = await fetchPlatformWalletsForMoonPay(authHeader, projectId, databaseId);
+
+    const client = createMoonPayApiClient({ config: cfg });
+    const currenciesRes = await client.fetchCurrencies();
+
+    const candidateNetworks: AuthorizedMoonPayNetwork[] = ['polygon', 'bsc', 'tron'];
+    const supportedNetworks: Array<{
+      network: AuthorizedMoonPayNetwork;
+      code: string;
+      label: string;
+      currencyCode: string;
+      walletConfigured: boolean;
+      providerEnabled: boolean;
+      minBuyAmount?: number;
+      maxBuyAmount?: number;
+    }> = [];
+
+    for (const net of candidateNetworks) {
+      const currencyCode = resolveMoonPayCurrencyCode(asset, net);
+      if (!currencyCode) continue;
+      const walletConfigured = Boolean(wallets[net]);
+      const descriptor = currenciesRes.ok
+        ? currenciesRes.data?.find((c) => c.code === currencyCode)
+        : undefined;
+      const providerEnabled = Boolean(
+        descriptor &&
+          !descriptor.isSuspended &&
+          (cfg.isProduction ? descriptor.supportsLiveMode : descriptor.supportsTestMode),
+      );
+      if (walletConfigured && (!currenciesRes.ok || providerEnabled)) {
+        supportedNetworks.push({
+          network: net,
+          code: MOONPAY_NETWORK_DISPLAY_CODE[net],
+          label: MOONPAY_NETWORK_LABEL[net],
+          currencyCode,
+          walletConfigured,
+          providerEnabled,
+          minBuyAmount: descriptor?.minBuyAmount,
+          maxBuyAmount: descriptor?.maxBuyAmount,
+        });
+      }
     }
 
-    const rawEnv = cleanEnv(process.env.VITE_MOONPAY_ENV) || 'SANDBOX';
-    const isSandbox = rawEnv.toUpperCase() === 'SANDBOX';
+    const activeNet =
+      (requestedNetwork && supportedNetworks.find((n) => n.network === requestedNetwork)) ||
+      supportedNetworks[0] ||
+      null;
 
-    if (apiKey.startsWith('sk_') || apiKey.startsWith('wk_')) {
-      res.status(500).json({
-        error: 'VITE_MOONPAY_API_KEY deve ser a Publishable Key (pk_test_... ou pk_live_...).',
+    let quote = null;
+    let quoteHttpStatus: number | null = null;
+    let providerError: string | null = currenciesRes.ok ? null : currenciesRes.error || 'Erro ao consultar moedas MoonPay.';
+
+    if (activeNet && currenciesRes.ok && activeNet.providerEnabled) {
+      const qRes = await client.fetchBuyQuote({
+        currencyCode: activeNet.currencyCode,
+        baseCurrencyCode: fiat,
+        baseCurrencyAmount: fiatAmount,
+        paymentMethod,
       });
-      return;
-    }
-    if (secretKey.startsWith('wk_')) {
-      res.status(500).json({
-        error: 'MOONPAY_SECRET_KEY contém uma Webhook Key (wk_...). Use a Secret Key (sk_test_... ou sk_live_...).',
-      });
-      return;
-    }
-    if (
-      (isSandbox && apiKey.startsWith('pk_live_')) ||
-      (!isSandbox && apiKey.startsWith('pk_test_'))
-    ) {
-      res.status(500).json({
-        error: `VITE_MOONPAY_ENV (${rawEnv}) não corresponde ao prefixo da VITE_MOONPAY_API_KEY (${apiKey.slice(0, 8)}...).`,
-      });
-      return;
+      quoteHttpStatus = qRes.status;
+      if (qRes.ok && qRes.data) {
+        quote = qRes.data;
+      } else {
+        providerError = qRes.error || 'Cotação MoonPay indisponível.';
+      }
+    } else if (!activeNet && !providerError) {
+      providerError = `Nenhuma carteira de custódia autorizada configurada para ${asset} na MoonPay.`;
     }
 
-    const baseUrl = isSandbox ? 'https://buy-sandbox.moonpay.com/' : 'https://buy.moonpay.com/';
-    const query = `?apiKey=${encodeURIComponent(apiKey)}&defaultCurrencyCode=usdt_trx`;
-    const signature = crypto
-      .createHmac('sha256', secretKey)
-      .update(query)
-      .digest('base64');
-    const finalUrl = `${baseUrl}${query}&signature=${encodeURIComponent(signature)}`;
-
-    const treasuryWallets = {
-      TRC20: cleanEnv(process.env.MOONPAY_WALLET_USDT_TRX) || 'TTEqC77hENdo3gQ9kZMW3z2oA3iYaWCqv2',
-      BEP20: cleanEnv(process.env.MOONPAY_WALLET_USDT_BSC) || '0xee7ba2c6540e126a1a4de3b7558f621052d89b60',
-    };
+    const availablePaymentMethods: MoonPayPaymentMethod[] = [];
+    if (currenciesRes.ok && activeNet?.providerEnabled) {
+      availablePaymentMethods.push('credit_debit_card');
+      if (fiat === 'EUR') availablePaymentMethods.push('sepa_bank_transfer');
+      availablePaymentMethods.push('apple_pay');
+    }
 
     res.status(200).json({
-      url: finalUrl,
-      environment: isSandbox ? 'SANDBOX' : 'PRODUCTION',
-      defaultCurrencyCode: 'usdt_trx',
-      treasuryWallets,
+      ok: true,
+      requestId: reqId,
+      environment: cfg.environment,
+      configured: true,
+      liveAvailable: Boolean(currenciesRes.ok && activeNet?.providerEnabled),
+      currenciesHttpStatus: currenciesRes.status,
+      quoteHttpStatus,
+      supportedNetworks,
+      selectedNetwork: activeNet?.network || null,
+      selectedCurrencyCode: activeNet?.currencyCode || null,
+      availablePaymentMethods,
+      quote,
+      providerError,
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Erro interno ao consultar opções MoonPay.';
+    console.error('[MOONPAY_OPTIONS] Erro inesperado:', message);
+    res.status(500).json({ ok: false, requestId: reqId, error: message });
+  }
+});
+
+// POST /api/moonpay/create-url - Generate official signed MoonPay checkout URL with full binding params
+app.post('/api/moonpay/create-url', requireFirebaseAuth, async (req: Request, res: Response) => {
+  const reqId = `mp_url_${crypto.randomBytes(6).toString('hex')}`;
+  try {
+    const authUser = (req as Request & { authUser?: { uid: string; email?: string; projectId?: string } }).authUser;
+    const uid = authUser?.uid || '';
+    if (!uid) {
+      res.status(401).json({ ok: false, requestId: reqId, error: 'Autenticação obrigatória com sessão Firebase verificada.' });
+      return;
+    }
+
+    const requestedUid = String(req.body?.externalCustomerId || req.body?.uid || '').trim();
+    if (requestedUid && requestedUid !== uid) {
+      res.status(403).json({ ok: false, requestId: reqId, error: 'Identificador de utilizador incompatível com a sessão autenticada.' });
+      return;
+    }
+
+    const cfgResult = validateMoonPayConfig(process.env);
+    if (!cfgResult.ok || !cfgResult.config) {
+      res.status(500).json({
+        ok: false,
+        requestId: reqId,
+        code: cfgResult.code,
+        error: cfgResult.error || 'Credenciais MoonPay inválidas ou não configuradas.',
+      });
+      return;
+    }
+    const cfg = cfgResult.config;
+
+    const asset = normalizeMoonPayAsset(req.body?.asset || req.body?.cryptoCurrencyCode);
+    const network = normalizeMoonPayNetwork(req.body?.network);
+    const fiat = normalizeMoonPayFiat(req.body?.fiatCurrency || req.body?.baseCurrencyCode);
+    const fiatAmount = Number(req.body?.fiatAmount ?? req.body?.baseCurrencyAmount ?? 0);
+    const rawPm = String(req.body?.paymentMethod || 'credit_debit_card').trim().toLowerCase() as MoonPayPaymentMethod;
+    const paymentMethod: MoonPayPaymentMethod = MOONPAY_ALLOWED_PAYMENT_METHODS.includes(rawPm)
+      ? rawPm
+      : 'credit_debit_card';
+
+    if (!asset) {
+      res.status(400).json({ ok: false, requestId: reqId, error: 'Ativo inválido. Permitidos na MoonPay: USDT ou USDC.' });
+      return;
+    }
+    if (!network) {
+      res.status(400).json({ ok: false, requestId: reqId, error: 'Rede inválida. Permitidas: polygon, bsc (BEP20) ou tron (TRC20).' });
+      return;
+    }
+    if (!fiat) {
+      res.status(400).json({ ok: false, requestId: reqId, error: 'Moeda fiduciária inválida. Permitidas: EUR ou USD.' });
+      return;
+    }
+    if (!Number.isFinite(fiatAmount) || fiatAmount < 20 || fiatAmount > 50000) {
+      res.status(400).json({ ok: false, requestId: reqId, error: 'Montante fora dos limites permitidos (20 a 50.000).' });
+      return;
+    }
+
+    const currencyCode = resolveMoonPayCurrencyCode(asset, network);
+    if (!currencyCode) {
+      res.status(400).json({
+        ok: false,
+        requestId: reqId,
+        error: `A combinação ${asset} na rede ${MOONPAY_NETWORK_LABEL[network]} não é suportada na MoonPay.`,
+      });
+      return;
+    }
+
+    const authHeader = String(req.headers.authorization || '');
+    const projectId = authUser?.projectId || DEFAULT_CLIENT_PROJECT_ID;
+    const databaseId = resolveFirestoreDatabaseForProject(projectId);
+    const wallets = await fetchPlatformWalletsForMoonPay(authHeader, projectId, databaseId);
+    const destinationWallet = wallets[network];
+
+    if (!destinationWallet) {
+      res.status(409).json({
+        ok: false,
+        requestId: reqId,
+        error: `Nenhuma carteira de custódia autorizada configurada para ${MOONPAY_NETWORK_LABEL[network]}. Por segurança, nenhum endereço fixo é utilizado como fallback.`,
+      });
+      return;
+    }
+
+    // Fail-closed availability check against official /v3/currencies
+    const client = createMoonPayApiClient({ config: cfg });
+    const currenciesRes = await client.fetchCurrencies();
+    if (currenciesRes.ok && currenciesRes.data) {
+      const desc = currenciesRes.data.find((c) => c.code === currencyCode);
+      const enabled = Boolean(
+        desc && !desc.isSuspended && (cfg.isProduction ? desc.supportsLiveMode : desc.supportsTestMode),
+      );
+      if (!enabled) {
+        res.status(409).json({
+          ok: false,
+          requestId: reqId,
+          error: `O ativo ${asset} (${MOONPAY_NETWORK_LABEL[network]} · ${currencyCode}) não está habilitado pela MoonPay no ambiente ${cfg.environment}.`,
+        });
+        return;
+      }
+    }
+
+    const externalTransactionId = `mp_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
+    const email = String(req.body?.email || authUser?.email || '').trim();
+    const signed = buildSignedMoonPayWidgetUrl({
+      config: cfg,
+      currencyCode,
+      baseCurrencyCode: fiat,
+      baseCurrencyAmount: fiatAmount,
+      walletAddress: destinationWallet,
+      externalCustomerId: uid,
+      externalTransactionId,
+      email: email || undefined,
+      paymentMethod,
+    });
+
+    res.status(200).json({
+      ok: true,
+      requestId: reqId,
+      url: signed.url,
+      environment: cfg.environment,
+      currencyCode,
+      asset,
+      network,
+      networkCode: MOONPAY_NETWORK_DISPLAY_CODE[network],
+      fiatCurrency: fiat,
+      fiatAmount,
+      paymentMethod,
+      walletAddress: destinationWallet,
+      externalTransactionId,
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Erro interno ao gerar URL da MoonPay.';
     console.error('[MOONPAY_CREATE_URL] Erro inesperado:', message);
-    res.status(500).json({ error: message });
+    res.status(500).json({ ok: false, requestId: reqId, error: message });
   }
 });
 
-// POST /api/moonpay/sign-url - Sign official @moonpay/moonpay-react SDK URLs over parsed.search (raw Base64)
-const MOONPAY_SIGN_ALLOWED_ORIGINS = new Set([
-  'https://buy.moonpay.com',
-  'https://buy-sandbox.moonpay.com',
-]);
-
+// POST /api/moonpay/sign-url - Sign official @moonpay/moonpay-react URLs with strict env + uid verification
 app.post('/api/moonpay/sign-url', requireFirebaseAuth, (req: Request, res: Response) => {
   try {
     const authUser = (req as Request & { authUser?: { uid: string; email?: string } }).authUser;
@@ -4103,57 +4366,23 @@ app.post('/api/moonpay/sign-url', requireFirebaseAuth, (req: Request, res: Respo
       return;
     }
 
-    let parsed: URL;
-    try {
-      parsed = new URL(rawUrl.trim());
-    } catch {
-      res.status(400).json({ error: 'Formato de URL inválido.' });
+    const cfgResult = validateMoonPayConfig(process.env);
+    if (!cfgResult.ok || !cfgResult.config) {
+      res.status(500).json({ error: cfgResult.error || 'Configuração MoonPay inválida no servidor.' });
       return;
     }
 
-    if (parsed.protocol !== 'https:' || !MOONPAY_SIGN_ALLOWED_ORIGINS.has(parsed.origin)) {
-      res.status(400).json({ error: 'Origem da URL não permitida para assinatura MoonPay.' });
-      return;
-    }
-
-    if (!parsed.search || !parsed.search.startsWith('?')) {
-      res.status(400).json({ error: 'Query string da URL em falta para assinatura.' });
-      return;
-    }
-
-    const cleanEnv = (val?: string) => (val || '').replace(/['"]/g, '').trim();
-    const secretKey = cleanEnv(process.env.MOONPAY_SECRET_KEY);
-    const configuredApiKey = cleanEnv(process.env.VITE_MOONPAY_API_KEY);
-
-    if (!secretKey) {
-      console.error('[MOONPAY_SIGN_URL] MOONPAY_SECRET_KEY ausente no servidor.');
-      res.status(500).json({ error: 'MOONPAY_SECRET_KEY não configurada no servidor.' });
-      return;
-    }
-    if (secretKey.startsWith('wk_')) {
-      res.status(500).json({
-        error: 'MOONPAY_SECRET_KEY contém uma Webhook Key (wk_...). Use a Secret Key (sk_test_... ou sk_live_...).',
-      });
-      return;
-    }
-
-    const urlApiKey = parsed.searchParams.get('apiKey')?.trim();
-    if (configuredApiKey && urlApiKey && urlApiKey !== configuredApiKey) {
-      res.status(403).json({ error: 'apiKey da URL incompatível com a configuração da plataforma.' });
-      return;
-    }
-
-    const signature = crypto
-      .createHmac('sha256', secretKey)
-      .update(parsed.search)
-      .digest('base64');
-
-    console.log('[MOONPAY_SIGN_URL] Assinado com sucesso', {
-      origin: parsed.origin,
-      params: Array.from(parsed.searchParams.keys()),
+    const verified = verifyMoonPaySignUrlRequest({
+      rawUrl,
+      config: cfgResult.config,
+      callerUid: authUser.uid,
     });
+    if (!verified.ok) {
+      res.status(verified.status).json({ error: verified.error });
+      return;
+    }
 
-    res.status(200).json({ signature });
+    res.status(200).json({ signature: verified.signature });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Erro interno ao assinar URL da MoonPay.';
     console.error('[MOONPAY_SIGN_URL] Erro inesperado:', message);
@@ -4161,48 +4390,193 @@ app.post('/api/moonpay/sign-url', requireFirebaseAuth, (req: Request, res: Respo
   }
 });
 
-// POST /api/webhooks/moonpay - Signed MoonPay webhook receiver (rawBody HMAC-SHA256)
-app.post('/api/webhooks/moonpay', async (req: RawBodyRequest, res: Response) => {
+// POST /api/moonpay/confirm-order - Server-side verification & idempotent settlement for authenticated user
+app.post('/api/moonpay/confirm-order', requireFirebaseAuth, async (req: Request, res: Response) => {
+  const reqId = `mp_cfm_${crypto.randomBytes(6).toString('hex')}`;
   try {
-    const webhookKey = process.env.MOONPAY_WEBHOOK_KEY?.trim();
-    if (!webhookKey) {
-      console.error('[MOONPAY_WEBHOOK] MOONPAY_WEBHOOK_KEY ausente no servidor.');
-      res.status(500).json({ error: 'MOONPAY_WEBHOOK_KEY ausente.' });
+    const authUser = (req as Request & { authUser?: { uid: string; email?: string; projectId?: string } }).authUser;
+    if (!authUser?.uid) {
+      res.status(401).json({ ok: false, requestId: reqId, error: 'Autenticação obrigatória.' });
       return;
     }
 
-    const rawBody = req.rawBody
-      ? req.rawBody.toString('utf8')
-      : JSON.stringify(req.body || {});
+    const cfgResult = validateMoonPayConfig(process.env);
+    if (!cfgResult.ok || !cfgResult.config) {
+      res.status(500).json({ ok: false, requestId: reqId, error: cfgResult.error || 'MoonPay não configurada.' });
+      return;
+    }
+
+    const orderId = String(req.body?.orderId || req.body?.transactionId || '').trim();
+    const externalTransactionId = String(req.body?.externalTransactionId || '').trim();
+    if (!orderId && !externalTransactionId) {
+      res.status(400).json({ ok: false, requestId: reqId, error: 'Informe orderId ou externalTransactionId.' });
+      return;
+    }
+
+    const client = createMoonPayApiClient({ config: cfgResult.config });
+    const fetchRes = orderId
+      ? await client.fetchTransactionById(orderId)
+      : await client.fetchTransactionByExternalId(externalTransactionId);
+
+    if (!fetchRes.ok || !fetchRes.data) {
+      res.status(fetchRes.status >= 400 && fetchRes.status < 600 ? fetchRes.status : 502).json({
+        ok: false,
+        requestId: reqId,
+        error: fetchRes.error || 'Não foi possível consultar a ordem na API oficial da MoonPay.',
+      });
+      return;
+    }
+
+    if (!process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
+      res.status(500).json({ ok: false, requestId: reqId, error: 'FIREBASE_SERVICE_ACCOUNT_JSON não configurado no servidor.' });
+      return;
+    }
+
+    const projectId = authUser.projectId || DEFAULT_CLIENT_PROJECT_ID;
+    const databaseId = resolveFirestoreDatabaseForProject(projectId);
+    const { adminDb, FieldValue, Timestamp } = await getTransakAdminFirestore(
+      projectId,
+      databaseId,
+      'moonpay-confirm-order',
+    );
+
+    const authHeader = String(req.headers.authorization || '');
+    const wallets = await fetchPlatformWalletsForMoonPay(authHeader, projectId, databaseId);
+
+    const result = await settleMoonPayOrder(
+      {
+        db: adminDb as unknown as MoonPayDbAdapter,
+        fieldValue: {
+          increment: (n: number) => FieldValue.increment(n),
+          serverTimestamp: () => FieldValue.serverTimestamp(),
+        },
+        timestampFromMillis: (ms: number) => Timestamp.fromMillis(ms),
+        isProduction: cfgResult.config.isProduction,
+      },
+      {
+        order: fetchRes.data,
+        source: 'confirm_order',
+        requireOwnerUid: authUser.uid,
+        authorizedWalletsOverride: wallets,
+      },
+    );
+
+    if (result.ok && result.credited && !result.alreadyProcessed && result.recipientEmail) {
+      const emailPayload = result.quarantined
+        ? quarantineAlertEmail({
+            userName: result.recipientName || 'Cliente',
+            amount: result.amount,
+            currency: result.asset,
+            reason: `Depósito por cartão MoonPay ($${result.fiatAmountUsd}) >= limite preventivo ($${result.appliedThresholdUsd}) · Quarentena de ${result.appliedQuarantineHours}h.`,
+          })
+        : depositConfirmedEmail({
+            userName: result.recipientName || 'Cliente',
+            amount: result.amount,
+            currency: result.asset,
+            txId: `moonpay_${result.orderId}`,
+          });
+      await sendTransactionalEmail({
+        to: result.recipientEmail,
+        subject: emailPayload.subject,
+        html: emailPayload.html,
+      }).catch(() => undefined);
+    }
+
+    res.status(result.httpStatus).json({ ...result, requestId: reqId });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Erro interno ao confirmar ordem MoonPay.';
+    console.error('[MOONPAY_CONFIRM_ORDER] Erro inesperado:', message);
+    res.status(500).json({ ok: false, requestId: reqId, error: message });
+  }
+});
+
+// GET/POST /api/moonpay/reconcile - Admin or CRON reconciliation job across MoonPay API & Firestore
+app.all('/api/moonpay/reconcile', async (req: Request, res: Response) => {
+  if (req.method !== 'GET' && req.method !== 'POST') {
+    res.status(405).json({ ok: false, error: 'Method not allowed' });
+    return;
+  }
+
+  const authHeader = String(req.headers.authorization || '');
+  const isCron = isValidCronBearerHeader(authHeader);
+  let targetProjectId =
+    process.env.FIREBASE_PROJECT_ID?.trim() ||
+    process.env.VITE_FIREBASE_PROJECT_ID?.trim() ||
+    DEFAULT_CLIENT_PROJECT_ID;
+
+  if (!isCron) {
+    const principal = await resolvePrincipalForRequest(req);
+    if (!principal) {
+      res.status(401).json({ ok: false, error: 'Autenticação obrigatória.' });
+      return;
+    }
+    targetProjectId = principal.projectId || targetProjectId;
+    if (!hasAnyPermission(principal, ['view_reports', 'manage_deposits', 'view_ledger'])) {
+      res.status(403).json({ ok: false, error: 'Acesso reservado a administradores autorizados.' });
+      return;
+    }
+  }
+
+  const cfgResult = validateMoonPayConfig(process.env);
+  if (!cfgResult.ok || !cfgResult.config) {
+    res.status(500).json({ ok: false, error: cfgResult.error || 'Credenciais MoonPay não configuradas.' });
+    return;
+  }
+
+  if (!process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
+    res.status(500).json({ ok: false, error: 'FIREBASE_SERVICE_ACCOUNT_JSON não configurado no servidor.' });
+    return;
+  }
+
+  try {
+    const queryAutoSettle = typeof req.query?.autoSettle === 'string' ? req.query.autoSettle.toLowerCase() : '';
+    const autoSettle = isCron
+      ? queryAutoSettle !== 'false'
+      : (req.method === 'POST' && Boolean(req.body?.autoSettle)) ||
+        (req.method === 'GET' && queryAutoSettle === 'true');
+    const databaseId = resolveFirestoreDatabaseForProject(targetProjectId);
+    const { adminDb, FieldValue, Timestamp } = await getTransakAdminFirestore(
+      targetProjectId,
+      databaseId,
+      'moonpay-reconcile',
+    );
+
+    const client = createMoonPayApiClient({ config: cfgResult.config });
+    const report = await reconcileMoonPayOrders({
+      db: adminDb as unknown as MoonPayDbAdapter,
+      fieldValue: {
+        increment: (n: number) => FieldValue.increment(n),
+        serverTimestamp: () => FieldValue.serverTimestamp(),
+      },
+      timestampFromMillis: (ms: number) => Timestamp.fromMillis(ms),
+      isProduction: cfgResult.config.isProduction,
+      moonpayClient: client,
+      autoSettle,
+    });
+
+    res.status(report.ok ? 200 : 502).json(report);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Erro interno na reconciliação MoonPay.';
+    console.error('[MOONPAY_RECONCILE] Erro inesperado:', message);
+    res.status(500).json({ ok: false, error: message });
+  }
+});
+
+// POST /api/webhooks/moonpay - Signed MoonPay webhook receiver (rawBody HMAC-SHA256 + anti-replay + atomic ledger)
+app.post('/api/webhooks/moonpay', async (req: RawBodyRequest, res: Response) => {
+  try {
+    const webhookKey = String(process.env.MOONPAY_WEBHOOK_KEY || '').trim();
+    const rawBody = req.rawBody ? req.rawBody.toString('utf8') : JSON.stringify(req.body || {});
     const headerVal = req.headers['moonpay-signature-v2'];
     const signatureHeader = Array.isArray(headerVal) ? headerVal[0] || '' : String(headerVal || '');
 
-    const parts = signatureHeader.split(',').map((item) => item.trim());
-    let timestamp = '';
-    let signatureHex = '';
-    for (const part of parts) {
-      const eqIdx = part.indexOf('=');
-      if (eqIdx === -1) continue;
-      const k = part.slice(0, eqIdx).trim();
-      const v = part.slice(eqIdx + 1).trim();
-      if (k === 't') timestamp = v;
-      if (k === 's') signatureHex = v;
-    }
-
-    if (!timestamp || !signatureHex || !/^\d+$/.test(timestamp) || !/^[a-fA-F0-9]+$/.test(signatureHex)) {
-      res.status(401).json({ error: 'Cabeçalho Moonpay-Signature-V2 ausente ou inválido.' });
-      return;
-    }
-
-    const expectedHex = crypto
-      .createHmac('sha256', webhookKey)
-      .update(`${timestamp}.${rawBody}`, 'utf8')
-      .digest('hex');
-    const expectedBuf = Buffer.from(expectedHex, 'hex');
-    const providedBuf = Buffer.from(signatureHex, 'hex');
-    if (expectedBuf.length !== providedBuf.length || !crypto.timingSafeEqual(expectedBuf, providedBuf)) {
-      console.error('[MOONPAY_WEBHOOK] Assinatura Moonpay-Signature-V2 inválida.');
-      res.status(401).json({ error: 'Assinatura MoonPay inválida.' });
+    const sigCheck = verifyMoonPayWebhookSignature({
+      signatureHeader,
+      rawBody,
+      webhookKey,
+    });
+    if (!sigCheck.ok) {
+      res.status(sigCheck.status).json({ error: sigCheck.error, code: sigCheck.code });
       return;
     }
 
@@ -4215,22 +4589,15 @@ app.post('/api/webhooks/moonpay', async (req: RawBodyRequest, res: Response) => 
     }
 
     const eventType = String(payload?.type || '').trim();
-    const data = payload?.data || {};
-    const status = String(data?.status || '').trim().toLowerCase();
-
-    if (eventType !== 'transaction_updated' || status !== 'completed') {
-      res.status(200).json({ received: true, ignored: `${eventType}:${status}` });
+    const supportedEvents = new Set(['transaction_created', 'transaction_updated', 'transaction_failed']);
+    if (!supportedEvents.has(eventType)) {
+      res.status(200).json({ received: true, ignored: eventType });
       return;
     }
 
-    const orderId = String(data?.id || '').trim();
-    const externalUid = String(data?.externalCustomerId || '').trim();
-    const buyerEmail = String(data?.customer?.email || data?.email || '').trim();
-    const cryptoAmount = Number(data?.quoteCurrencyAmount || 0);
-    const fiatAmountUsd = Number(data?.baseCurrencyAmount || 0);
-
-    if (!orderId || (!externalUid && !buyerEmail) || !Number.isFinite(cryptoAmount) || cryptoAmount <= 0) {
-      res.status(400).json({ error: 'Dados da transação incompletos.' });
+    const order = normalizeMoonPayOrder(payload);
+    if (!order.id) {
+      res.status(400).json({ error: 'Identificador da transação MoonPay em falta.' });
       return;
     }
 
@@ -4238,181 +4605,82 @@ app.post('/api/webhooks/moonpay', async (req: RawBodyRequest, res: Response) => 
       throw new Error('FIREBASE_SERVICE_ACCOUNT_JSON não configurado no servidor.');
     }
 
-    const { cert, getApps, initializeApp } = await import('firebase-admin/app');
-    const { FieldValue, getFirestore, Timestamp } = await import('firebase-admin/firestore');
-    const appName = 'moonpay-webhook-admin';
-    const existingApp = getApps().find((a) => a.name === appName);
-    const adminApp =
-      existingApp ||
-      initializeApp(
-        { credential: cert(JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_JSON)) },
-        appName,
-      );
-    const databaseId = process.env.FIREBASE_DATABASE_ID?.trim() || firebaseDatabaseId;
-    const db =
-      databaseId && databaseId !== '(default)' ? getFirestore(adminApp, databaseId) : getFirestore(adminApp);
+    const targetProjectId =
+      process.env.FIREBASE_PROJECT_ID?.trim() ||
+      process.env.VITE_FIREBASE_PROJECT_ID?.trim() ||
+      DEFAULT_CLIENT_PROJECT_ID;
+    const databaseId = resolveFirestoreDatabaseForProject(targetProjectId);
+    const { adminDb, FieldValue, Timestamp } = await getTransakAdminFirestore(
+      targetProjectId,
+      databaseId,
+      'moonpay-webhook-admin',
+    );
 
-    let uid = externalUid;
-    if (!uid && buyerEmail) {
-      const exactSnap = await db.collection('users').where('email', '==', buyerEmail).limit(1).get();
+    // Resolve email fallback to UID only when externalCustomerId is missing
+    if (!order.externalCustomerId && order.email) {
+      const exactSnap = await adminDb.collection('users').where('email', '==', order.email).limit(1).get();
       if (!exactSnap.empty) {
-        uid = exactSnap.docs[0].id;
+        order.externalCustomerId = exactSnap.docs[0].id;
       } else {
-        const lowerEmail = buyerEmail.toLowerCase();
-        if (lowerEmail !== buyerEmail) {
-          const lowerSnap = await db.collection('users').where('email', '==', lowerEmail).limit(1).get();
+        const lowerEmail = order.email.toLowerCase();
+        if (lowerEmail !== order.email) {
+          const lowerSnap = await adminDb.collection('users').where('email', '==', lowerEmail).limit(1).get();
           if (!lowerSnap.empty) {
-            uid = lowerSnap.docs[0].id;
+            order.externalCustomerId = lowerSnap.docs[0].id;
           }
         }
       }
     }
 
-    if (!uid) {
-      console.error('[MOONPAY_WEBHOOK] Nenhum utilizador encontrado para transação concluída:', {
-        orderId,
-        hasExternalCustomerId: Boolean(externalUid),
-        hasBuyerEmail: Boolean(buyerEmail),
-      });
-      res.status(404).json({ error: 'Utilizador correspondente não encontrado.' });
-      return;
-    }
+    const isProduction = String(process.env.VITE_MOONPAY_ENV || 'SANDBOX').trim().toUpperCase() === 'PRODUCTION';
+    const result = await settleMoonPayOrder(
+      {
+        db: adminDb as unknown as MoonPayDbAdapter,
+        fieldValue: {
+          increment: (n: number) => FieldValue.increment(n),
+          serverTimestamp: () => FieldValue.serverTimestamp(),
+        },
+        timestampFromMillis: (ms: number) => Timestamp.fromMillis(ms),
+        isProduction,
+      },
+      {
+        order,
+        source: 'webhook',
+      },
+    );
 
-    const asset = 'USDT';
-    const txRef = db.collection('transactions').doc(`moonpay_${orderId}`);
-    const feesRef = db.collection('platformSettings').doc('fees');
-    const userRef = db.collection('users').doc(uid);
-
-    let alreadyProcessed = false;
-    let quarantined = false;
-    let appliedThresholdUsd = 100;
-    let appliedQuarantineHours = 24;
-    let recipientEmail = buyerEmail;
-    let recipientName = 'Cliente';
-
-    await db.runTransaction(async (t) => {
-      const existingTx = await t.get(txRef);
-      if (existingTx.exists) {
-        alreadyProcessed = true;
-        return;
-      }
-
-      const [feesSnap, userSnap] = await Promise.all([t.get(feesRef), t.get(userRef)]);
-      const fees = feesSnap.exists ? feesSnap.data() : {};
-      const userData = userSnap.exists ? (userSnap.data() as Record<string, any>) : undefined;
-
-      const userDocEmail = String(userData?.email || '').trim();
-      if (userDocEmail) recipientEmail = userDocEmail;
-      const userDocName = String(
-        userData?.displayName || userData?.fullName || userData?.name || '',
-      ).trim();
-      if (userDocName) recipientName = userDocName;
-
-      const quarantineEnabled = Boolean(fees?.cardQuarantineEnabled);
-      const thresholdUsd = Number(fees?.cardQuarantineThresholdUsd ?? 100);
-      const quarantineHours = Number(fees?.cardQuarantineHours ?? 24);
-      appliedThresholdUsd = thresholdUsd;
-      appliedQuarantineHours = quarantineHours;
-
-      const shouldQuarantine = quarantineEnabled && fiatAmountUsd >= thresholdUsd;
-      const now = Date.now();
-
-      if (shouldQuarantine) {
-        quarantined = true;
-        const releaseAt = Timestamp.fromMillis(now + quarantineHours * 3600 * 1000);
-
-        t.set(txRef, {
-          userId: uid,
-          type: 'CARD_DEPOSIT',
-          provider: 'MOONPAY',
-          externalOrderId: orderId,
-          asset,
-          amount: cryptoAmount,
-          fiatAmountUsd,
-          status: 'QUARANTINED',
-          fraudReason: 'AUTO_CARD_QUARANTINE',
-          quarantineReleaseAt: releaseAt,
-          createdAt: FieldValue.serverTimestamp(),
-        });
-
-        t.set(db.collection('auditLogs').doc(), {
-          action: 'FRAUD_HOLD',
-          targetUserId: uid,
-          transactionId: `moonpay_${orderId}`,
-          reason: `Depósito por cartão MoonPay ($${fiatAmountUsd}) >= limite ($${thresholdUsd})`,
-          quarantineHours,
-          performedBy: 'SYSTEM_AUTO',
-          createdAt: FieldValue.serverTimestamp(),
-        });
-
-        t.set(db.collection('notifications').doc(), {
-          userId: uid,
-          title: 'Depósito em Verificação de Segurança',
-          message: `O teu depósito de ${cryptoAmount} ${asset} está em quarentena preventiva por ${quarantineHours}h.`,
-          read: false,
-          createdAt: FieldValue.serverTimestamp(),
-        });
-      } else {
-        quarantined = false;
-        t.set(txRef, {
-          userId: uid,
-          type: 'CARD_DEPOSIT',
-          provider: 'MOONPAY',
-          externalOrderId: orderId,
-          asset,
-          amount: cryptoAmount,
-          fiatAmountUsd,
-          status: 'COMPLETED',
-          createdAt: FieldValue.serverTimestamp(),
-        });
-
-        t.set(
-          userRef,
-          { balances: { USDT: FieldValue.increment(cryptoAmount) } },
-          { merge: true },
-        );
-
-        t.set(db.collection('ledgerEntries').doc(), {
-          userId: uid,
-          type: 'CREDIT',
-          source: 'MOONPAY_CARD',
-          referenceId: `moonpay_${orderId}`,
-          asset,
-          amount: cryptoAmount,
-          createdAt: FieldValue.serverTimestamp(),
-        });
-      }
-    });
-
-    if (!alreadyProcessed && recipientEmail) {
-      const emailPayload = quarantined
+    if (result.ok && result.credited && !result.alreadyProcessed && result.recipientEmail) {
+      const emailPayload = result.quarantined
         ? quarantineAlertEmail({
-            userName: recipientName,
-            amount: cryptoAmount,
-            currency: asset,
-            reason: `Depósito por cartão MoonPay ($${fiatAmountUsd}) >= limite preventivo ($${appliedThresholdUsd}) · Quarentena de ${appliedQuarantineHours}h.`,
+            userName: result.recipientName || 'Cliente',
+            amount: result.amount,
+            currency: result.asset,
+            reason: `Depósito por cartão MoonPay ($${result.fiatAmountUsd}) >= limite preventivo ($${result.appliedThresholdUsd}) · Quarentena de ${result.appliedQuarantineHours}h.`,
           })
         : depositConfirmedEmail({
-            userName: recipientName,
-            amount: cryptoAmount,
-            currency: asset,
-            txId: `moonpay_${orderId}`,
+            userName: result.recipientName || 'Cliente',
+            amount: result.amount,
+            currency: result.asset,
+            txId: `moonpay_${result.orderId}`,
           });
       const emailResult = await sendTransactionalEmail({
-        to: recipientEmail,
+        to: result.recipientEmail,
         subject: emailPayload.subject,
         html: emailPayload.html,
       });
       if (!emailResult.ok) {
         console.error('[MOONPAY_WEBHOOK] Falha ao enviar e-mail de confirmação via Resend:', {
-          orderId,
-          quarantined,
+          orderId: result.orderId,
+          quarantined: result.quarantined,
           error: emailResult.error,
         });
       }
     }
 
-    res.status(200).json({ success: true });
+    res.status(result.ok ? 200 : result.httpStatus).json({
+      success: result.ok,
+      ...result,
+    });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Erro no webhook MoonPay.';
     console.error('[MOONPAY_WEBHOOK] Erro ao processar webhook MoonPay:', message);
