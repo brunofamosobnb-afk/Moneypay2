@@ -12,6 +12,8 @@ import {
   HelpCircle,
   Loader2,
   QrCode,
+  RefreshCw,
+  ShieldCheck,
   X,
 } from 'lucide-react';
 import { useApp } from '../../contexts/AppContext';
@@ -35,6 +37,22 @@ interface DepositViewProps {
 type PayCurrency = 'EUR' | 'USD' | 'AOA';
 type ReceiveAsset = 'USDT' | 'USDC' | 'BTC';
 type PaymentMethodType = 'card' | 'crypto' | 'bank';
+type CardEntryPreference = 'credit_debit_card' | 'apple_pay';
+
+function detectApplePayDeviceSupport(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (window.location.protocol !== 'https:') return false;
+  try {
+    const ApplePayCtor = (
+      window as unknown as {
+        ApplePaySession?: { canMakePayments?: () => boolean };
+      }
+    ).ApplePaySession;
+    return typeof ApplePayCtor?.canMakePayments === 'function' && ApplePayCtor.canMakePayments() === true;
+  } catch {
+    return false;
+  }
+}
 
 const TRANSAK_WIDGET_ORIGINS = new Set([
   'https://global.transak.com',
@@ -99,16 +117,29 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
   // Card Checkout Session state (Transak)
   const [cardSessionLoading, setCardSessionLoading] = useState<boolean>(false);
   const [transakWidgetUrl, setTransakWidgetUrl] = useState<string | null>(null);
+  const [activeTransakOrderId, setActiveTransakOrderId] = useState<string | null>(null);
   const [confirmingOrder, setConfirmingOrder] = useState<boolean>(false);
   const [cardError, setCardError] = useState<string | null>(null);
+  const [canOfferApplePay, setCanOfferApplePay] = useState<boolean>(false);
+  const [preferredCardMethod, setPreferredCardMethod] =
+    useState<CardEntryPreference>('credit_debit_card');
   const confirmingOrdersRef = useRef<Set<string>>(new Set());
   const transakEnv =
     String(import.meta.env.VITE_TRANSAK_ENV || 'STAGING').toUpperCase() === 'PRODUCTION'
       ? 'PRODUCTION'
       : 'STAGING';
 
+  useEffect(() => {
+    const supported = detectApplePayDeviceSupport();
+    setCanOfferApplePay(supported);
+    if (!supported) {
+      setPreferredCardMethod('credit_debit_card');
+    }
+  }, []);
+
   const closeCardModal = useCallback(() => {
     setTransakWidgetUrl(null);
+    setActiveTransakOrderId(null);
     setConfirmingOrder(false);
     setActiveModal((prev) => (prev === 'card' ? null : prev));
   }, []);
@@ -133,14 +164,29 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
 
       const payload = raw as {
         event_id?: unknown;
-        data?: { id?: unknown; status?: unknown; errorMessage?: unknown };
+        data?: {
+          id?: unknown;
+          status?: unknown;
+          statusReason?: unknown;
+          errorMessage?: unknown;
+        };
       };
       const eventId = typeof payload.event_id === 'string' ? payload.event_id.trim() : '';
       const orderStatus =
         typeof payload.data?.status === 'string' ? payload.data.status.trim().toUpperCase() : '';
       const orderId = typeof payload.data?.id === 'string' ? payload.data.id.trim() : '';
 
-      // postMessage serves strictly as a UI event trigger; credit only occurs after server verification against Transak API.
+      if (eventId === 'TRANSAK_WIDGET_CLOSE') {
+        closeCardModal();
+        return;
+      }
+
+      if (eventId === 'TRANSAK_ORDER_CREATED' && orderId) {
+        setActiveTransakOrderId(orderId);
+        return;
+      }
+
+      // postMessage serves strictly as a UI event trigger; status and credit only come from server verification against Transak API.
       const isFailureOrCancelEvent =
         eventId === 'TRANSAK_ORDER_FAILED' ||
         eventId === 'TRANSAK_ORDER_CANCELLED' ||
@@ -150,35 +196,88 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
         orderStatus === 'REFUNDED';
 
       if (isFailureOrCancelEvent) {
-        if (orderId && !confirmingOrdersRef.current.has(orderId)) {
-          confirmingOrdersRef.current.add(orderId);
-          // Best-effort sync of terminal failure/cancel status with server records
-          if (user?.uid) {
-            void user.getIdToken().then((idToken) =>
-              fetch('/api/transak/confirm-order', {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  Authorization: `Bearer ${idToken}`,
-                },
-                body: JSON.stringify({ orderId }),
-              }).catch(() => undefined),
-            );
-          }
-        }
-        const statusMsg =
+        const fallbackMsg =
           orderStatus === 'CANCELLED' || eventId === 'TRANSAK_ORDER_CANCELLED'
             ? 'Ordem cancelada na Transak. Nenhum valor foi creditado.'
             : orderStatus === 'EXPIRED'
             ? 'Ordem expirada na Transak. Nenhum valor foi creditado.'
-            : 'Pagamento rejeitado ou falhou na Transak. Nenhum valor foi creditado.';
+            : orderStatus === 'REFUNDED'
+            ? 'Pagamento reembolsado na Transak. Nenhum valor foi creditado.'
+            : 'Pagamento recusado ou falhou na Transak. Nenhum valor foi creditado.';
+
+        let resolvedMsg = fallbackMsg;
+        let resolvedTitle = 'Pagamento não concluído';
+
+        if (orderId && user?.uid && !confirmingOrdersRef.current.has(orderId)) {
+          confirmingOrdersRef.current.add(orderId);
+          setConfirmingOrder(true);
+          try {
+            const idToken = await user.getIdToken();
+            const resp = await fetch('/api/transak/confirm-order', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${idToken}`,
+              },
+              body: JSON.stringify({ orderId }),
+            });
+            const serverData = (await resp.json().catch(() => ({}))) as {
+              ok?: boolean;
+              credited?: boolean;
+              completed?: boolean;
+              quarantined?: boolean;
+              asset?: string;
+              networkCode?: string;
+              amount?: number;
+              status?: string;
+              failureReason?: string;
+              message?: string;
+            };
+            if (resp.ok && serverData.ok) {
+              // Trust server-verified state even if browser event appeared negative.
+              if (serverData.completed && serverData.credited) {
+                const assetLabel = serverData.asset || 'USDT';
+                const netSuffix = serverData.networkCode ? ` (${serverData.networkCode})` : '';
+                setTransakWidgetUrl(null);
+                setActiveTransakOrderId(null);
+                setActiveModal(null);
+                pushToast({
+                  type: serverData.quarantined ? 'warning' : 'success',
+                  title: serverData.quarantined
+                    ? 'Depósito retido em reserva preventiva'
+                    : 'Depósito confirmado!',
+                  description:
+                    serverData.message ||
+                    `Saldo creditado: ${serverData.amount ?? ''} ${assetLabel}${netSuffix}.`,
+                });
+                return;
+              }
+              if (typeof serverData.message === 'string' && serverData.message.trim()) {
+                resolvedMsg = serverData.message.trim();
+              }
+              if (serverData.status === 'cancelled') {
+                resolvedTitle = 'Ordem cancelada';
+              } else if (serverData.failureReason?.toLowerCase().includes('insufficient')) {
+                resolvedTitle = 'Saldo insuficiente no cartão';
+              }
+            } else {
+              confirmingOrdersRef.current.delete(orderId);
+            }
+          } catch {
+            confirmingOrdersRef.current.delete(orderId);
+          } finally {
+            setConfirmingOrder(false);
+          }
+        }
+
         setTransakWidgetUrl(null);
+        setActiveTransakOrderId(null);
         setActiveModal(null);
-        setCardError(statusMsg);
+        setCardError(resolvedMsg);
         pushToast({
           type: 'error',
-          title: 'Pagamento não concluído',
-          description: statusMsg,
+          title: resolvedTitle,
+          description: resolvedMsg,
         });
         return;
       }
@@ -191,6 +290,7 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
 
       if (confirmingOrdersRef.current.has(orderId)) return;
       confirmingOrdersRef.current.add(orderId);
+      setActiveTransakOrderId(orderId);
       setConfirmingOrder(true);
       setCardError(null);
 
@@ -222,6 +322,7 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
           networkCode?: string;
           status?: string;
           transakStatus?: string;
+          failureReason?: string;
           message?: string;
           error?: unknown;
         };
@@ -240,6 +341,7 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
           const assetLabel = result.asset || 'USDT';
           const netSuffix = result.networkCode ? ` (${result.networkCode})` : '';
           setTransakWidgetUrl(null);
+          setActiveTransakOrderId(null);
           setActiveModal(null);
           pushToast({
             type: result.quarantined ? 'warning' : 'success',
@@ -251,6 +353,25 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
               (result.quarantined
                 ? `${result.amount ?? ''} ${assetLabel}${netSuffix} em verificação de segurança.`
                 : `Saldo creditado: ${result.amount ?? ''} ${assetLabel}${netSuffix}.`),
+          });
+        } else if (
+          result.status === 'failed' ||
+          result.status === 'cancelled' ||
+          result.status === 'refunded'
+        ) {
+          const failMsg =
+            result.message ||
+            'Pagamento não concluído na Transak. Nenhum valor foi creditado.';
+          setTransakWidgetUrl(null);
+          setActiveTransakOrderId(null);
+          setActiveModal(null);
+          setCardError(failMsg);
+          pushToast({
+            type: 'error',
+            title: result.failureReason?.toLowerCase().includes('insufficient')
+              ? 'Saldo insuficiente no cartão'
+              : 'Pagamento não concluído',
+            description: failMsg,
           });
         } else {
           // Order is still PROCESSING / PENDING — never claim credited before definitive COMPLETED status.
@@ -284,7 +405,7 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
     return () => {
       window.removeEventListener('message', handleTransakMessage);
     };
-  }, [activeModal, transakWidgetUrl, user, pushToast]);
+  }, [activeModal, transakWidgetUrl, user, pushToast, closeCardModal]);
 
   // Bank Transfer state inside modal
   const [bankSubRegion, setBankSubRegion] = useState<'angola' | 'europe'>('europe');
@@ -423,6 +544,7 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
           fiatAmount,
           cryptoCurrencyCode: receiveAsset,
           network: resolvedTransakNetwork,
+          preferredPaymentMethod: canOfferApplePay ? preferredCardMethod : 'credit_debit_card',
         }),
       });
 
@@ -446,6 +568,7 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
       }
 
       confirmingOrdersRef.current.clear();
+      setActiveTransakOrderId(null);
       setTransakWidgetUrl(safeUrl);
       setActiveModal('card');
     } catch (err) {
@@ -721,7 +844,11 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
               </div>
               <div className="min-w-0">
                 <p className="text-sm font-bold text-white truncate">Credit/Debit Card</p>
-                <p className="text-xs text-zinc-400 truncate">Visa / Mastercard via Transak (USDT / USDC)</p>
+                <p className="text-xs text-zinc-400 truncate">
+                  {canOfferApplePay
+                    ? 'Visa / Mastercard ou Apple Pay via Transak (3DS2)'
+                    : 'Visa / Mastercard via Transak (3DS2 · USDT / USDC)'}
+                </p>
               </div>
             </div>
 
@@ -731,6 +858,44 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
               {selectedMethod === 'card' && <Check className="w-3 h-3 stroke-[3]" />}
             </div>
           </button>
+
+          {selectedMethod === 'card' && (
+            <div className="px-4 py-3 bg-[#101010] border-t border-[#1F1F1F] space-y-2.5">
+              {canOfferApplePay && (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPreferredCardMethod('credit_debit_card')}
+                    className={`flex-1 py-2 px-3 rounded-xl text-xs font-semibold border transition ${
+                      preferredCardMethod === 'credit_debit_card'
+                        ? 'bg-white text-black border-white'
+                        : 'bg-[#181818] text-zinc-300 border-[#2C2C2C] hover:border-zinc-500'
+                    }`}
+                  >
+                    Cartão Visa / Mastercard
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreferredCardMethod('apple_pay')}
+                    className={`flex-1 py-2 px-3 rounded-xl text-xs font-semibold border transition ${
+                      preferredCardMethod === 'apple_pay'
+                        ? 'bg-white text-black border-white'
+                        : 'bg-[#181818] text-zinc-300 border-[#2C2C2C] hover:border-zinc-500'
+                    }`}
+                  >
+                    Apple Pay
+                  </button>
+                </div>
+              )}
+              <div className="flex items-start gap-2 text-[11px] leading-relaxed text-zinc-400">
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
+                <span>
+                  Dados do cartão, cartões guardados (quando disponíveis na Transak), novo cartão e autenticação 3DS2 ocorrem exclusivamente no checkout seguro da Transak.
+                  {canOfferApplePay ? ' Pode alternar entre Apple Pay e cartão dentro do checkout.' : ''}
+                </span>
+              </div>
+            </div>
+          )}
 
           {/* Opção 2: Cripto Multi-Rede */}
           <button
@@ -795,20 +960,35 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
         {cardError && selectedMethod === 'card' && (
           <div
             role="alert"
-            className="rounded-2xl bg-[#141414] border border-red-500/40 px-4 py-3 flex items-start justify-between gap-3 text-xs"
+            className="rounded-2xl bg-[#141414] border border-red-500/40 px-4 py-3 space-y-2.5 text-xs"
           >
-            <div className="flex items-start gap-2.5 text-red-300">
-              <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
-              <span>{cardError}</span>
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5 text-red-300">
+                <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                <span>{cardError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCardError(null)}
+                className="text-zinc-500 hover:text-white shrink-0"
+                aria-label="Fechar alerta"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => setCardError(null)}
-              className="text-zinc-500 hover:text-white shrink-0"
-              aria-label="Fechar alerta"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <div className="pl-6">
+              <button
+                type="button"
+                disabled={cardSessionLoading || numericPay <= 0}
+                onClick={() => {
+                  void startTransakCardCheckout();
+                }}
+                className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-white hover:text-zinc-200 underline underline-offset-2 disabled:opacity-50"
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span>Tentar novamente com nova sessão segura</span>
+              </button>
+            </div>
           </div>
         )}
 
@@ -886,10 +1066,16 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
             </div>
           )}
 
+          {activeTransakOrderId && !confirmingOrder && (
+            <div className="shrink-0 flex items-center justify-center px-4 py-1.5 bg-white/5 border-b border-white/10 text-[10px] font-mono text-zinc-400">
+              Ordem ativa: {activeTransakOrderId}
+            </div>
+          )}
+
           <iframe
             src={transakWidgetUrl}
             title="Checkout Transak"
-            allow="accelerometer; autoplay; camera; encrypted-media; gyroscope; payment"
+            allow="camera; microphone; payment; accelerometer; gyroscope; magnetometer"
             sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-top-navigation-by-user-activation"
             className="flex-1 min-h-0 w-full border-0 bg-[#0B0E14] pb-[env(safe-area-inset-bottom)]"
           />

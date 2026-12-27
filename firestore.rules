@@ -29,11 +29,11 @@ service cloud.firestore {
     }
 
     // --- Authoritative Master Admin UID ---
-    // IMPORTANTE: Substituir 'SET_MASTER_ADMIN_UID_BEFORE_DEPLOY' pelo UID Firebase real
-    // da conta Master Admin antes de publicar estas regras em produção.
+    // UID Firebase único da conta Master Admin da plataforma MONEY PAY.
+    // Apenas este UID (com email verificado) detém privilégios de Master Admin / Super Admin.
     // Nunca utilizar endereços de email, substrings do email, nomes ou users/{uid}.role como prova de privilégio.
     function isMasterAdmin() {
-      return isVerified() && request.auth.uid == 'SET_MASTER_ADMIN_UID_BEFORE_DEPLOY';
+      return isVerified() && request.auth.uid == 'Vj5xUuL5HAftgPilEI4sDsJpOgg1';
     }
 
     function adminDocExists() {

@@ -1953,8 +1953,16 @@ function formatReadableTransakError(status: number, data: Record<string, any>, r
 app.post('/api/transak/create-session', requireFirebaseAuth, async (req: Request, res: Response) => {
   try {
     const authUser = (req as Request & { authUser?: { uid: string; email?: string } }).authUser;
-    const { uid, email, fiatCurrency, fiatAmount, cryptoCurrency, cryptoCurrencyCode, network } =
-      req.body || {};
+    const {
+      uid,
+      email,
+      fiatCurrency,
+      fiatAmount,
+      cryptoCurrency,
+      cryptoCurrencyCode,
+      network,
+      preferredPaymentMethod,
+    } = req.body || {};
 
     const cleanUid = authUser?.uid || '';
     const requestedUid = typeof uid === 'string' ? uid.trim() : '';
@@ -2129,9 +2137,14 @@ app.post('/api/transak/create-session', requireFirebaseAuth, async (req: Request
         : String(req.headers['x-forwarded-host'] || req.headers.host || 'usemoneypay.site'),
     );
 
+    const rawPreferredMethod = String(preferredPaymentMethod || '').trim().toLowerCase();
+    const defaultPaymentMethod: 'credit_debit_card' | 'apple_pay' =
+      rawPreferredMethod === 'apple_pay' ? 'apple_pay' : 'credit_debit_card';
+
     const baseWidgetParams: Record<string, unknown> = {
       apiKey,
       referrerDomain,
+      productsAvailed: 'BUY',
       fiatCurrency: normalizedFiat,
       fiatAmount: numericFiatAmount,
       cryptoCurrencyCode: cryptoUpper,
@@ -2140,7 +2153,7 @@ app.post('/api/transak/create-session', requireFirebaseAuth, async (req: Request
       walletAddress: resolvedWalletAddress,
       partnerCustomerId: cleanUid,
       disableWalletAddressForm: true,
-      defaultPaymentMethod: 'credit_debit_card',
+      defaultPaymentMethod,
       themeColor: '000000',
     };
 
@@ -2226,6 +2239,7 @@ app.post('/api/transak/create-session', requireFirebaseAuth, async (req: Request
       referrerDomain,
       network: resolvedNetwork,
       walletAddress: resolvedWalletAddress,
+      defaultPaymentMethod,
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Erro interno no servidor.';
@@ -2602,6 +2616,21 @@ app.all('/api/transak/verify-order', requireFirebaseAuth, async (req: Request, r
       }
     }
 
+    if (
+      outcome.status === 'failed' ||
+      outcome.status === 'cancelled' ||
+      outcome.status === 'refunded'
+    ) {
+      console.warn('[TRANSAK_VERIFY_ORDER] Ordem não concluída (sem crédito):', {
+        orderId: outcome.orderId,
+        environment,
+        transakStatus: outcome.transakStatus,
+        status: outcome.status,
+        paymentOptionId: outcome.paymentOptionId || '',
+        reason: outcome.failureReason || outcome.validationErrorCode || 'UNSPECIFIED',
+      });
+    }
+
     res.status(outcome.httpStatus).json({
       ok: outcome.ok,
       credited: outcome.credited,
@@ -2614,11 +2643,13 @@ app.all('/api/transak/verify-order', requireFirebaseAuth, async (req: Request, r
       status: outcome.status,
       asset: outcome.asset,
       networkCode: outcome.networkCode,
+      paymentOptionId: outcome.paymentOptionId || '',
       amount: outcome.amount,
       fiatAmount: outcome.fiatAmount,
       fiatCurrency: outcome.fiatCurrency,
       fiatAmountUsd: outcome.fiatAmountUsd,
       feeFiat: outcome.feeFiat,
+      ...(outcome.failureReason ? { failureReason: outcome.failureReason } : {}),
       ...(outcome.validationErrorCode ? { code: outcome.validationErrorCode } : {}),
       message: outcome.message,
       ...(outcome.error ? { error: outcome.error } : {}),
@@ -2754,6 +2785,21 @@ app.post('/api/transak/confirm-order', requireFirebaseAuth, async (req: Request,
       }
     }
 
+    if (
+      outcome.status === 'failed' ||
+      outcome.status === 'cancelled' ||
+      outcome.status === 'refunded'
+    ) {
+      console.warn('[TRANSAK_CONFIRM_ORDER] Ordem não concluída (sem crédito):', {
+        orderId: outcome.orderId,
+        environment,
+        transakStatus: outcome.transakStatus,
+        status: outcome.status,
+        paymentOptionId: outcome.paymentOptionId || '',
+        reason: outcome.failureReason || outcome.validationErrorCode || 'UNSPECIFIED',
+      });
+    }
+
     res.status(outcome.httpStatus).json({
       ok: outcome.ok,
       credited: outcome.credited,
@@ -2766,11 +2812,13 @@ app.post('/api/transak/confirm-order', requireFirebaseAuth, async (req: Request,
       status: outcome.status,
       asset: outcome.asset,
       networkCode: outcome.networkCode,
+      paymentOptionId: outcome.paymentOptionId || '',
       amount: outcome.amount,
       fiatAmount: outcome.fiatAmount,
       fiatCurrency: outcome.fiatCurrency,
       fiatAmountUsd: outcome.fiatAmountUsd,
       feeFiat: outcome.feeFiat,
+      ...(outcome.failureReason ? { failureReason: outcome.failureReason } : {}),
       ...(outcome.validationErrorCode ? { code: outcome.validationErrorCode } : {}),
       message: outcome.message,
       ...(outcome.error ? { error: outcome.error } : {}),
@@ -2891,6 +2939,21 @@ app.post('/api/webhooks/transak', async (req: Request, res: Response) => {
       }
     }
 
+    if (
+      outcome.status === 'failed' ||
+      outcome.status === 'cancelled' ||
+      outcome.status === 'refunded'
+    ) {
+      console.warn('[TRANSAK_WEBHOOK] Ordem não concluída (sem crédito):', {
+        orderId: outcome.orderId,
+        eventID: jwtCheck.eventID,
+        transakStatus: outcome.transakStatus,
+        status: outcome.status,
+        paymentOptionId: outcome.paymentOptionId || '',
+        reason: outcome.failureReason || outcome.validationErrorCode || 'UNSPECIFIED',
+      });
+    }
+
     if (!outcome.ok) {
       res.status(outcome.httpStatus).json({
         ok: false,
@@ -2911,6 +2974,8 @@ app.post('/api/webhooks/transak', async (req: Request, res: Response) => {
       orderId: outcome.orderId,
       status: outcome.status,
       transakStatus: outcome.transakStatus,
+      paymentOptionId: outcome.paymentOptionId || '',
+      ...(outcome.failureReason ? { failureReason: outcome.failureReason } : {}),
       credited: outcome.credited,
       alreadyProcessed: outcome.alreadyProcessed,
       quarantined: outcome.quarantined,

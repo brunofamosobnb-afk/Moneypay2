@@ -4,6 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 import {
+  AUTHORITATIVE_MASTER_ADMIN_UID,
   canManageAdminTarget,
   canResolveP2PDispute,
   canViewAllP2POrders,
@@ -331,4 +332,87 @@ test('8. Static verification: zero insecure email.includes("admin"), email boots
     'firestore.rules must not trust users/{uid}.role for platform admin',
   );
   assert.equal(rules.includes('function isMasterAdmin()'), true);
+  assert.equal(
+    rules.includes('SET_MASTER_ADMIN_UID_BEFORE_DEPLOY'),
+    false,
+    'firestore.rules must not keep SET_MASTER_ADMIN_UID_BEFORE_DEPLOY placeholder',
+  );
+  assert.equal(
+    rules.includes("request.auth.uid == 'Vj5xUuL5HAftgPilEI4sDsJpOgg1'"),
+    true,
+    'firestore.rules must enforce the exact sole Master Admin UID',
+  );
+});
+
+test('9. Definitive Master Admin UID (Vj5xUuL5HAftgPilEI4sDsJpOgg1) is sole Master Admin in runtime default and protected from removal', () => {
+  const ACTIVE_UID = 'Vj5xUuL5HAftgPilEI4sDsJpOgg1';
+  assert.equal(AUTHORITATIVE_MASTER_ADMIN_UID, ACTIVE_UID);
+
+  // Default process.env resolution activates the configured UID when MASTER_ADMIN_UID is unset
+  const prev = process.env.MASTER_ADMIN_UID;
+  try {
+    delete process.env.MASTER_ADMIN_UID;
+    assert.equal(resolveMasterAdminUid(), ACTIVE_UID);
+    assert.equal(isMasterAdminUidMatch(ACTIVE_UID, true), true);
+    assert.equal(isMasterAdminUidMatch(ACTIVE_UID, false), false);
+
+    // Explicit empty string disables fail-closed
+    process.env.MASTER_ADMIN_UID = '';
+    assert.equal(resolveMasterAdminUid(), '');
+    assert.equal(isMasterAdminUidMatch(ACTIVE_UID, true), false);
+
+    delete process.env.MASTER_ADMIN_UID;
+
+    const master = evaluateAdminAccess({
+      identity: {
+        uid: ACTIVE_UID,
+        email: 'brunofamosobnb@gmail.com',
+        emailVerified: true,
+        projectId: 'brunofamoso-cd74b',
+      },
+    });
+    assert.equal(master.isMasterAdmin, true);
+    assert.equal(master.effectiveRole, 'master_admin');
+    assert.equal(master.source, 'master_uid');
+    assert.equal(hasAnyPermission(master, ['manage_staff', 'manage_integrations', 'manage_custody']), true);
+
+    // Cannot be deleted, suspended, or demoted even by itself
+    assert.equal(canManageAdminTarget({ actor: master, targetUid: ACTIVE_UID, action: 'delete' }).allowed, false);
+    assert.equal(canManageAdminTarget({ actor: master, targetUid: ACTIVE_UID, action: 'suspend' }).allowed, false);
+    assert.equal(
+      canManageAdminTarget({ actor: master, targetUid: ACTIVE_UID, action: 'update', requestedRole: 'admin' }).allowed,
+      false,
+    );
+
+    // Another UID with the same email or stored super_admin is NEVER Master Admin
+    const impostor = evaluateAdminAccess({
+      identity: {
+        uid: ADMIN_UID,
+        email: 'brunofamosobnb@gmail.com',
+        emailVerified: true,
+        projectId: 'brunofamoso-cd74b',
+      },
+      adminDoc: {
+        source: 'admins',
+        role: 'super_admin',
+        permissions: ['manage_staff', 'manage_deposits'],
+        active: true,
+      },
+    });
+    assert.equal(impostor.isMasterAdmin, false);
+    assert.equal(impostor.effectiveRole, 'admin');
+    assert.equal(impostor.permissions.includes('manage_staff'), false);
+    assert.equal(canManageAdminTarget({ actor: impostor, targetUid: ACTIVE_UID, action: 'delete' }).allowed, false);
+    assert.equal(canManageAdminTarget({ actor: impostor, targetUid: ACTIVE_UID, action: 'suspend' }).allowed, false);
+    assert.equal(
+      canManageAdminTarget({ actor: impostor, targetUid: ADMIN_UID, action: 'update', requestedRole: 'super_admin' }).allowed,
+      false,
+    );
+  } finally {
+    if (prev === undefined) {
+      delete process.env.MASTER_ADMIN_UID;
+    } else {
+      process.env.MASTER_ADMIN_UID = prev;
+    }
+  }
 });

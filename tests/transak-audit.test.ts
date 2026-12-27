@@ -1,11 +1,14 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import jwt from 'jsonwebtoken';
 import {
   createTransakApiClient,
   normalizeTransakOrder,
   OFFICIAL_MAINNET_CONTRACTS,
   reconcileTransakOrders,
+  sanitizeFailureReason,
   settleTransakOrder,
   verifyTransakWebhookJwt,
   type AuthorizedCustodyWallets,
@@ -695,5 +698,247 @@ describe('Auditoria Crítica Transak — Bateria Obrigatória', () => {
     assert.ok(report.divergences.some((d) => d.orderId === 'ord_mismatch' && d.kind === 'AMOUNT_MISMATCH'));
     assert.ok(report.divergences.some((d) => d.orderId === 'ord_mismatch' && d.kind === 'LEDGER_MISSING'));
     assert.equal(fs.getDocData('users', 'user_alice')!.balanceUsdt, 30); // 10 inicial + 20 autoSettled
+  });
+
+  const makeDeps = (db: InMemoryFirestore, isProduction: boolean) => ({
+    db: db.asAdapter(),
+    fieldValue: db.fieldValue,
+    timestampFromMillis: db.timestampFromMillis,
+    isProduction,
+  });
+
+  it('13. STAGING 3DS2 Insufficient balance: estado FAILED, motivo sanitizado, zero saldo, zero ledger, zero quarentena, auditLog deduplicado', async () => {
+    const db = setupDb({ quarantineEnabled: true, thresholdUsd: 50, quarantineHours: 24 });
+    const order = makeOrder({
+      id: 'ord_stg_3ds_insuff',
+      status: 'FAILED',
+      fiatAmount: 250,
+      fiatAmountInUsd: 250,
+      cryptoAmount: 242,
+      paymentOptionId: 'credit_debit_card',
+      statusReason: 'Insufficient balance',
+    });
+
+    const webhookRes = await settleTransakOrder(makeDeps(db, false), {
+      order,
+      source: 'webhook',
+    });
+    const uiConfirmRes = await settleTransakOrder(makeDeps(db, false), {
+      order,
+      source: 'confirm_order',
+      requireOwnerUid: 'user_alice',
+    });
+
+    assert.equal(webhookRes.ok, true);
+    assert.equal(webhookRes.credited, false);
+    assert.equal(webhookRes.completed, false);
+    assert.equal(webhookRes.quarantined, false);
+    assert.equal(webhookRes.status, 'failed');
+    assert.equal(webhookRes.transakStatus, 'FAILED');
+    assert.equal(webhookRes.failureReason, 'Insufficient balance');
+    assert.match(webhookRes.message, /saldo insuficiente/i);
+
+    assert.equal(uiConfirmRes.credited, false);
+    assert.equal(uiConfirmRes.status, 'failed');
+
+    const alice = db.getDocData('users', 'user_alice')!;
+    assert.equal(alice.balanceUsdt, 10);
+    assert.equal(alice.balanceUsdc, 5);
+    assert.equal(alice.reservedUsdt, 0);
+    assert.equal(alice.reservedUsdc, 0);
+
+    assert.equal(db.listCollection('ledgerEntries').length, 0);
+    assert.equal(db.listCollection('notifications').length, 0);
+    assert.equal(db.getDocData('transakOrders', 'ord_stg_3ds_insuff')!.failureReason, 'Insufficient balance');
+    assert.equal(db.getDocData('transakOrders', 'ord_stg_3ds_insuff')!.quarantined, false);
+    assert.equal(db.getDocData('transactions', 'transak_ord_stg_3ds_insuff')!.status, 'failed');
+
+    const failedAudits = db
+      .listCollection('auditLogs')
+      .filter((a) => a.data.action === 'TRANSAK_ORDER_FAILED' && a.data.orderId === 'ord_stg_3ds_insuff');
+    assert.equal(failedAudits.length, 1);
+  });
+
+  it('14. Sanitização de logs de falha remove PAN, CVV, validade e tokens mantendo o motivo', () => {
+    const raw =
+      'Insufficient balance on card 4242 4242 4242 4242 cvv 999 exp 12/29 token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcDEF123456';
+    const cleaned = sanitizeFailureReason(raw);
+    assert.equal(cleaned.includes('4242'), false);
+    assert.equal(cleaned.includes('999'), false);
+    assert.equal(cleaned.includes('12/29'), false);
+    assert.equal(cleaned.includes('eyJ'), false);
+    assert.match(cleaned, /Insufficient balance/i);
+    assert.match(cleaned, /CARD_REDACTED/);
+  });
+
+  it('15. Evento atrasado PROCESSING/PENDING nunca reverte ordem terminal FAILED nem credita saldo', async () => {
+    const db = setupDb({ quarantineEnabled: true, thresholdUsd: 50, quarantineHours: 24 });
+    await settleTransakOrder(makeDeps(db, false), {
+      order: makeOrder({ id: 'ord_stg_term', status: 'FAILED', statusReason: 'Card declined' }),
+      source: 'webhook',
+    });
+
+    const staleRes = await settleTransakOrder(makeDeps(db, false), {
+      order: makeOrder({ id: 'ord_stg_term', status: 'PROCESSING' }),
+      source: 'webhook',
+    });
+
+    assert.equal(staleRes.credited, false);
+    assert.equal(staleRes.status, 'failed');
+    assert.equal(staleRes.alreadyProcessed, true);
+    assert.equal(db.getDocData('transakOrders', 'ord_stg_term')!.status, 'failed');
+    assert.equal(db.listCollection('ledgerEntries').length, 0);
+    assert.equal(db.getDocData('users', 'user_alice')!.balanceUsdt, 10);
+  });
+
+  it('16. Reconciliação com autoSettle=true nunca transforma ordens FAILED/CANCELLED/EXPIRED em pagas ou em quarentena', async () => {
+    const db = setupDb({ quarantineEnabled: true, thresholdUsd: 50, quarantineHours: 24 });
+    const remoteOrders = [
+      {
+        id: 'ord_rec_failed',
+        partnerCustomerId: 'user_alice',
+        status: 'FAILED',
+        statusReason: 'Insufficient balance',
+        cryptoCurrency: 'USDT',
+        cryptoAmount: 300,
+        fiatAmount: 310,
+        fiatAmountInUsd: 310,
+        network: 'polygon',
+        walletAddress: WALLETS.polygon,
+      },
+      {
+        id: 'ord_rec_cancelled',
+        partnerCustomerId: 'user_alice',
+        status: 'CANCELLED',
+        cryptoCurrency: 'USDT',
+        cryptoAmount: 200,
+        fiatAmount: 205,
+        fiatAmountInUsd: 205,
+        network: 'polygon',
+        walletAddress: WALLETS.polygon,
+      },
+    ];
+
+    const mockClient = createTransakApiClient({
+      apiKey: 'k',
+      apiSecret: 's',
+      isProduction: false,
+      fetchImpl: (async (url: string | URL | Request) => {
+        const u = String(url);
+        if (u.includes('refresh-token')) {
+          return new Response(JSON.stringify({ data: { accessToken: 'tok_stg' } }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ data: remoteOrders }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as typeof fetch,
+    });
+
+    const report = await reconcileTransakOrders({
+      db: db.asAdapter(),
+      fieldValue: db.fieldValue,
+      timestampFromMillis: db.timestampFromMillis,
+      isProduction: false,
+      transakClient: mockClient,
+      autoSettle: true,
+    });
+
+    assert.equal(report.autoSettledOrderIds.length, 0);
+    assert.ok(report.rejectedOrderIds.includes('ord_rec_failed'));
+    assert.ok(report.rejectedOrderIds.includes('ord_rec_cancelled'));
+    assert.equal(db.getDocData('users', 'user_alice')!.balanceUsdt, 10);
+    assert.equal(db.getDocData('users', 'user_alice')!.reservedUsdt, 0);
+    assert.equal(db.listCollection('ledgerEntries').length, 0);
+  });
+
+  it('17. Nova tentativa após FAILED (com novo orderId COMPLETED) credita exatamente 1x sem duplicar ordem falhada', async () => {
+    const db = setupDb({ quarantineEnabled: false });
+    const failed = await settleTransakOrder(makeDeps(db, false), {
+      order: makeOrder({
+        id: 'ord_retry_fail_1',
+        status: 'FAILED',
+        cryptoAmount: 50,
+        statusReason: 'Insufficient balance',
+      }),
+      source: 'confirm_order',
+      requireOwnerUid: 'user_alice',
+    });
+    assert.equal(failed.credited, false);
+    assert.equal(db.getDocData('users', 'user_alice')!.balanceUsdt, 10);
+
+    const retryOk = await settleTransakOrder(makeDeps(db, false), {
+      order: makeOrder({
+        id: 'ord_retry_ok_2',
+        status: 'COMPLETED',
+        cryptoAmount: 50,
+      }),
+      source: 'confirm_order',
+      requireOwnerUid: 'user_alice',
+    });
+    const retryDup = await settleTransakOrder(makeDeps(db, false), {
+      order: makeOrder({
+        id: 'ord_retry_ok_2',
+        status: 'COMPLETED',
+        cryptoAmount: 50,
+      }),
+      source: 'webhook',
+    });
+
+    assert.equal(retryOk.credited, true);
+    assert.equal(retryDup.credited, false);
+    assert.equal(retryDup.alreadyProcessed, true);
+    assert.equal(db.getDocData('users', 'user_alice')!.balanceUsdt, 60);
+    assert.equal(db.getDocData('transakOrders', 'ord_retry_fail_1')!.status, 'failed');
+    assert.equal(db.getDocData('transakOrders', 'ord_retry_ok_2')!.status, 'completed');
+    assert.equal(db.listCollection('ledgerEntries').length, 1);
+  });
+
+  it('18. Pagamento COMPLETED via Apple Pay preserva paymentOptionId e method=apple_pay', async () => {
+    const db = setupDb({ quarantineEnabled: false });
+    const res = await settleTransakOrder(makeDeps(db, false), {
+      order: makeOrder({
+        id: 'ord_apple_pay_1',
+        status: 'COMPLETED',
+        cryptoCurrency: 'USDC',
+        cryptoAmount: 45,
+        paymentOptionId: 'apple_pay',
+        contractAddress: OFFICIAL_MAINNET_CONTRACTS.polygon.USDC![0],
+      }),
+      source: 'webhook',
+    });
+
+    assert.equal(res.credited, true);
+    assert.equal(res.paymentOptionId, 'apple_pay');
+    assert.equal(db.getDocData('transakOrders', 'ord_apple_pay_1')!.method, 'apple_pay');
+    assert.equal(db.getDocData('transactions', 'transak_ord_apple_pay_1')!.method, 'apple_pay');
+    assert.equal(db.getDocData('transactions', 'transak_ord_apple_pay_1')!.paymentOptionId, 'apple_pay');
+    assert.equal(db.getDocData('users', 'user_alice')!.balanceUsdc, 50); // 5 + 45 USDC
+    assert.equal(db.getDocData('users', 'user_alice')!.balanceUsdt, 10); // USDT intocado
+  });
+
+  it('19. Verificação estática PCI/3DS2/Apple Pay em DepositView.tsx e create-session', () => {
+    const root = process.cwd();
+    const deposit = fs.readFileSync(path.join(root, 'src/components/views/DepositView.tsx'), 'utf8');
+    assert.equal(
+      deposit.includes('allow="camera; microphone; payment; accelerometer; gyroscope; magnetometer"'),
+      true,
+      'iframe deve incluir permissões oficiais Transak para Apple Pay e 3DS2',
+    );
+    assert.equal(/name=["']?(cvv|cvc|cardNumber|pan)["']?/i.test(deposit), false, 'nunca recolher PAN/CVV');
+    assert.equal(deposit.includes('ApplePaySession'), true, 'Apple Pay só deve aparecer via deteção real do dispositivo');
+    assert.equal(deposit.includes('TRANSAK_ORDER_FAILED'), true);
+    assert.equal(deposit.includes('TRANSAK_ORDER_CANCELLED'), true);
+    assert.equal(deposit.includes('TRANSAK_ORDER_CREATED'), true);
+    assert.equal(deposit.includes('TRANSAK_WIDGET_CLOSE'), true);
+
+    const createSession = fs.readFileSync(path.join(root, 'api/transak/create-session.ts'), 'utf8');
+    assert.equal(createSession.includes('defaultPaymentMethod'), true);
+    assert.equal(createSession.includes("productsAvailed: 'BUY'"), true);
+    // Ensure we never hard-lock paymentMethod so user can switch Apple Pay <-> Card inside Transak
+    assert.equal(/^\s*paymentMethod\s*:/m.test(createSession), false);
   });
 });

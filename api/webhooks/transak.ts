@@ -146,6 +146,21 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }
     }
 
+    if (
+      outcome.status === 'failed' ||
+      outcome.status === 'cancelled' ||
+      outcome.status === 'refunded'
+    ) {
+      console.warn('[TRANSAK_WEBHOOK] Ordem não concluída (sem crédito):', {
+        orderId: outcome.orderId,
+        eventID: jwtCheck.eventID,
+        transakStatus: outcome.transakStatus,
+        status: outcome.status,
+        paymentOptionId: outcome.paymentOptionId || '',
+        reason: outcome.failureReason || outcome.validationErrorCode || 'UNSPECIFIED',
+      });
+    }
+
     // If validation failed on COMPLETED order, return 422 so Transak/monitoring sees the rejection clearly.
     if (!outcome.ok) {
       return res.status(outcome.httpStatus).json({
@@ -166,6 +181,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       orderId: outcome.orderId,
       status: outcome.status,
       transakStatus: outcome.transakStatus,
+      paymentOptionId: outcome.paymentOptionId || '',
+      ...(outcome.failureReason ? { failureReason: outcome.failureReason } : {}),
       credited: outcome.credited,
       alreadyProcessed: outcome.alreadyProcessed,
       quarantined: outcome.quarantined,

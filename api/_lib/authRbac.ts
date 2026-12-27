@@ -165,11 +165,26 @@ export function resolveDatabaseIdForProject(projectId: string, targets?: Firebas
 }
 
 /**
- * Returns the single authoritative Master Admin Firebase UID from server environment.
- * Fail-closed: returns '' when unset. Never derives privileges from emails or names.
+ * Definitive Firebase UID of the platform's sole Master Admin.
+ * Overridable via process.env.MASTER_ADMIN_UID (setting it to '' disables fail-closed).
+ */
+export const AUTHORITATIVE_MASTER_ADMIN_UID = 'Vj5xUuL5HAftgPilEI4sDsJpOgg1';
+
+/**
+ * Returns the single authoritative Master Admin Firebase UID.
+ * Uses process.env.MASTER_ADMIN_UID when provided; defaults to AUTHORITATIVE_MASTER_ADMIN_UID
+ * strictly when reading process.env with MASTER_ADMIN_UID undefined.
+ * Fail-closed when an explicit env object omits MASTER_ADMIN_UID or sets it to ''.
+ * Never derives privileges from emails or names.
  */
 export function resolveMasterAdminUid(env: Record<string, string | undefined> = process.env): string {
-  const raw = (env.MASTER_ADMIN_UID || '').replace(/['"]/g, '').trim();
+  const rawSource =
+    env.MASTER_ADMIN_UID !== undefined
+      ? env.MASTER_ADMIN_UID
+      : env === process.env
+        ? AUTHORITATIVE_MASTER_ADMIN_UID
+        : '';
+  const raw = String(rawSource || '').replace(/['"]/g, '').trim();
   if (!raw || !VALID_DOC_ID_RE.test(raw)) return '';
   return raw;
 }

@@ -306,8 +306,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   try {
-    const { uid, email, fiatCurrency, fiatAmount, cryptoCurrency, cryptoCurrencyCode, network } =
-      req.body || {};
+    const {
+      uid,
+      email,
+      fiatCurrency,
+      fiatAmount,
+      cryptoCurrency,
+      cryptoCurrencyCode,
+      network,
+      preferredPaymentMethod,
+    } = req.body || {};
 
     const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined;
     const verifiedUser = await verifyCallerIdToken(authHeader);
@@ -485,9 +493,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         : String(req.headers['x-forwarded-host'] || req.headers.host || 'usemoneypay.site'),
     );
 
+    const rawPreferredMethod = String(preferredPaymentMethod || '').trim().toLowerCase();
+    const defaultPaymentMethod: 'credit_debit_card' | 'apple_pay' =
+      rawPreferredMethod === 'apple_pay' ? 'apple_pay' : 'credit_debit_card';
+
     const baseWidgetParams: Record<string, unknown> = {
       apiKey,
       referrerDomain,
+      productsAvailed: 'BUY',
       fiatCurrency: normalizedFiat,
       fiatAmount: numericFiatAmount,
       cryptoCurrencyCode: cryptoUpper,
@@ -496,7 +509,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       walletAddress: resolvedWalletAddress,
       partnerCustomerId: cleanUid,
       disableWalletAddressForm: true,
-      defaultPaymentMethod: 'credit_debit_card',
+      defaultPaymentMethod,
       themeColor: '000000',
     };
 
@@ -581,6 +594,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       referrerDomain,
       network: resolvedNetwork,
       walletAddress: resolvedWalletAddress,
+      defaultPaymentMethod,
     });
   } catch (error: any) {
     return res.status(500).json({ error: error.message || 'Erro interno no servidor.' });

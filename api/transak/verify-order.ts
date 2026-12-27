@@ -237,6 +237,21 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }
     }
 
+    if (
+      outcome.status === 'failed' ||
+      outcome.status === 'cancelled' ||
+      outcome.status === 'refunded'
+    ) {
+      console.warn('[TRANSAK_VERIFY_ORDER] Ordem não concluída (sem crédito):', {
+        orderId: outcome.orderId,
+        environment,
+        transakStatus: outcome.transakStatus,
+        status: outcome.status,
+        paymentOptionId: outcome.paymentOptionId || '',
+        reason: outcome.failureReason || outcome.validationErrorCode || 'UNSPECIFIED',
+      });
+    }
+
     return res.status(outcome.httpStatus).json({
       ok: outcome.ok,
       credited: outcome.credited,
@@ -249,9 +264,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       status: outcome.status,
       asset: outcome.asset,
       networkCode: outcome.networkCode,
+      paymentOptionId: outcome.paymentOptionId || '',
       amount: outcome.amount,
       fiatAmountUsd: outcome.fiatAmountUsd,
       feeFiat: outcome.feeFiat,
+      ...(outcome.failureReason ? { failureReason: outcome.failureReason } : {}),
       ...(outcome.validationErrorCode ? { code: outcome.validationErrorCode } : {}),
       message: outcome.message,
       ...(outcome.error ? { error: outcome.error } : {}),
