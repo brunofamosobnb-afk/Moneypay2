@@ -153,6 +153,8 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
   const [transakLiveDiag, setTransakLiveDiag] = useState<{
     fiatHttpStatus: number | null;
     quoteHttpStatus: number | null;
+    quoteErrorCode?: string | null;
+    quoteEndpoint?: string | null;
     cfBlocked: boolean;
     viaProxy: boolean;
     proxyMode?: string;
@@ -634,6 +636,7 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
             fiatAmount: payCurrency === 'AOA' ? Number((numericPay * payToUsdRate).toFixed(2)) : Number(numericPay.toFixed(2)),
             cryptoCurrencyCode: receiveAsset,
             network: resolvedTransakNetwork,
+            paymentMethod: preferredCardMethod,
           }),
         });
         if (!resp.ok || cancelled) return;
@@ -643,6 +646,8 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
           quote?: TransakLiveQuote | null;
           fiatHttpStatus?: number | null;
           quoteHttpStatus?: number | null;
+          quoteErrorCode?: string | null;
+          quoteEndpoint?: string | null;
           cfBlocked?: boolean;
           viaProxy?: boolean;
           proxyMode?: string;
@@ -658,6 +663,8 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
         setTransakLiveDiag({
           fiatHttpStatus: typeof data.fiatHttpStatus === 'number' ? data.fiatHttpStatus : null,
           quoteHttpStatus: typeof data.quoteHttpStatus === 'number' ? data.quoteHttpStatus : null,
+          quoteErrorCode: data.quoteErrorCode ?? null,
+          quoteEndpoint: data.quoteEndpoint ?? null,
           cfBlocked: Boolean(data.cfBlocked),
           viaProxy: Boolean(data.viaProxy),
           proxyMode: data.proxyMode,
@@ -677,7 +684,7 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [user, selectedMethod, payCurrency, receiveAsset, resolvedTransakNetwork, numericPay, payToUsdRate]);
+  }, [user, selectedMethod, payCurrency, receiveAsset, resolvedTransakNetwork, numericPay, payToUsdRate, preferredCardMethod]);
 
   const liveSepaAvailable = useMemo(() => {
     if (payCurrency !== 'EUR' || !transakLiveOptions) return false;
@@ -1249,7 +1256,7 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
               <p>• <strong>SEPA &amp; Apple Pay na Transak:</strong> exibidos automaticamente apenas quando confirmados ativos para {payCurrency === 'AOA' ? 'USD' : payCurrency} na conta Transak.</p>
               {transakLiveDiag && (
                 <p className="text-zinc-300">
-                  • Diagnóstico API ({transakLiveDiag.endpointVersion || 'v1'}): moedas HTTP {transakLiveDiag.fiatHttpStatus ?? '—'} · cotação HTTP {transakLiveDiag.quoteHttpStatus ?? '—'} · via proxy: {transakLiveDiag.viaProxy ? `sim (${transakLiveDiag.proxyMode || 'proxy'})` : 'não'}{transakLiveDiag.cfBlocked ? ' · bloqueio Cloudflare ativo' : ''}.
+                  • Diagnóstico API ({transakLiveDiag.endpointVersion || 'v1'}): moedas HTTP {transakLiveDiag.fiatHttpStatus ?? '—'} · cotação HTTP {transakLiveDiag.quoteHttpStatus ?? '—'}{transakLiveDiag.quoteErrorCode ? ` (${transakLiveDiag.quoteErrorCode})` : ''}{transakLiveDiag.quoteEndpoint ? ` [${transakLiveDiag.quoteEndpoint}]` : ''} · via proxy: {transakLiveDiag.viaProxy ? `sim (${transakLiveDiag.proxyMode || 'proxy'})` : 'não'}{transakLiveDiag.cfBlocked ? ' · bloqueio Cloudflare ativo' : ''}.
                 </p>
               )}
               {transakLiveReason && (

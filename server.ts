@@ -2040,6 +2040,8 @@ app.post('/api/transak/options', requireFirebaseAuth, async (req: Request, res: 
       cryptoCurrencyCode,
       cryptoCurrency,
       network,
+      paymentMethod,
+      quoteCountryCode,
     } = req.body || {};
 
     const rawFiat = String(fiatCurrency || 'EUR').trim().toUpperCase();
@@ -2048,6 +2050,18 @@ app.post('/api/transak/options', requireFirebaseAuth, async (req: Request, res: 
     const reqNet = String(network || '').trim().toLowerCase();
     const numericAmount = Number(fiatAmount);
     const hasValidAmount = Number.isFinite(numericAmount) && numericAmount > 0;
+    const allowedQuoteMethods = new Set([
+      'credit_debit_card',
+      'apple_pay',
+      'sepa_bank_transfer',
+      'google_pay',
+    ]);
+    const rawPaymentMethod = String(paymentMethod || '').trim().toLowerCase();
+    const resolvedPaymentMethod = allowedQuoteMethods.has(rawPaymentMethod)
+      ? rawPaymentMethod
+      : undefined;
+    const rawCountry = String(quoteCountryCode || '').trim().toUpperCase();
+    const resolvedCountryCode = /^[A-Z]{2}$/.test(rawCountry) ? rawCountry : undefined;
 
     const walletLookup = await fetchPlatformWalletsForTransak(authHeader);
     const pw = walletLookup.wallets;
@@ -2159,6 +2173,81 @@ app.post('/api/transak/options', requireFirebaseAuth, async (req: Request, res: 
       return `Resposta HTTP ${status} da Transak.`;
     };
 
+    type QuoteErrorCategory =
+      | 'BAD_REQUEST'
+      | 'UNAUTHORIZED'
+      | 'CLOUDFLARE_BLOCK'
+      | 'FORBIDDEN'
+      | 'ENDPOINT_NOT_FOUND'
+      | 'RATE_LIMITED'
+      | 'PROVIDER_5XX'
+      | 'OTHER_HTTP_ERROR';
+
+    const classifyTransakHttpError = (
+      area: 'fiat' | 'quote',
+      status: number,
+      isCfBlocked: boolean,
+      version: 'v1' | 'v2-fallback',
+      rawText: string,
+    ): { code: QuoteErrorCategory; message: string } => {
+      const endpointPath =
+        area === 'fiat'
+          ? version === 'v1'
+            ? '/fiat/public/v1/currencies/fiat-currencies'
+            : '/api/v2/currencies/fiat-currencies'
+          : version === 'v1'
+          ? '/api/v1/pricing/public/quotes'
+          : '/api/v2/pricing/public/quotes';
+      const detail = extractSafeProviderMessage(rawText, status);
+
+      if (isCfBlocked) {
+        return {
+          code: 'CLOUDFLARE_BLOCK',
+          message: `Cloudflare WAF bloqueou ${endpointPath} (HTTP ${status}). Necessário IP de saída estático (TRANSAK_PROXY_URL) autorizado na whitelist da Transak (${environment}).`,
+        };
+      }
+      if (status === 400) {
+        return {
+          code: 'BAD_REQUEST',
+          message: `Parâmetros inválidos na consulta de ${area === 'quote' ? 'cotação' : 'moedas'} (${version}, HTTP 400): ${detail}`,
+        };
+      }
+      if (status === 401) {
+        return {
+          code: 'UNAUTHORIZED',
+          message: `Credenciais da API Transak rejeitadas em ${endpointPath} (HTTP 401): ${detail}`,
+        };
+      }
+      if (status === 403) {
+        return {
+          code: 'FORBIDDEN',
+          message: `Acesso negado pela Transak em ${endpointPath} (HTTP 403 — verifique permissões ou IP autorizado): ${detail}`,
+        };
+      }
+      if (status === 404) {
+        return {
+          code: 'ENDPOINT_NOT_FOUND',
+          message: `Endpoint de ${area === 'quote' ? 'cotação' : 'moedas'} não encontrado na Transak (${endpointPath}, HTTP 404). Não representa erro de cartão, saldo ou utilizador.`,
+        };
+      }
+      if (status === 429) {
+        return {
+          code: 'RATE_LIMITED',
+          message: `Limite de pedidos (rate limit) atingido na Transak em ${endpointPath} (HTTP 429). Tente novamente em instantes.`,
+        };
+      }
+      if (status >= 500) {
+        return {
+          code: 'PROVIDER_5XX',
+          message: `Indisponibilidade temporária do servidor Transak em ${endpointPath} (HTTP ${status}): ${detail}`,
+        };
+      }
+      return {
+        code: 'OTHER_HTTP_ERROR',
+        message: `Falha ao consultar ${area === 'quote' ? 'cotação' : 'moedas'} (${version}, HTTP ${status}): ${detail}`,
+      };
+    };
+
     const fetchWithControlledV1Fallback = async (
       v1Url: string,
       v2FallbackUrl: string,
@@ -2168,7 +2257,11 @@ app.post('/api/transak/options', requireFirebaseAuth, async (req: Request, res: 
       cfBlocked: boolean;
       version: 'v1' | 'v2-fallback';
     }> => {
-      const headers = { ...TRANSAK_COMMON_HEADERS, 'x-api-key': apiKey };
+      const headers: Record<string, string> = {
+        'User-Agent': TRANSAK_COMMON_HEADERS['User-Agent'],
+        Accept: 'application/json',
+        'x-api-key': apiKey,
+      };
       const first = await transakOutboundFetch(
         v1Url,
         { method: 'GET', headers, signal: AbortSignal.timeout(8_000) },
@@ -2216,6 +2309,9 @@ app.post('/api/transak/options', requireFirebaseAuth, async (req: Request, res: 
     let liveAvailable = false;
     let fiatHttpStatus: number | null = null;
     let quoteHttpStatus: number | null = null;
+    let quoteErrorCode: QuoteErrorCategory | null = null;
+    let quoteEndpoint: string | null = null;
+    let quoteParams: Record<string, string | number> | null = null;
     let cfBlocked = false;
     let endpointVersion: 'v1' | 'v2-fallback' | 'none' = 'none';
     const errors: string[] = [];
@@ -2227,12 +2323,17 @@ app.post('/api/transak/options', requireFirebaseAuth, async (req: Request, res: 
       );
       fiatHttpStatus = fiatRes.resp.status;
       endpointVersion = fiatRes.version;
-      if (fiatRes.cfBlocked) {
-        cfBlocked = true;
-        errors.push(
-          `Cloudflare WAF bloqueou /fiat/public/v1/currencies/fiat-currencies (HTTP ${fiatRes.resp.status}). Necessário IP de saída estático (TRANSAK_PROXY_URL) autorizado na whitelist da Transak (${environment}).`,
+      if (fiatRes.cfBlocked || !fiatRes.resp.ok) {
+        if (fiatRes.cfBlocked) cfBlocked = true;
+        const classified = classifyTransakHttpError(
+          'fiat',
+          fiatRes.resp.status,
+          fiatRes.cfBlocked,
+          fiatRes.version,
+          fiatRes.rawText,
         );
-      } else if (fiatRes.resp.ok) {
+        errors.push(classified.message);
+      } else {
         const fiatJson = JSON.parse(fiatRes.rawText) as {
           response?: Array<Record<string, any>>;
           data?: Array<Record<string, any>>;
@@ -2256,10 +2357,6 @@ app.post('/api/transak/options', requireFirebaseAuth, async (req: Request, res: 
         } else {
           errors.push(`Moeda ${normalizedFiat} não devolvida com paymentOptions pela Transak.`);
         }
-      } else {
-        errors.push(
-          `Falha ao consultar moedas/métodos (${fiatRes.version}, HTTP ${fiatRes.resp.status}): ${extractSafeProviderMessage(fiatRes.rawText, fiatRes.resp.status)}`,
-        );
       }
     } catch (fiatErr) {
       errors.push(
@@ -2277,25 +2374,51 @@ app.post('/api/transak/options', requireFirebaseAuth, async (req: Request, res: 
           network: resolvedNet,
           isBuyOrSell: 'BUY',
         });
+        if (resolvedPaymentMethod) {
+          qParams.set('paymentMethod', resolvedPaymentMethod);
+        }
+        if (resolvedCountryCode) {
+          qParams.set('quoteCountryCode', resolvedCountryCode);
+        }
+        // Non-secret diagnostic summary (never exposes partnerApiKey)
+        quoteParams = {
+          fiatCurrency: normalizedFiat,
+          cryptoCurrency: cryptoUpper,
+          fiatAmount: numericAmount,
+          network: resolvedNet,
+          isBuyOrSell: 'BUY',
+          ...(resolvedPaymentMethod ? { paymentMethod: resolvedPaymentMethod } : {}),
+          ...(resolvedCountryCode ? { quoteCountryCode: resolvedCountryCode } : {}),
+        };
         const quoteUrls = buildTransakPublicEndpointUrls(apiBaseUrl, qParams.toString());
         const quoteRes = await fetchWithControlledV1Fallback(
           quoteUrls.quotes.v1,
           quoteUrls.quotes.v2Fallback,
         );
         quoteHttpStatus = quoteRes.resp.status;
+        quoteEndpoint =
+          quoteRes.version === 'v1'
+            ? '/api/v1/pricing/public/quotes'
+            : '/api/v2/pricing/public/quotes';
         if (endpointVersion === 'none') {
           endpointVersion = quoteRes.version;
         } else if (quoteRes.version === 'v2-fallback') {
           endpointVersion = 'v2-fallback';
         }
-        if (quoteRes.cfBlocked) {
-          cfBlocked = true;
-          if (!errors.some((e) => e.includes('Cloudflare WAF'))) {
-            errors.push(
-              `Cloudflare WAF bloqueou /pricing/public/v1/quotes (HTTP ${quoteRes.resp.status}). Necessário IP de saída estático (TRANSAK_PROXY_URL) autorizado na whitelist da Transak (${environment}).`,
-            );
+        if (quoteRes.cfBlocked || !quoteRes.resp.ok) {
+          if (quoteRes.cfBlocked) cfBlocked = true;
+          const classified = classifyTransakHttpError(
+            'quote',
+            quoteRes.resp.status,
+            quoteRes.cfBlocked,
+            quoteRes.version,
+            quoteRes.rawText,
+          );
+          quoteErrorCode = classified.code;
+          if (!quoteRes.cfBlocked || !errors.some((e) => e.includes('Cloudflare WAF'))) {
+            errors.push(classified.message);
           }
-        } else if (quoteRes.resp.ok) {
+        } else {
           const qJson = JSON.parse(quoteRes.rawText) as {
             response?: Record<string, any>;
             data?: Record<string, any>;
@@ -2317,10 +2440,6 @@ app.post('/api/transak/options', requireFirebaseAuth, async (req: Request, res: 
           } else {
             errors.push('Transak devolveu resposta de cotação sem cryptoAmount válido.');
           }
-        } else {
-          errors.push(
-            `Falha ao consultar cotação (${quoteRes.version}, HTTP ${quoteRes.resp.status}): ${extractSafeProviderMessage(quoteRes.rawText, quoteRes.resp.status)}`,
-          );
         }
       } catch (quoteErr) {
         errors.push(
@@ -2329,7 +2448,7 @@ app.post('/api/transak/options', requireFirebaseAuth, async (req: Request, res: 
       }
     }
 
-    const providerError = errors.length > 0 ? errors.join(' | ').slice(0, 500) : null;
+    const providerError = errors.length > 0 ? errors.join(' | ').slice(0, 600) : null;
 
     res.status(200).json({
       ...baseResponse,
@@ -2338,6 +2457,9 @@ app.post('/api/transak/options', requireFirebaseAuth, async (req: Request, res: 
       quote,
       fiatHttpStatus,
       quoteHttpStatus,
+      quoteErrorCode,
+      quoteEndpoint,
+      quoteParams,
       cfBlocked,
       endpointVersion,
       providerError,

@@ -399,7 +399,7 @@ export function buildTransakPublicEndpointUrls(apiBaseUrl: string, queryString?:
       v2Fallback: `${apiBaseUrl}/api/v2/currencies/fiat-currencies`,
     },
     quotes: {
-      v1: `${apiBaseUrl}/pricing/public/v1/quotes${qs}`,
+      v1: `${apiBaseUrl}/api/v1/pricing/public/quotes${qs}`,
       v2Fallback: `${apiBaseUrl}/api/v2/pricing/public/quotes${qs}`,
     },
   };
