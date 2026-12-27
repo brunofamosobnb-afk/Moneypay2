@@ -61,6 +61,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
     environment,
     setEnvironment,
     notifications,
+    setSelectedNotificationId,
     markNotificationRead,
     markAllNotificationsRead,
     logout,
@@ -378,6 +379,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                           key={n.id}
                           onClick={() => {
                             void markNotificationRead(n.id);
+                            setSelectedNotificationId(n.id);
                             setNotifOpen(false);
                             handleNav('notifications');
                           }}
@@ -388,7 +390,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex items-center gap-1.5 min-w-0">
                               {!n.read && <span className="w-1.5 h-1.5 rounded-full bg-[#E11D48] shrink-0" />}
-                              <p className="text-xs font-semibold text-white truncate">{n.title}</p>
+                              <p className="text-xs font-semibold text-white truncate">{n.title || 'Notificação'}</p>
                             </div>
                             {n.status && (
                               <span className="px-1.5 py-0.5 rounded bg-[#1E1E1E] text-[10px] font-semibold text-zinc-300 shrink-0">
@@ -413,6 +415,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                     <button
                       type="button"
                       onClick={() => {
+                        setSelectedNotificationId(null);
                         setNotifOpen(false);
                         handleNav('notifications');
                       }}

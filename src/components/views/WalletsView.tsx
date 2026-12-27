@@ -20,6 +20,7 @@ import { FEATURED_FIAT_CODES, RECEIVE_CRYPTOS, WALLET_PROVIDERS } from '../../li
 import { ISO_CURRENCIES, findCurrency } from '../../lib/isoCurrencies';
 import { CryptoLogo } from '../AssetLogos';
 import { FrozenAccountBanner } from '../FrozenAccountBanner';
+import { getTransakOrderIdFromTx, isTransakTransaction } from '../../lib/safeRecords';
 import {
   downloadTransactionReceipt,
   formatAOA,
@@ -62,7 +63,7 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate, onBack }) 
   const [verifyingOrderId, setVerifyingOrderId] = useState<string | null>(null);
 
   const handleVerifyTransakTx = async (tx: (typeof transactions)[number]) => {
-    const orderId = (tx.externalOrderId || tx.reference.replace(/^transak_/, '')).trim();
+    const orderId = getTransakOrderIdFromTx(tx);
     if (!orderId || !user?.uid || verifyingOrderId) return;
     setVerifyingOrderId(orderId);
     try {
@@ -211,13 +212,14 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate, onBack }) 
       if (txSearch.trim()) {
         const q = txSearch.toLowerCase();
         return (
-          tx.reference.toLowerCase().includes(q) ||
-          (tx.txid || '').toLowerCase().includes(q) ||
-          (tx.destinationAddress || '').toLowerCase().includes(q) ||
-          (tx.method || '').toLowerCase().includes(q) ||
-          (tx.networkCode || '').toLowerCase().includes(q) ||
-          (tx.externalOrderId || '').toLowerCase().includes(q) ||
-          (tx.failureReason || '').toLowerCase().includes(q)
+          String(tx.reference || '').toLowerCase().includes(q) ||
+          String(tx.id || '').toLowerCase().includes(q) ||
+          String(tx.txid || '').toLowerCase().includes(q) ||
+          String(tx.destinationAddress || '').toLowerCase().includes(q) ||
+          String(tx.method || '').toLowerCase().includes(q) ||
+          String(tx.networkCode || '').toLowerCase().includes(q) ||
+          String(tx.externalOrderId || '').toLowerCase().includes(q) ||
+          String(tx.failureReason || '').toLowerCase().includes(q)
         );
       }
       return true;
@@ -521,7 +523,7 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate, onBack }) 
                         </p>
                       </td>
                       <td className="py-3 px-4 font-mono text-xs text-zinc-300">
-                        <p>{tx.reference}</p>
+                        <p>{tx.reference || tx.externalOrderId || tx.id || '—'}</p>
                         {tx.txid && <p className="text-zinc-400 truncate max-w-[180px]">{tx.txid}</p>}
                         {tx.failureReason &&
                           (tx.status === 'failed' || tx.status === 'cancelled' || tx.status === 'expired' || tx.status === 'refunded') && (
@@ -551,7 +553,8 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate, onBack }) 
                       </td>
                       <td className="py-3 pl-4 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-3">
-                          {(tx.provider === 'TRANSAK' || tx.reference.startsWith('transak_')) &&
+                          {isTransakTransaction(tx) &&
+                            Boolean(getTransakOrderIdFromTx(tx)) &&
                             (tx.status === 'pending' || tx.status === 'processing' || tx.status === 'under_review') && (
                               <button
                                 type="button"
@@ -559,7 +562,7 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate, onBack }) 
                                 onClick={() => void handleVerifyTransakTx(tx)}
                                 className="inline-flex items-center gap-1 text-xs font-semibold text-sky-400 hover:text-sky-300 hover:underline disabled:opacity-50"
                               >
-                                <RefreshCw className={`w-3.5 h-3.5 ${verifyingOrderId === (tx.externalOrderId || tx.reference.replace(/^transak_/, '')).trim() ? 'animate-spin' : ''}`} />
+                                <RefreshCw className={`w-3.5 h-3.5 ${verifyingOrderId === getTransakOrderIdFromTx(tx) ? 'animate-spin' : ''}`} />
                                 Verificar
                               </button>
                             )}

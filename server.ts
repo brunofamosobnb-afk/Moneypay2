@@ -2022,6 +2022,225 @@ function formatReadableTransakError(status: number, data: Record<string, any>, r
   return `HTTP ${status}`;
 }
 
+// POST /api/transak/options - Live Transak EUR/USD -> USDT/USDC/BTC quote, limits & payment options (never fabricated)
+app.post('/api/transak/options', requireFirebaseAuth, async (req: Request, res: Response) => {
+  const requestId = `req_${crypto.randomBytes(6).toString('hex')}`;
+  try {
+    const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined;
+    const {
+      fiatCurrency,
+      fiatAmount,
+      cryptoCurrencyCode,
+      cryptoCurrency,
+      network,
+    } = req.body || {};
+
+    const rawFiat = String(fiatCurrency || 'EUR').trim().toUpperCase();
+    const normalizedFiat = rawFiat === 'AOA' ? 'USD' : rawFiat || 'EUR';
+    const cryptoUpper = String(cryptoCurrencyCode || cryptoCurrency || 'USDT').trim().toUpperCase() || 'USDT';
+    const reqNet = String(network || '').trim().toLowerCase();
+    const numericAmount = Number(fiatAmount);
+    const hasValidAmount = Number.isFinite(numericAmount) && numericAmount > 0;
+
+    const walletLookup = await fetchPlatformWalletsForTransak(authHeader);
+    const pw = walletLookup.wallets;
+    const configuredNetworks: Array<{
+      id: 'polygon' | 'bsc' | 'ethereum' | 'mainnet';
+      code: string;
+      label: string;
+      assets: string[];
+    }> = [];
+
+    const hasPolygon = Boolean((process.env.TRANSAK_ALLOWED_WALLET_POLYGON || '').trim() || pw.polygon);
+    const hasBsc = Boolean((process.env.TRANSAK_ALLOWED_WALLET_BSC || '').trim() || pw.bep20);
+    const hasEth = Boolean((process.env.TRANSAK_ALLOWED_WALLET_ETHEREUM || '').trim());
+    const hasBtc = Boolean((process.env.TRANSAK_ALLOWED_WALLET_BTC || '').trim() || pw.btc);
+
+    if (hasPolygon) {
+      configuredNetworks.push({ id: 'polygon', code: 'POLYGON', label: 'Polygon', assets: ['USDT', 'USDC'] });
+    }
+    if (hasBsc) {
+      configuredNetworks.push({ id: 'bsc', code: 'BEP20', label: 'BNB Smart Chain (BEP20)', assets: ['USDT', 'USDC'] });
+    }
+    if (hasEth) {
+      configuredNetworks.push({ id: 'ethereum', code: 'ERC20', label: 'Ethereum (ERC20)', assets: ['USDT', 'USDC'] });
+    }
+    if (hasBtc) {
+      configuredNetworks.push({ id: 'mainnet', code: 'BTC', label: 'Bitcoin (Mainnet)', assets: ['BTC'] });
+    }
+
+    const cleanEnvVal = (v?: string) => (v || '').replace(/^['"]|['"]$/g, '').trim();
+    const apiKey = cleanEnvVal(process.env.VITE_TRANSAK_API_KEY);
+    const rawTransakEnv = cleanEnvVal(process.env.VITE_TRANSAK_ENV || 'STAGING').toUpperCase();
+    const isProd = rawTransakEnv === 'PRODUCTION';
+    const environment = isProd ? 'PRODUCTION' : 'STAGING';
+    const apiBaseUrl = isProd ? 'https://api.transak.com' : 'https://api-stg.transak.com';
+    const rawProxyUrl = cleanEnvVal(process.env.TRANSAK_PROXY_URL).replace(/\/+$/, '');
+    let proxyBaseUrl = '';
+    if (rawProxyUrl) {
+      try {
+        const parsedProxy = new URL(rawProxyUrl);
+        if (parsedProxy.protocol === 'https:' || parsedProxy.protocol === 'http:') {
+          proxyBaseUrl = rawProxyUrl;
+        }
+      } catch {
+        proxyBaseUrl = '';
+      }
+    }
+    const buildUrl = (target: string) =>
+      proxyBaseUrl ? `${proxyBaseUrl}?target=${encodeURIComponent(target)}` : target;
+
+    const resolvedNet =
+      cryptoUpper === 'BTC'
+        ? 'mainnet'
+        : reqNet === 'bsc' || reqNet === 'bep20'
+        ? 'bsc'
+        : reqNet === 'ethereum' || reqNet === 'erc20' || reqNet === 'eth'
+        ? 'ethereum'
+        : 'polygon';
+
+    const baseResponse = {
+      ok: true,
+      requestId,
+      environment,
+      fiatCurrency: normalizedFiat,
+      fiatPreserved: rawFiat !== 'AOA',
+      cryptoCurrency: cryptoUpper,
+      network: resolvedNet,
+      configuredNetworks,
+      tronSupportedByTransak: false,
+    };
+
+    if (!apiKey) {
+      res.status(200).json({
+        ...baseResponse,
+        liveAvailable: false,
+        paymentOptions: null,
+        quote: null,
+        reason: 'Chave Transak ausente no servidor — disponibilidade real não confirmada.',
+      });
+      return;
+    }
+
+    let paymentOptions: Array<{
+      id: string;
+      name: string;
+      isActive: boolean;
+      minAmount?: number;
+      maxAmount?: number;
+      processingTime?: string;
+    }> | null = null;
+    let quote: {
+      fiatCurrency: string;
+      fiatAmount: number;
+      cryptoCurrency: string;
+      cryptoAmount: number;
+      network: string;
+      conversionPrice: number;
+      totalFee: number;
+      networkFee?: number;
+      paymentMethod?: string;
+    } | null = null;
+    let liveAvailable = false;
+    let liveError = '';
+
+    try {
+      const fiatResp = await fetch(buildUrl(`${apiBaseUrl}/api/v2/currencies/fiat-currencies`), {
+        method: 'GET',
+        headers: { ...TRANSAK_COMMON_HEADERS, 'x-api-key': apiKey },
+        signal: AbortSignal.timeout(8_000),
+      });
+      const fiatRaw = await fiatResp.text();
+      if (!isTransakCloudflareBlock(fiatRaw, fiatResp.headers.get('content-type')) && fiatResp.ok) {
+        const fiatJson = JSON.parse(fiatRaw) as { response?: Array<Record<string, any>>; data?: Array<Record<string, any>> };
+        const list = Array.isArray(fiatJson?.response)
+          ? fiatJson.response
+          : Array.isArray(fiatJson?.data)
+          ? fiatJson.data
+          : [];
+        const match = list.find((c) => String(c?.symbol || '').toUpperCase() === normalizedFiat);
+        if (match && Array.isArray(match.paymentOptions)) {
+          liveAvailable = true;
+          paymentOptions = match.paymentOptions.map((po: Record<string, any>) => ({
+            id: String(po?.id || ''),
+            name: String(po?.name || po?.id || ''),
+            isActive: po?.isActive !== false && po?.isAllowed !== false,
+            ...(Number.isFinite(Number(po?.minAmount)) ? { minAmount: Number(po.minAmount) } : {}),
+            ...(Number.isFinite(Number(po?.maxAmount)) ? { maxAmount: Number(po.maxAmount) } : {}),
+            ...(typeof po?.processingTime === 'string' ? { processingTime: po.processingTime } : {}),
+          }));
+        }
+      } else if (isTransakCloudflareBlock(fiatRaw, fiatResp.headers.get('content-type'))) {
+        liveError = 'Consulta pública bloqueada temporariamente pelo Cloudflare da Transak.';
+      }
+    } catch {
+      liveError = 'Timeout ao consultar métodos de pagamento na Transak.';
+    }
+
+    if (hasValidAmount) {
+      try {
+        const qParams = new URLSearchParams({
+          partnerApiKey: apiKey,
+          fiatCurrency: normalizedFiat,
+          cryptoCurrency: cryptoUpper,
+          fiatAmount: String(numericAmount),
+          network: resolvedNet,
+          isBuyOrSell: 'BUY',
+        });
+        const quoteResp = await fetch(
+          buildUrl(`${apiBaseUrl}/api/v2/pricing/public/quotes?${qParams.toString()}`),
+          {
+            method: 'GET',
+            headers: { ...TRANSAK_COMMON_HEADERS, 'x-api-key': apiKey },
+            signal: AbortSignal.timeout(8_000),
+          },
+        );
+        const quoteRaw = await quoteResp.text();
+        if (!isTransakCloudflareBlock(quoteRaw, quoteResp.headers.get('content-type')) && quoteResp.ok) {
+          const qJson = JSON.parse(quoteRaw) as { response?: Record<string, any>; data?: Record<string, any> };
+          const qData = qJson?.response || qJson?.data;
+          if (qData && typeof qData === 'object' && Number.isFinite(Number(qData.cryptoAmount))) {
+            liveAvailable = true;
+            quote = {
+              fiatCurrency: String(qData.fiatCurrency || normalizedFiat).toUpperCase(),
+              fiatAmount: Number(qData.fiatAmount ?? numericAmount),
+              cryptoCurrency: String(qData.cryptoCurrency || cryptoUpper).toUpperCase(),
+              cryptoAmount: Number(qData.cryptoAmount),
+              network: String(qData.network || resolvedNet),
+              conversionPrice: Number(qData.conversionPrice ?? 0),
+              totalFee: Number(qData.totalFee ?? 0),
+              ...(Number.isFinite(Number(qData.networkFee)) ? { networkFee: Number(qData.networkFee) } : {}),
+              ...(typeof qData.paymentMethod === 'string' ? { paymentMethod: qData.paymentMethod } : {}),
+            };
+          }
+        }
+      } catch {
+        if (!liveError) liveError = 'Timeout ao consultar cotação na Transak.';
+      }
+    }
+
+    res.status(200).json({
+      ...baseResponse,
+      liveAvailable,
+      paymentOptions,
+      quote,
+      ...(liveError ? { reason: liveError } : {}),
+    });
+  } catch (err) {
+    const safeMsg = sanitizeFailureReason(err instanceof Error ? err.message : 'Erro interno');
+    res.status(200).json({
+      ok: true,
+      requestId,
+      liveAvailable: false,
+      paymentOptions: null,
+      quote: null,
+      configuredNetworks: [],
+      tronSupportedByTransak: false,
+      reason: safeMsg,
+    });
+  }
+});
+
 // POST /api/transak/create-session - Create Transak secure widget checkout session
 app.post('/api/transak/create-session', requireFirebaseAuth, async (req: Request, res: Response) => {
   const requestId = `req_${crypto.randomBytes(6).toString('hex')}`;
@@ -2103,6 +2322,15 @@ app.post('/api/transak/create-session', requireFirebaseAuth, async (req: Request
       const envEth = (process.env.TRANSAK_ALLOWED_WALLET_ETHEREUM || '').trim();
       const configuredPolygon = envPolygon || platformWallets.polygon;
       const configuredBsc = envBsc || platformWallets.bep20;
+
+      if (reqNet === 'tron' || reqNet === 'trc20' || reqNet === 'trx') {
+        res.status(400).json({
+          error:
+            'A rede TRON (TRC20) não é suportada pelo checkout EVM da Transak na MONEY PAY. Selecione Polygon ou BNB Smart Chain (BEP20), ou utilize Depósito Cripto Multi-Rede para TRC20.',
+          requestId,
+        });
+        return;
+      }
 
       if (reqNet === 'bsc' || reqNet === 'bep20') {
         resolvedNetwork = 'bsc';
@@ -2272,8 +2500,12 @@ app.post('/api/transak/create-session', requireFirebaseAuth, async (req: Request
     );
 
     const rawPreferredMethod = String(preferredPaymentMethod || '').trim().toLowerCase();
-    const defaultPaymentMethod: 'credit_debit_card' | 'apple_pay' =
-      rawPreferredMethod === 'apple_pay' ? 'apple_pay' : 'credit_debit_card';
+    const defaultPaymentMethod: 'credit_debit_card' | 'apple_pay' | 'sepa_bank_transfer' =
+      rawPreferredMethod === 'apple_pay'
+        ? 'apple_pay'
+        : rawPreferredMethod === 'sepa_bank_transfer' && normalizedFiat === 'EUR'
+        ? 'sepa_bank_transfer'
+        : 'credit_debit_card';
 
     const baseWidgetParams: Record<string, unknown> = {
       apiKey,

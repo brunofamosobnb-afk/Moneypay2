@@ -91,6 +91,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
     transactions,
     environment,
     notifications,
+    setSelectedNotificationId,
     markNotificationRead,
     markAllNotificationsRead,
   } = useApp();
@@ -504,6 +505,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
                         type="button"
                         onClick={() => {
                           void markNotificationRead(n.id);
+                          setSelectedNotificationId(n.id);
                           setNotifDropdownOpen(false);
                           onNavigate('notifications');
                         }}
@@ -514,7 +516,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-1.5 min-w-0">
                             {!n.read && <span className="w-1.5 h-1.5 rounded-full bg-[#E11D48] shrink-0" />}
-                            <p className="text-xs font-semibold text-white truncate">{n.title}</p>
+                            <p className="text-xs font-semibold text-white truncate">{n.title || 'Notificação'}</p>
                           </div>
                           {n.status && (
                             <span className="px-1.5 py-0.5 rounded bg-[#1E1E1E] text-[10px] font-semibold text-zinc-300 shrink-0">
@@ -537,12 +539,13 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
                   <button
                     type="button"
                     onClick={() => {
+                      setSelectedNotificationId(null);
                       setNotifDropdownOpen(false);
                       onNavigate('notifications');
                     }}
                     className="w-full py-2 rounded-xl bg-[#1A1A1A] hover:bg-[#242424] border border-[#2A2A2A] text-xs font-semibold text-white transition text-center"
                   >
-                    Ver Centro de notificações
+                    Ver todas as notificações
                   </button>
                 </div>
               </div>
@@ -874,7 +877,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
                         {formatDateTime(tx.createdAt)}
                         {tx.networkCode ? ` · ${tx.networkCode}` : ''}
                       </p>
-                      {tx.failureReason && (tx.status === 'failed' || tx.status === 'cancelled' || tx.status === 'expired') && (
+                      {tx.failureReason && (tx.status === 'failed' || tx.status === 'cancelled' || tx.status === 'expired' || tx.status === 'refunded') && (
                         <p className="text-[11px] text-rose-400/90 truncate max-w-[220px]">
                           {tx.failureReason}
                         </p>

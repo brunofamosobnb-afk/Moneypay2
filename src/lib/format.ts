@@ -252,6 +252,7 @@ export function downloadTransactionReceipt(tx: TransactionRecord): void {
     tx.iban ? `IBAN destino:       ${tx.iban}` : null,
     tx.beneficiaryName ? `Beneficiário:       ${tx.beneficiaryName}` : null,
     tx.txid ? `TXID / Hash:        ${tx.txid}` : null,
+    tx.failureReason ? `Motivo da recusa:   ${tx.failureReason}` : null,
     tx.proofNote ? `Nota / Referência:  ${tx.proofNote}` : null,
     tx.notes ? `Observações:        ${tx.notes}` : null,
     '',
@@ -273,14 +274,21 @@ export function downloadTransactionReceipt(tx: TransactionRecord): void {
 
 export function toDate(value: unknown): Date | null {
   if (!value) return null;
-  if (value instanceof Date) return value;
-  if (
-    typeof value === 'object' &&
-    value !== null &&
-    'toDate' in value &&
-    typeof (value as { toDate: () => Date }).toDate === 'function'
-  ) {
-    return (value as { toDate: () => Date }).toDate();
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value;
+  if (typeof value === 'object' && value !== null) {
+    if ('toDate' in value && typeof (value as { toDate: () => Date }).toDate === 'function') {
+      try {
+        const d = (value as { toDate: () => Date }).toDate();
+        return Number.isNaN(d.getTime()) ? null : d;
+      } catch {
+        return null;
+      }
+    }
+    const sec = (value as { seconds?: number; _seconds?: number }).seconds ?? (value as { _seconds?: number })._seconds;
+    if (typeof sec === 'number' && Number.isFinite(sec)) {
+      const parsed = new Date(sec * 1000);
+      return Number.isNaN(parsed.getTime()) ? null : parsed;
+    }
   }
   if (typeof value === 'string' || typeof value === 'number') {
     const parsed = new Date(value);

@@ -1,5 +1,10 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  getTimestampMs,
+  normalizeNotificationRecord,
+  normalizeTransactionRecord,
+} from '../lib/safeRecords';
+import {
   User,
   createUserWithEmailAndPassword,
   onAuthStateChanged,
@@ -262,6 +267,8 @@ interface AppContextValue {
   savedWallets: SavedWallet[];
   sessions: UserSession[];
   notifications: AppNotification[];
+  selectedNotificationId: string | null;
+  setSelectedNotificationId: (id: string | null) => void;
   refunds: RefundRequest[];
   allRefunds: RefundRequest[];
   tickets: SupportTicket[];
@@ -720,6 +727,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [savedWallets, setSavedWallets] = useState<SavedWallet[]>([]);
   const [sessions, setSessions] = useState<UserSession[]>([]);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [selectedNotificationId, setSelectedNotificationId] = useState<string | null>(null);
   const [refunds, setRefunds] = useState<RefundRequest[]>([]);
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
 
@@ -1214,15 +1222,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'transactions'), where('ownerId', '==', uid), limit(80)),
+        query(collection(db, 'transactions'), where('ownerId', '==', uid), limit(100)),
         (snap) => {
           const list = snap.docs
-            .map((d) => d.data() as TransactionRecord)
-            .sort((a, b) => {
-              const ta = (a.createdAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
-              const tb = (b.createdAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
-              return tb - ta;
-            });
+            .map((d) => normalizeTransactionRecord(d.id, d.data() as Record<string, unknown>))
+            .sort((a, b) => getTimestampMs(b.createdAt) - getTimestampMs(a.createdAt));
           setTransactions(list);
         },
         (err) => handleFirestoreError(err, OperationType.LIST, 'transactions'),
@@ -1230,15 +1234,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'notifications'), where('ownerId', '==', uid), limit(40)),
+        query(collection(db, 'notifications'), where('ownerId', '==', uid), limit(100)),
         (snap) => {
           const list = snap.docs
-            .map((d) => d.data() as AppNotification)
-            .sort((a, b) => {
-              const ta = (a.createdAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
-              const tb = (b.createdAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
-              return tb - ta;
-            });
+            .map((d) => normalizeNotificationRecord(d.id, d.data() as Record<string, unknown>, uid))
+            .sort((a, b) => getTimestampMs(b.createdAt) - getTimestampMs(a.createdAt));
           setNotifications(list);
         },
         (err) => handleFirestoreError(err, OperationType.LIST, 'notifications'),
@@ -1767,7 +1767,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         canTx,
         async () => {
           const s = await getDocs(query(collection(db, 'transactions'), orderBy('createdAt', 'desc'), limit(150)));
-          return s.docs.map((d) => d.data() as TransactionRecord);
+          return s.docs.map((d) => normalizeTransactionRecord(d.id, d.data() as Record<string, unknown>));
         },
         [],
       ),
@@ -4153,22 +4153,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const markNotificationRead = useCallback(async (notifId: string) => {
+    const cleanId = String(notifId || '').trim();
+    if (!cleanId) return;
+    // Optimistically reflect read state while Firestore commits.
+    setNotifications((prev) => prev.map((n) => (n.id === cleanId ? { ...n, read: true } : n)));
     try {
-      await updateDoc(doc(db, 'notifications', notifId), { read: true });
+      await updateDoc(doc(db, 'notifications', cleanId), { read: true });
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `notifications/${notifId}`);
+      handleFirestoreError(error, OperationType.UPDATE, `notifications/${cleanId}`);
     }
   }, []);
 
   const markAllNotificationsRead = useCallback(async () => {
-    const unread = notifications.filter((n) => !n.read);
+    const unread = notifications.filter((n) => !n.read && n.id);
     if (unread.length === 0) return;
-    const batch = writeBatch(db);
-    unread.forEach((n) => batch.update(doc(db, 'notifications', n.id), { read: true }));
+    setNotifications((prev) => prev.map((n) => (n.read ? n : { ...n, read: true })));
     try {
-      await batch.commit();
-    } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, 'notifications');
+      // Chunk batches safely below Firestore's 500-op limit.
+      for (let i = 0; i < unread.length; i += 400) {
+        const chunk = unread.slice(i, i + 400);
+        const batch = writeBatch(db);
+        chunk.forEach((n) => batch.update(doc(db, 'notifications', n.id), { read: true }));
+        await batch.commit();
+      }
+    } catch {
+      // Fallback per-doc so a single legacy malformed notification never blocks the rest.
+      const results = await Promise.allSettled(
+        unread.map((n) => updateDoc(doc(db, 'notifications', n.id), { read: true })),
+      );
+      const firstRejected = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+      if (firstRejected) {
+        handleFirestoreError(firstRejected.reason, OperationType.UPDATE, 'notifications');
+      }
     }
   }, [notifications]);
 
@@ -8068,7 +8084,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       environment, setEnvironment, exchangeConfig, platformRates, platformWallets, platformFees, platformEarn, networks, integrations, integrationLogs,
       blockchainWallets, blockchainEvents, custodyWallets, custodyTransfers, depositAddresses,
       ledgerEntries, userLedgerEntries, blockedAddresses, bankDetails,
-      transactions, allTransactions, savedWallets, sessions, notifications,
+      transactions, allTransactions, savedWallets, sessions, notifications, selectedNotificationId, setSelectedNotificationId,
       refunds, allRefunds, tickets, allTickets, allUsers, rateHistory,
       treasuryWithdrawals, auditLogs, toasts, pushToast, dismissToast,
       signInWithGoogle, signInWithEmail, registerWithEmail, resetPassword, logout,
@@ -8103,7 +8119,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       environment, setEnvironment, exchangeConfig, platformRates, platformWallets, platformFees, platformEarn, networks, integrations, integrationLogs,
       blockchainWallets, blockchainEvents, custodyWallets, custodyTransfers, depositAddresses,
       ledgerEntries, userLedgerEntries, blockedAddresses, bankDetails,
-      transactions, allTransactions, savedWallets, sessions, notifications,
+      transactions, allTransactions, savedWallets, sessions, notifications, selectedNotificationId, setSelectedNotificationId,
       refunds, allRefunds, tickets, allTickets, allUsers, rateHistory,
       treasuryWithdrawals, auditLogs, toasts, pushToast, dismissToast,
       signInWithGoogle, signInWithEmail, registerWithEmail, resetPassword, logout,

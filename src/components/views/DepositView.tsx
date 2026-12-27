@@ -37,7 +37,29 @@ interface DepositViewProps {
 type PayCurrency = 'EUR' | 'USD' | 'AOA';
 type ReceiveAsset = 'USDT' | 'USDC' | 'BTC';
 type PaymentMethodType = 'card' | 'crypto' | 'bank';
-type CardEntryPreference = 'credit_debit_card' | 'apple_pay';
+type CardEntryPreference = 'credit_debit_card' | 'apple_pay' | 'sepa_bank_transfer';
+type TransakEvmNetwork = 'polygon' | 'bsc';
+
+interface TransakLiveOption {
+  id: string;
+  name: string;
+  isActive: boolean;
+  minAmount?: number;
+  maxAmount?: number;
+  processingTime?: string;
+}
+
+interface TransakLiveQuote {
+  fiatCurrency: string;
+  fiatAmount: number;
+  cryptoCurrency: string;
+  cryptoAmount: number;
+  network: string;
+  conversionPrice: number;
+  totalFee: number;
+  networkFee?: number;
+  paymentMethod?: string;
+}
 
 function detectApplePayDeviceSupport(): boolean {
   if (typeof window === 'undefined') return false;
@@ -123,6 +145,12 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
   const [canOfferApplePay, setCanOfferApplePay] = useState<boolean>(false);
   const [preferredCardMethod, setPreferredCardMethod] =
     useState<CardEntryPreference>('credit_debit_card');
+  const [selectedTransakNet, setSelectedTransakNet] = useState<TransakEvmNetwork>('polygon');
+  const [transakLiveOptions, setTransakLiveOptions] = useState<TransakLiveOption[] | null>(null);
+  const [transakLiveQuote, setTransakLiveQuote] = useState<TransakLiveQuote | null>(null);
+  const [transakLiveChecked, setTransakLiveChecked] = useState<boolean>(false);
+  const [transakLiveReason, setTransakLiveReason] = useState<string | null>(null);
+  const [showMoreMethodDetails, setShowMoreMethodDetails] = useState<boolean>(false);
   const confirmingOrdersRef = useRef<Set<string>>(new Set());
   const transakEnv =
     String(import.meta.env.VITE_TRANSAK_ENV || 'STAGING').toUpperCase() === 'PRODUCTION'
@@ -133,7 +161,7 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
     const supported = detectApplePayDeviceSupport();
     setCanOfferApplePay(supported);
     if (!supported) {
-      setPreferredCardMethod('credit_debit_card');
+      setPreferredCardMethod((prev) => (prev === 'apple_pay' ? 'credit_debit_card' : prev));
     }
   }, []);
 
@@ -225,7 +253,7 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
               ? 'Ordem expirada'
               : result.status === 'refunded'
               ? 'Ordem reembolsada'
-              : result.failureReason?.toLowerCase().includes('insufficient')
+              : /(?:insufficient|not\s+sufficient)\s*(?:balance|funds?)|\b20051\b/i.test(result.failureReason || '')
               ? 'Saldo insuficiente no cartão'
               : /3d-?secure|3ds|authenticat/i.test(result.failureReason || '')
               ? 'Falha na autenticação 3D-Secure'
@@ -316,7 +344,10 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
       const eventId = typeof payload.event_id === 'string' ? payload.event_id.trim() : '';
       const orderStatus =
         typeof payload.data?.status === 'string' ? payload.data.status.trim().toUpperCase() : '';
-      const orderId = typeof payload.data?.id === 'string' ? payload.data.id.trim() : '';
+      const orderId =
+        (typeof payload.data?.id === 'string' ? payload.data.id.trim() : '') ||
+        activeTransakOrderId ||
+        '';
 
       if (eventId === 'TRANSAK_WIDGET_CLOSE') {
         closeCardModal();
@@ -341,6 +372,13 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
         orderStatus === 'REFUNDED';
 
       if (isFailureOrCancelEvent) {
+        const rawEventReason =
+          typeof payload.data?.statusReason === 'string' && payload.data.statusReason.trim()
+            ? payload.data.statusReason.trim().slice(0, 180)
+            : typeof payload.data?.errorMessage === 'string' && payload.data.errorMessage.trim()
+            ? payload.data.errorMessage.trim().slice(0, 180)
+            : '';
+
         const fallbackMsg =
           orderStatus === 'CANCELLED' || eventId === 'TRANSAK_ORDER_CANCELLED'
             ? 'Ordem cancelada na Transak. Nenhum valor foi creditado.'
@@ -348,10 +386,17 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
             ? 'Ordem expirada na Transak. Nenhum valor foi creditado.'
             : orderStatus === 'REFUNDED'
             ? 'Pagamento reembolsado na Transak. Nenhum valor foi creditado.'
+            : rawEventReason
+            ? `Pagamento não concluído na Transak (${rawEventReason}). Nenhum valor foi creditado.`
             : 'Pagamento recusado ou falhou na Transak. Nenhum valor foi creditado.';
 
         let resolvedMsg = fallbackMsg;
-        let resolvedTitle = 'Pagamento não concluído';
+        let resolvedTitle =
+          /(?:insufficient|not\s+sufficient)\s*(?:balance|funds?)|\b20051\b/i.test(rawEventReason)
+            ? 'Saldo insuficiente no cartão'
+            : /3d-?secure|3ds|authenticat/i.test(rawEventReason)
+            ? 'Falha na autenticação 3D-Secure'
+            : 'Pagamento não concluído';
 
         if (orderId && user?.uid && !confirmingOrdersRef.current.has(orderId)) {
           confirmingOrdersRef.current.add(orderId);
@@ -406,10 +451,12 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
                 resolvedTitle = 'Ordem expirada';
               } else if (serverData.status === 'refunded' || orderStatus === 'REFUNDED') {
                 resolvedTitle = 'Ordem reembolsada';
-              } else if (serverData.failureReason?.toLowerCase().includes('insufficient')) {
+              } else if (/(?:insufficient|not\s+sufficient)\s*(?:balance|funds?)|\b20051\b/i.test(serverData.failureReason || '')) {
                 resolvedTitle = 'Saldo insuficiente no cartão';
               } else if (/3d-?secure|3ds|authenticat/i.test(serverData.failureReason || '')) {
                 resolvedTitle = 'Falha na autenticação 3D-Secure';
+              } else {
+                resolvedTitle = 'Pagamento recusado';
               }
             } else {
               confirmingOrdersRef.current.delete(orderId);
@@ -532,10 +579,101 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
     return (fromNet || '').trim();
   }, [selectedCryptoNet, receiveAsset, platformWallets, blockchainWallets, networks]);
 
-  const resolvedTransakNetwork = useMemo<'polygon' | 'mainnet'>(() => {
+  const configuredTransakEvmNetworks = useMemo<TransakEvmNetwork[]>(() => {
+    const netMap = platformWallets.networkAddresses || {};
+    const hasPolygon = Boolean(
+      (netMap.polygon || netMap.POLYGON || netMap.matic || '').trim(),
+    );
+    const hasBsc = Boolean(
+      (netMap.bsc || netMap.BSC || netMap.bep20 || netMap.BEP20 || platformWallets.bep20Address || '').trim(),
+    );
+    const list: TransakEvmNetwork[] = [];
+    if (hasPolygon) list.push('polygon');
+    if (hasBsc) list.push('bsc');
+    return list.length > 0 ? list : ['polygon'];
+  }, [platformWallets]);
+
+  useEffect(() => {
+    if (receiveAsset !== 'BTC' && !configuredTransakEvmNetworks.includes(selectedTransakNet)) {
+      setSelectedTransakNet(configuredTransakEvmNetworks[0]);
+    }
+  }, [configuredTransakEvmNetworks, selectedTransakNet, receiveAsset]);
+
+  const resolvedTransakNetwork = useMemo<'polygon' | 'bsc' | 'mainnet'>(() => {
     if (receiveAsset === 'BTC') return 'mainnet';
-    return 'polygon';
-  }, [receiveAsset]);
+    return configuredTransakEvmNetworks.includes(selectedTransakNet)
+      ? selectedTransakNet
+      : configuredTransakEvmNetworks[0];
+  }, [receiveAsset, selectedTransakNet, configuredTransakEvmNetworks]);
+
+  // Real-time read-only Transak options & quote check (strictly preserves EUR, never invents availability).
+  useEffect(() => {
+    if (!user?.uid || selectedMethod !== 'card') return;
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        const idToken = await user.getIdToken();
+        if (!idToken || cancelled) return;
+        const resp = await fetch('/api/transak/options', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            fiatCurrency: payCurrency === 'AOA' ? 'USD' : payCurrency,
+            fiatAmount: payCurrency === 'AOA' ? Number((numericPay * payToUsdRate).toFixed(2)) : Number(numericPay.toFixed(2)),
+            cryptoCurrencyCode: receiveAsset,
+            network: resolvedTransakNetwork,
+          }),
+        });
+        if (!resp.ok || cancelled) return;
+        const data = (await resp.json().catch(() => null)) as {
+          liveAvailable?: boolean;
+          paymentOptions?: TransakLiveOption[] | null;
+          quote?: TransakLiveQuote | null;
+          reason?: string;
+        } | null;
+        if (!data || cancelled) return;
+        setTransakLiveChecked(true);
+        setTransakLiveOptions(Array.isArray(data.paymentOptions) ? data.paymentOptions : null);
+        setTransakLiveQuote(data.quote || null);
+        setTransakLiveReason(data.reason || null);
+      } catch {
+        if (!cancelled) {
+          setTransakLiveChecked(true);
+          setTransakLiveOptions(null);
+          setTransakLiveQuote(null);
+        }
+      }
+    }, 450);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [user, selectedMethod, payCurrency, receiveAsset, resolvedTransakNetwork, numericPay, payToUsdRate]);
+
+  const liveSepaAvailable = useMemo(() => {
+    if (payCurrency !== 'EUR' || !transakLiveOptions) return false;
+    return transakLiveOptions.some(
+      (po) => po.id.toLowerCase().includes('sepa') && po.isActive,
+    );
+  }, [payCurrency, transakLiveOptions]);
+
+  const liveApplePayAllowed = useMemo(() => {
+    if (!canOfferApplePay) return false;
+    if (!transakLiveOptions) return true; // Keep device-eligible option only when provider hasn't explicitly disabled it
+    const found = transakLiveOptions.find((po) => po.id.toLowerCase().includes('apple'));
+    return found ? found.isActive : false;
+  }, [canOfferApplePay, transakLiveOptions]);
+
+  useEffect(() => {
+    if (preferredCardMethod === 'sepa_bank_transfer' && !liveSepaAvailable) {
+      setPreferredCardMethod('credit_debit_card');
+    } else if (preferredCardMethod === 'apple_pay' && !liveApplePayAllowed) {
+      setPreferredCardMethod('credit_debit_card');
+    }
+  }, [preferredCardMethod, liveSepaAvailable, liveApplePayAllowed]);
 
   const validateCardPreconditions = () => {
     if (!user?.uid) {
@@ -579,6 +717,13 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
       const fiatAmount =
         payCurrency === 'AOA' ? check.usdEquivalent : Number(numericPay.toFixed(2));
 
+      const effectiveMethod: CardEntryPreference =
+        preferredCardMethod === 'sepa_bank_transfer' && liveSepaAvailable
+          ? 'sepa_bank_transfer'
+          : preferredCardMethod === 'apple_pay' && liveApplePayAllowed
+          ? 'apple_pay'
+          : 'credit_debit_card';
+
       const response = await fetch('/api/transak/create-session', {
         method: 'POST',
         headers: {
@@ -592,7 +737,7 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
           fiatAmount,
           cryptoCurrencyCode: receiveAsset,
           network: resolvedTransakNetwork,
-          preferredPaymentMethod: canOfferApplePay ? preferredCardMethod : 'credit_debit_card',
+          preferredPaymentMethod: effectiveMethod,
         }),
       });
 
@@ -908,13 +1053,45 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
           </button>
 
           {selectedMethod === 'card' && (
-            <div className="px-4 py-3 bg-[#101010] border-t border-[#1F1F1F] space-y-2.5">
-              {canOfferApplePay && (
-                <div className="flex items-center gap-2">
+            <div className="px-4 py-3.5 bg-[#101010] border-t border-[#1F1F1F] space-y-3">
+              {/* Seleção de rede suportada pela Transak (TRON/TRC20 não é enviado para checkout EVM) */}
+              {receiveAsset !== 'BTC' && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[10px] text-zinc-400">
+                    <span className="uppercase font-semibold tracking-wider">Rede de liquidação (Transak)</span>
+                    <span className="font-mono text-zinc-500">
+                      {resolvedTransakNetwork === 'bsc' ? 'BEP20' : 'POLYGON'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {configuredTransakEvmNetworks.map((net) => (
+                      <button
+                        key={net}
+                        type="button"
+                        onClick={() => setSelectedTransakNet(net)}
+                        className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold border transition ${
+                          resolvedTransakNetwork === net
+                            ? 'bg-white text-black border-white'
+                            : 'bg-[#181818] text-zinc-300 border-[#2C2C2C] hover:border-zinc-500'
+                        }`}
+                      >
+                        {net === 'bsc' ? 'BNB Smart Chain (BEP20)' : 'Polygon'}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="text-[10px] text-zinc-500">
+                    TRON (TRC20) não é suportado pelo checkout EVM da Transak — para TRC20 use «Cripto Multi-Rede».
+                  </p>
+                </div>
+              )}
+
+              {/* Opções de entrada dentro da Transak (apenas métodos realmente suportados/confirmados) */}
+              {(liveApplePayAllowed || liveSepaAvailable) && (
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={() => setPreferredCardMethod('credit_debit_card')}
-                    className={`flex-1 py-2 px-3 rounded-xl text-xs font-semibold border transition ${
+                    className={`flex-1 min-w-[120px] py-2 px-3 rounded-xl text-xs font-semibold border transition ${
                       preferredCardMethod === 'credit_debit_card'
                         ? 'bg-white text-black border-white'
                         : 'bg-[#181818] text-zinc-300 border-[#2C2C2C] hover:border-zinc-500'
@@ -922,24 +1099,58 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
                   >
                     Cartão Visa / Mastercard
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setPreferredCardMethod('apple_pay')}
-                    className={`flex-1 py-2 px-3 rounded-xl text-xs font-semibold border transition ${
-                      preferredCardMethod === 'apple_pay'
-                        ? 'bg-white text-black border-white'
-                        : 'bg-[#181818] text-zinc-300 border-[#2C2C2C] hover:border-zinc-500'
-                    }`}
-                  >
-                    Apple Pay
-                  </button>
+                  {liveApplePayAllowed && (
+                    <button
+                      type="button"
+                      onClick={() => setPreferredCardMethod('apple_pay')}
+                      className={`flex-1 min-w-[100px] py-2 px-3 rounded-xl text-xs font-semibold border transition ${
+                        preferredCardMethod === 'apple_pay'
+                          ? 'bg-white text-black border-white'
+                          : 'bg-[#181818] text-zinc-300 border-[#2C2C2C] hover:border-zinc-500'
+                      }`}
+                    >
+                      Apple Pay
+                    </button>
+                  )}
+                  {liveSepaAvailable && (
+                    <button
+                      type="button"
+                      onClick={() => setPreferredCardMethod('sepa_bank_transfer')}
+                      className={`flex-1 min-w-[100px] py-2 px-3 rounded-xl text-xs font-semibold border transition ${
+                        preferredCardMethod === 'sepa_bank_transfer'
+                          ? 'bg-white text-black border-white'
+                          : 'bg-[#181818] text-zinc-300 border-[#2C2C2C] hover:border-zinc-500'
+                      }`}
+                    >
+                      SEPA (EUR)
+                    </button>
+                  )}
                 </div>
               )}
+
+              {/* Cotação oficial Transak quando disponível em tempo real */}
+              {transakLiveQuote && (
+                <div className="rounded-xl bg-[#161616] border border-emerald-500/25 px-3 py-2 text-[11px] space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-emerald-300 font-semibold">Cotação Transak ao vivo</span>
+                    <span className="font-mono text-white font-semibold">
+                      ≈ {transakLiveQuote.cryptoAmount} {transakLiveQuote.cryptoCurrency}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-zinc-400 font-mono">
+                    <span>Taxa total: {transakLiveQuote.totalFee.toFixed(2)} {transakLiveQuote.fiatCurrency}</span>
+                    <span>1 {transakLiveQuote.cryptoCurrency} ≈ {transakLiveQuote.conversionPrice ? (1 / transakLiveQuote.conversionPrice).toFixed(4) : '—'} {transakLiveQuote.fiatCurrency}</span>
+                  </div>
+                </div>
+              )}
+
               <div className="flex items-start gap-2 text-[11px] leading-relaxed text-zinc-400">
                 <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
                 <span>
-                  Dados do cartão, cartões guardados (quando disponíveis na Transak), novo cartão e autenticação 3DS2 ocorrem exclusivamente no checkout seguro da Transak.
-                  {canOfferApplePay ? ' Pode alternar entre Apple Pay e cartão dentro do checkout.' : ''}
+                  A moeda <strong>{payCurrency === 'AOA' ? 'USD (AOA não suportado na Transak)' : payCurrency}</strong> é preservada no checkout seguro da Transak. Dados do cartão, cartões guardados (quando disponíveis), novo cartão e autenticação 3DS2 ocorrem exclusivamente na Transak.
+                  {transakLiveChecked && !transakLiveOptions
+                    ? ' Nota: estimativa local apresentada; taxas e disponibilidade real de Visa/Mastercard, Apple Pay e SEPA são confirmadas pelo checkout Transak.'
+                    : ''}
                 </span>
               </div>
             </div>
@@ -996,10 +1207,26 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
           </button>
         </div>
 
-        <div className="text-center pt-2">
-          <button type="button" className="text-xs font-semibold text-zinc-500 hover:text-white transition">
-            Ver mais ⌄
+        <div className="text-center pt-2 space-y-2">
+          <button
+            type="button"
+            onClick={() => setShowMoreMethodDetails((v) => !v)}
+            className="text-xs font-semibold text-zinc-400 hover:text-white transition"
+          >
+            {showMoreMethodDetails ? 'Ver menos ⌃' : 'Ver mais ⌄'}
           </button>
+          {showMoreMethodDetails && (
+            <div className="rounded-2xl bg-[#121212] border border-[#242424] p-4 text-left text-[11px] text-zinc-400 space-y-2">
+              <p className="font-semibold text-white">Compatibilidade real de redes e métodos</p>
+              <p>• <strong>Transak ({transakEnv}):</strong> preserva {payCurrency === 'AOA' ? 'USD (AOA não suportado)' : payCurrency} → {receiveAsset}. Redes configuradas: {configuredTransakEvmNetworks.map((n) => (n === 'bsc' ? 'BNB Smart Chain (BEP20)' : 'Polygon')).join(', ')}{receiveAsset === 'BTC' ? ' / Bitcoin Mainnet' : ''}.</p>
+              <p>• <strong>TRON (TRC20):</strong> disponível exclusivamente em «Cripto Multi-Rede» (não suportado no checkout EVM da Transak).</p>
+              <p>• <strong>SEPA &amp; Apple Pay na Transak:</strong> exibidos automaticamente apenas quando confirmados ativos para {payCurrency === 'AOA' ? 'USD' : payCurrency} na conta Transak.</p>
+              {transakLiveReason && (
+                <p className="text-amber-300/90">• Estado da consulta ao vivo: {transakLiveReason}</p>
+              )}
+              <p>• <strong>Transferência Bancária Manual (SEPA EUR / Angola AOA):</strong> disponível em «Bank Transfer» com comprovativo e validação financeira.</p>
+            </div>
+          )}
         </div>
       </div>
 

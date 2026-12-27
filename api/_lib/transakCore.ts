@@ -115,9 +115,10 @@ export function sanitizeFailureReason(raw: unknown): string {
   return text.slice(0, 240).trim();
 }
 
-export function resolveLocalPaymentMethod(paymentOptionId: unknown): 'apple_pay' | 'visa' {
+export function resolveLocalPaymentMethod(paymentOptionId: unknown): 'apple_pay' | 'sepa' | 'visa' {
   const opt = String(paymentOptionId || '').trim().toLowerCase();
   if (opt.includes('apple')) return 'apple_pay';
+  if (opt.includes('sepa')) return 'sepa';
   return 'visa';
 }
 
@@ -132,6 +133,15 @@ export function resolveTransakFailureReason(data: Record<string, any>): string {
     data?.cardPaymentData?.failureReason,
     data?.cardPaymentData?.declineReason,
     data?.cardPaymentData?.statusReason,
+    data?.cardPaymentData?.pgResponse?.response_summary,
+    data?.cardPaymentData?.pgResponse?.responseSummary,
+    data?.cardPaymentData?.pgResponse?.message,
+    data?.cardPaymentData?.responseSummary,
+    data?.cardPaymentData?.response_summary,
+    data?.cardPaymentData?.message,
+    data?.cardPaymentData?.errorMessage,
+    data?.pgData?.response_summary,
+    data?.pgData?.message,
   ];
   for (const cand of directCandidates) {
     const cleaned = sanitizeFailureReason(cand);
@@ -144,13 +154,22 @@ export function resolveTransakFailureReason(data: Record<string, any>): string {
         const cleaned = sanitizeFailureReason(
           (entry as Record<string, unknown>).statusReason ||
             (entry as Record<string, unknown>).message ||
-            (entry as Record<string, unknown>).reason,
+            (entry as Record<string, unknown>).reason ||
+            (entry as Record<string, unknown>).description ||
+            (entry as Record<string, unknown>).errorMessage,
         );
         if (cleaned) return cleaned;
       }
     }
   }
   return '';
+}
+
+function isInsufficientFundsReason(reasonLower: string): boolean {
+  return (
+    /(?:insufficient|not\s+sufficient)\s*(?:balance|funds?)/i.test(reasonLower) ||
+    /\b20051\b/.test(reasonLower)
+  );
 }
 
 export function describeTransakFailurePt(transakStatus: string, sanitizedReason: string): string {
@@ -171,7 +190,7 @@ export function describeTransakFailurePt(transakStatus: string, sanitizedReason:
       ? `Pagamento reembolsado na Transak (${sanitizedReason}). Nenhum valor foi creditado.`
       : 'Pagamento reembolsado na Transak. Nenhum valor foi creditado.';
   }
-  if (reasonLower.includes('insufficient') && (reasonLower.includes('balance') || reasonLower.includes('fund'))) {
+  if (isInsufficientFundsReason(reasonLower)) {
     return `Pagamento recusado por saldo insuficiente (${sanitizedReason}). Nenhum valor foi creditado.`;
   }
   if (reasonLower.includes('3ds') || reasonLower.includes('3d secure') || reasonLower.includes('authentication')) {
@@ -1035,10 +1054,7 @@ function buildTransakNotificationDoc(params: {
       if (params.validationErrorMessage) {
         title = 'Depósito Bloqueado por Segurança';
         message = `Ordem ${params.txDocId} (${cryptoAmount} ${asset} · ${netCode}) bloqueada na validação: ${safeReason}. Nenhum saldo creditado.`;
-      } else if (
-        reasonLower.includes('insufficient') &&
-        (reasonLower.includes('balance') || reasonLower.includes('fund'))
-      ) {
+      } else if (isInsufficientFundsReason(reasonLower)) {
         title = 'Pagamento Recusado · Saldo Insuficiente';
         message = `Compra de ${cryptoAmount} ${asset} (${fiatLabel} · ${netCode}) recusada: ${safeReason}. Nenhum valor foi creditado. ID: ${params.txDocId}.`;
       } else if (reasonLower.includes('3ds') || reasonLower.includes('3d secure') || reasonLower.includes('authentication')) {
@@ -1485,7 +1501,7 @@ export async function settleTransakOrder(
           { merge: true },
         );
 
-        // Idempotent in-app notification per order stage (writes exactly once for this stage).
+        // Idempotent in-app notification per order stage (writes once, and only enriches missing failureReason without resetting read/createdAt).
         if (!existingNotifSnap.exists) {
           t.set(
             notifRef,
@@ -1506,6 +1522,40 @@ export async function settleTransakOrder(
               validationErrorMessage: params.validationErrorMessage,
               createdAt: fieldValue.serverTimestamp(),
             }),
+          );
+        } else if (
+          safeFailureReason &&
+          !existingNotifSnap.data()?.failureReason &&
+          (params.localStatus === 'failed' ||
+            params.localStatus === 'cancelled' ||
+            params.localStatus === 'expired' ||
+            params.localStatus === 'refunded')
+        ) {
+          const enrichedNotif = buildTransakNotificationDoc({
+            notifId,
+            ownerId: resolvedOwnerUid,
+            txDocId,
+            orderId,
+            localStatus: params.localStatus,
+            transakStatus,
+            asset: normAsset,
+            networkCode: netCode,
+            cryptoAmount: order.cryptoAmount,
+            fiatAmount: order.fiatAmount,
+            fiatCurrency: order.fiatCurrency,
+            failureReason: safeFailureReason,
+            quarantined: false,
+            validationErrorMessage: params.validationErrorMessage,
+            createdAt: existingNotifSnap.data()?.createdAt ?? fieldValue.serverTimestamp(),
+          });
+          t.set(
+            notifRef,
+            {
+              title: enrichedNotif.title,
+              message: enrichedNotif.message,
+              failureReason: enrichedNotif.failureReason,
+            },
+            { merge: true },
           );
         }
       }

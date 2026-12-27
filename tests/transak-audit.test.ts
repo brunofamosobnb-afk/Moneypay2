@@ -5,9 +5,11 @@ import path from 'node:path';
 import jwt from 'jsonwebtoken';
 import {
   createTransakApiClient,
+  describeTransakFailurePt,
   normalizeTransakOrder,
   OFFICIAL_MAINNET_CONTRACTS,
   reconcileTransakOrders,
+  resolveTransakFailureReason,
   sanitizeFailureReason,
   settleTransakOrder,
   verifyTransakWebhookJwt,
@@ -1522,4 +1524,477 @@ describe('Auditoria Crítica Transak — Bateria Obrigatória', () => {
     assert.equal(walletsTsx.includes('/api/transak/confirm-order'), true);
     assert.equal(adminTsx.includes('<option value="refunded">Reembolsada</option>'), true);
   });
+
+  it('29. STAGING Cenário 1: Pagamento aprovado (COMPLETED + USDT Polygon + delivery hash) credita 1x com EUR preservado', async () => {
+    const fs = setupDb();
+    fs.seed('users', 'user_stg_eur', {
+      uid: 'user_stg_eur',
+      name: 'Cliente STG EUR',
+      email: 'stg-eur@example.com',
+      balanceUsdt: 5,
+      balanceAoa: 0,
+      role: 'client',
+    });
+
+    const res = await settleTransakOrder(
+      {
+        db: fs.asAdapter(),
+        fieldValue: fs.fieldValue,
+        timestampFromMillis: fs.timestampFromMillis,
+        isProduction: false,
+      },
+      {
+        source: 'confirm_order',
+        requireOwnerUid: 'user_stg_eur',
+        authorizedWalletsOverride: WALLETS,
+        order: normalizeTransakOrder({
+          id: 'stg_ord_completed_eur_01',
+          partnerCustomerId: 'user_stg_eur',
+          status: 'COMPLETED',
+          cryptoCurrency: 'USDT',
+          cryptoAmount: 98.5,
+          fiatCurrency: 'EUR',
+          fiatAmount: 100,
+          fiatAmountInUsd: 108,
+          conversionPrice: 0.985,
+          totalFeeInFiat: 1.5,
+          network: 'polygon',
+          walletAddress: WALLETS.polygon,
+          contractAddress: '', // STAGING may omit mainnet USDT contractAddress when isProduction === false
+          transactionHash: '0xstg_polygon_completed_hash_01',
+          paymentOptionId: 'credit_debit_card',
+          completedAt: '2026-12-27T10:00:00.000Z',
+        }),
+      },
+    );
+
+    assert.equal(res.ok, true);
+    assert.equal(res.credited, true);
+    assert.equal(res.status, 'completed');
+    assert.equal(fs.getDocData('users', 'user_stg_eur')!.balanceUsdt, 103.5);
+    const txDoc = fs.getDocData('transactions', 'transak_stg_ord_completed_eur_01')!;
+    assert.equal(txDoc.status, 'completed');
+    assert.equal(txDoc.fromCurrency, 'EUR');
+    assert.equal(txDoc.toCurrency, 'USDT');
+    assert.equal(txDoc.networkCode, 'POLYGON');
+    assert.ok(fs.getDocData('ledgerEntries', 'transak_stg_ord_completed_eur_01'));
+    const notif = fs.getDocData('notifications', 'notif_tx_stg_ord_completed_eur_01_completed')!;
+    assert.equal(notif.ownerId, 'user_stg_eur');
+    assert.equal(notif.status, 'completed');
+  });
+
+  it('30. STAGING Cenário 2: Insufficient balance (Insufficient balance / Not sufficient funds / 20051) grava FAILED real e zero crédito', async () => {
+    const fs = setupDb();
+    fs.seed('users', 'user_stg_insuf', {
+      uid: 'user_stg_insuf',
+      name: 'Cliente Saldo Insuf',
+      email: 'insuf@example.com',
+      balanceUsdt: 12,
+      balanceAoa: 1000,
+      role: 'client',
+    });
+    fs.seed('users', 'other_user', {
+      uid: 'other_user',
+      name: 'Outro Cliente',
+      email: 'other@example.com',
+      balanceUsdt: 50,
+    });
+
+    // Test pgResponse.response_summary extraction (Checkout.com 20051 / Not sufficient funds)
+    const extracted = resolveTransakFailureReason({
+      status: 'FAILED',
+      cardPaymentData: {
+        pgResponse: { response_summary: '20051 - Not sufficient funds' },
+      },
+    });
+    assert.equal(extracted, '20051 - Not sufficient funds');
+    assert.match(describeTransakFailurePt('FAILED', extracted), /saldo insuficiente \(20051 - Not sufficient funds\)/i);
+
+    const res = await settleTransakOrder(
+      {
+        db: fs.asAdapter(),
+        fieldValue: fs.fieldValue,
+        timestampFromMillis: fs.timestampFromMillis,
+        isProduction: false,
+      },
+      {
+        source: 'webhook',
+        authorizedWalletsOverride: WALLETS,
+        order: normalizeTransakOrder({
+          id: 'stg_ord_insuf_02',
+          partnerCustomerId: 'user_stg_insuf',
+          status: 'FAILED',
+          statusReason: 'Insufficient balance',
+          cryptoCurrency: 'USDT',
+          cryptoAmount: 95,
+          fiatCurrency: 'EUR',
+          fiatAmount: 100,
+          fiatAmountInUsd: 108,
+          network: 'polygon',
+          walletAddress: WALLETS.polygon,
+          paymentOptionId: 'credit_debit_card',
+          updatedAt: '2026-12-27T10:05:00.000Z',
+        }),
+      },
+    );
+
+    assert.equal(res.ok, true);
+    assert.equal(res.credited, false);
+    assert.equal(res.status, 'failed');
+    assert.equal(res.failureReason, 'Insufficient balance');
+    assert.match(res.message, /Pagamento recusado por saldo insuficiente \(Insufficient balance\)/);
+    assert.equal(fs.getDocData('users', 'user_stg_insuf')!.balanceUsdt, 12);
+    assert.equal(fs.getDocData('users', 'other_user')!.balanceUsdt, 50);
+    assert.equal(fs.getDocData('ledgerEntries', 'transak_stg_ord_insuf_02'), undefined);
+
+    const tx = fs.getDocData('transactions', 'transak_stg_ord_insuf_02')!;
+    assert.equal(tx.status, 'failed');
+    assert.equal(tx.failureReason, 'Insufficient balance');
+    assert.equal(tx.fromCurrency, 'EUR');
+
+    const notif = fs.getDocData('notifications', 'notif_tx_stg_ord_insuf_02_failed')!;
+    assert.equal(notif.ownerId, 'user_stg_insuf');
+    assert.equal(notif.failureReason, 'Insufficient balance');
+    assert.match(notif.title, /Saldo Insuficiente/);
+  });
+
+  it('31. STAGING Cenário 3: Cartão recusado (DECLINED / PAYMENT_FAILED) grava FAILED sem saldo/ledger nem notificação duplicada', async () => {
+    const fs = setupDb();
+    fs.seed('users', 'user_stg_declined', {
+      uid: 'user_stg_declined',
+      name: 'Cliente Declined',
+      email: 'yourname+failed@example.com',
+      balanceUsdt: 0,
+    });
+
+    const payloadOrder = normalizeTransakOrder({
+      id: 'stg_ord_declined_03',
+      partnerCustomerId: 'user_stg_declined',
+      status: 'PAYMENT_FAILED',
+      declineReason: 'Do not honor - card declined by issuer',
+      cryptoCurrency: 'USDT',
+      cryptoAmount: 48,
+      fiatCurrency: 'EUR',
+      fiatAmount: 50,
+      network: 'polygon',
+      walletAddress: WALLETS.polygon,
+      paymentOptionId: 'credit_debit_card',
+      updatedAt: '2026-12-27T10:10:00.000Z',
+    });
+
+    const deps = {
+      db: fs.asAdapter(),
+      fieldValue: fs.fieldValue,
+      timestampFromMillis: fs.timestampFromMillis,
+      isProduction: false,
+    };
+
+    const res1 = await settleTransakOrder(deps, {
+      source: 'webhook',
+      authorizedWalletsOverride: WALLETS,
+      order: payloadOrder,
+    });
+    const res2 = await settleTransakOrder(deps, {
+      source: 'confirm_order',
+      requireOwnerUid: 'user_stg_declined',
+      authorizedWalletsOverride: WALLETS,
+      order: payloadOrder,
+    });
+
+    assert.equal(res1.status, 'failed');
+    assert.equal(res2.status, 'failed');
+    assert.equal(res1.credited, false);
+    assert.match(res1.message, /Cartão recusado pelo emissor/);
+    assert.equal(fs.getDocData('users', 'user_stg_declined')!.balanceUsdt, 0);
+    assert.equal(fs.getDocData('ledgerEntries', 'transak_stg_ord_declined_03'), undefined);
+    assert.equal(
+      fs.listCollection('notifications').filter((d) => d.data.orderId === 'stg_ord_declined_03').length,
+      1,
+    );
+  });
+
+  it('32. STAGING Cenário 4: Falha de autenticação 3D Secure regista FAILED específico sem crédito', async () => {
+    const fs = setupDb();
+    fs.seed('users', 'user_stg_3ds', {
+      uid: 'user_stg_3ds',
+      name: 'Cliente 3DS',
+      email: '3ds@example.com',
+      balanceUsdt: 4,
+    });
+
+    const res = await settleTransakOrder(
+      {
+        db: fs.asAdapter(),
+        fieldValue: fs.fieldValue,
+        timestampFromMillis: fs.timestampFromMillis,
+        isProduction: false,
+      },
+      {
+        source: 'confirm_order',
+        requireOwnerUid: 'user_stg_3ds',
+        authorizedWalletsOverride: WALLETS,
+        order: normalizeTransakOrder({
+          id: 'stg_ord_3ds_fail_04',
+          partnerCustomerId: 'user_stg_3ds',
+          status: 'FAILED',
+          statusReason: '3DS authentication failed',
+          cryptoCurrency: 'USDT',
+          cryptoAmount: 95,
+          fiatCurrency: 'EUR',
+          fiatAmount: 100,
+          network: 'polygon',
+          walletAddress: WALLETS.polygon,
+          paymentOptionId: 'credit_debit_card',
+        }),
+      },
+    );
+
+    assert.equal(res.credited, false);
+    assert.equal(res.status, 'failed');
+    assert.match(res.message, /Autenticação 3D-Secure não concluída/);
+    assert.equal(fs.getDocData('users', 'user_stg_3ds')!.balanceUsdt, 4);
+    assert.equal(fs.getDocData('ledgerEntries', 'transak_stg_ord_3ds_fail_04'), undefined);
+    const notif = fs.getDocData('notifications', 'notif_tx_stg_ord_3ds_fail_04_failed')!;
+    assert.match(notif.title, /Falha 3D-Secure/);
+    assert.equal(notif.failureReason, '3DS authentication failed');
+  });
+
+  it('33. STAGING Cenário 5: Pagamento PENDING (AWAITING_PAYMENT_FROM_USER) não credita nem cria ledger', async () => {
+    const fs = setupDb();
+    fs.seed('users', 'user_stg_pending', {
+      uid: 'user_stg_pending',
+      name: 'Cliente Pending',
+      email: 'pending@example.com',
+      balanceUsdt: 7,
+    });
+
+    const res = await settleTransakOrder(
+      {
+        db: fs.asAdapter(),
+        fieldValue: fs.fieldValue,
+        timestampFromMillis: fs.timestampFromMillis,
+        isProduction: false,
+      },
+      {
+        source: 'webhook',
+        authorizedWalletsOverride: WALLETS,
+        order: normalizeTransakOrder({
+          id: 'stg_ord_pending_05',
+          partnerCustomerId: 'user_stg_pending',
+          status: 'AWAITING_PAYMENT_FROM_USER',
+          cryptoCurrency: 'USDT',
+          cryptoAmount: 47,
+          fiatCurrency: 'EUR',
+          fiatAmount: 50,
+          network: 'polygon',
+          walletAddress: WALLETS.polygon,
+        }),
+      },
+    );
+
+    assert.equal(res.credited, false);
+    assert.equal(res.completed, false);
+    assert.equal(res.status, 'pending');
+    assert.equal(fs.getDocData('users', 'user_stg_pending')!.balanceUsdt, 7);
+    assert.equal(fs.getDocData('ledgerEntries', 'transak_stg_ord_pending_05'), undefined);
+    assert.equal(fs.getDocData('transactions', 'transak_stg_ord_pending_05')!.status, 'pending');
+    assert.equal(fs.getDocData('notifications', 'notif_tx_stg_ord_pending_05_pending')!.status, 'pending');
+  });
+
+  it('34. STAGING Cenário 6: Pagamento PROCESSING / PENDING_DELIVERY_FROM_TRANSAK não credita antes de COMPLETED', async () => {
+    const fs = setupDb();
+    fs.seed('users', 'user_stg_proc', {
+      uid: 'user_stg_proc',
+      name: 'Cliente Processing',
+      email: 'proc@example.com',
+      balanceUsdt: 20,
+    });
+
+    const res = await settleTransakOrder(
+      {
+        db: fs.asAdapter(),
+        fieldValue: fs.fieldValue,
+        timestampFromMillis: fs.timestampFromMillis,
+        isProduction: false,
+      },
+      {
+        source: 'webhook',
+        authorizedWalletsOverride: WALLETS,
+        order: normalizeTransakOrder({
+          id: 'stg_ord_processing_06',
+          partnerCustomerId: 'user_stg_proc',
+          status: 'PENDING_DELIVERY_FROM_TRANSAK',
+          cryptoCurrency: 'USDT',
+          cryptoAmount: 95,
+          fiatCurrency: 'EUR',
+          fiatAmount: 100,
+          network: 'polygon',
+          walletAddress: WALLETS.polygon,
+        }),
+      },
+    );
+
+    assert.equal(res.credited, false);
+    assert.equal(res.completed, false);
+    assert.equal(res.status, 'processing');
+    assert.equal(fs.getDocData('users', 'user_stg_proc')!.balanceUsdt, 20);
+    assert.equal(fs.getDocData('ledgerEntries', 'transak_stg_ord_processing_06'), undefined);
+    assert.equal(fs.getDocData('transactions', 'transak_stg_ord_processing_06')!.status, 'processing');
+  });
+
+  it('35. STAGING Cenários 7 e 8: CANCELLED e EXPIRED registam estado final, notificação isolada e zero crédito', async () => {
+    const fs = setupDb();
+    fs.seed('users', 'user_stg_cancel', {
+      uid: 'user_stg_cancel',
+      name: 'Cliente Cancel',
+      email: 'cancel@example.com',
+      balanceUsdt: 10,
+    });
+
+    const deps = {
+      db: fs.asAdapter(),
+      fieldValue: fs.fieldValue,
+      timestampFromMillis: fs.timestampFromMillis,
+      isProduction: false,
+    };
+
+    const cancelRes = await settleTransakOrder(deps, {
+      source: 'confirm_order',
+      requireOwnerUid: 'user_stg_cancel',
+      authorizedWalletsOverride: WALLETS,
+      order: normalizeTransakOrder({
+        id: 'stg_ord_cancelled_07',
+        partnerCustomerId: 'user_stg_cancel',
+        status: 'CANCELLED',
+        statusReason: 'Cancelled by user during checkout',
+        cryptoCurrency: 'USDT',
+        cryptoAmount: 50,
+        fiatCurrency: 'EUR',
+        fiatAmount: 52,
+        network: 'polygon',
+        walletAddress: WALLETS.polygon,
+      }),
+    });
+
+    const expiredRes = await settleTransakOrder(deps, {
+      source: 'reconciliation',
+      authorizedWalletsOverride: WALLETS,
+      order: normalizeTransakOrder({
+        id: 'stg_ord_expired_08',
+        partnerCustomerId: 'user_stg_cancel',
+        status: 'EXPIRED',
+        statusReason: 'Payment window expired',
+        cryptoCurrency: 'USDT',
+        cryptoAmount: 50,
+        fiatCurrency: 'EUR',
+        fiatAmount: 52,
+        network: 'polygon',
+        walletAddress: WALLETS.polygon,
+      }),
+    });
+
+    assert.equal(cancelRes.status, 'cancelled');
+    assert.equal(cancelRes.credited, false);
+    assert.equal(expiredRes.status, 'expired');
+    assert.equal(expiredRes.credited, false);
+    assert.equal(fs.getDocData('users', 'user_stg_cancel')!.balanceUsdt, 10);
+    assert.equal(fs.getDocData('ledgerEntries', 'transak_stg_ord_cancelled_07'), undefined);
+    assert.equal(fs.getDocData('ledgerEntries', 'transak_stg_ord_expired_08'), undefined);
+    assert.equal(fs.getDocData('notifications', 'notif_tx_stg_ord_cancelled_07_cancelled')!.ownerId, 'user_stg_cancel');
+    assert.equal(fs.getDocData('notifications', 'notif_tx_stg_ord_expired_08_expired')!.ownerId, 'user_stg_cancel');
+  });
+
+  it('36. Enriquecimento tardio de failureReason em notificação preservando estado read=true e sem duplicar', async () => {
+    const fs = setupDb();
+    fs.seed('users', 'user_stg_enrich', {
+      uid: 'user_stg_enrich',
+      name: 'Cliente Enrich',
+      email: 'enrich@example.com',
+      balanceUsdt: 0,
+    });
+
+    const deps = {
+      db: fs.asAdapter(),
+      fieldValue: fs.fieldValue,
+      timestampFromMillis: fs.timestampFromMillis,
+      isProduction: false,
+    };
+
+    // Primeiro evento FAILED chega sem statusReason
+    await settleTransakOrder(deps, {
+      source: 'webhook',
+      authorizedWalletsOverride: WALLETS,
+      order: normalizeTransakOrder({
+        id: 'stg_ord_enrich_09',
+        partnerCustomerId: 'user_stg_enrich',
+        status: 'FAILED',
+        cryptoCurrency: 'USDT',
+        cryptoAmount: 95,
+        fiatCurrency: 'EUR',
+        fiatAmount: 100,
+        network: 'polygon',
+        walletAddress: WALLETS.polygon,
+        updatedAt: '2026-12-27T11:00:00.000Z',
+      }),
+    });
+
+    // Cliente abre e marca notificação como lida
+    const existingNotif = fs.getDocData('notifications', 'notif_tx_stg_ord_enrich_09_failed')!;
+    assert.equal(existingNotif.failureReason, undefined);
+    fs.seed('notifications', 'notif_tx_stg_ord_enrich_09_failed', {
+      ...existingNotif,
+      read: true,
+    });
+
+    // Segundo evento / confirm-order traz o motivo oficial da Transak
+    await settleTransakOrder(deps, {
+      source: 'confirm_order',
+      requireOwnerUid: 'user_stg_enrich',
+      authorizedWalletsOverride: WALLETS,
+      order: normalizeTransakOrder({
+        id: 'stg_ord_enrich_09',
+        partnerCustomerId: 'user_stg_enrich',
+        status: 'FAILED',
+        cardPaymentData: {
+          pgResponse: { response_summary: 'Insufficient balance' },
+        },
+        cryptoCurrency: 'USDT',
+        cryptoAmount: 95,
+        fiatCurrency: 'EUR',
+        fiatAmount: 100,
+        network: 'polygon',
+        walletAddress: WALLETS.polygon,
+        updatedAt: '2026-12-27T11:00:05.000Z',
+      }),
+    });
+
+    const enrichedNotif = fs.getDocData('notifications', 'notif_tx_stg_ord_enrich_09_failed')!;
+    assert.equal(enrichedNotif.failureReason, 'Insufficient balance');
+    assert.match(enrichedNotif.title, /Saldo Insuficiente/);
+    assert.equal(enrichedNotif.read, true); // Nunca repõe para não lida
+    assert.equal(
+      fs.listCollection('notifications').filter((d) => d.data.orderId === 'stg_ord_enrich_09').length,
+      1,
+    );
+  });
+
+  it('37. Preservação de EUR -> USDT (Polygon) no backend e UI de falhas/recibos', () => {
+    const root = process.cwd();
+    const serverTs = fs.readFileSync(path.join(root, 'server.ts'), 'utf8');
+    const depositTsx = fs.readFileSync(path.join(root, 'src/components/views/DepositView.tsx'), 'utf8');
+    const overviewTsx = fs.readFileSync(path.join(root, 'src/components/views/OverviewView.tsx'), 'utf8');
+    const formatTs = fs.readFileSync(path.join(root, 'src/lib/format.ts'), 'utf8');
+
+    // Garante que EUR nunca é substituído por USD automaticamente (apenas AOA -> USD)
+    assert.equal(
+      serverTs.includes("const normalizedFiat = fiatCurrency === 'AOA' ? 'USD' : fiatCurrency || 'USD';"),
+      true,
+    );
+    // Garante fallback de activeTransakOrderId no listener postMessage de falha/cancelamento
+    assert.equal(depositTsx.includes('activeTransakOrderId ||'), true);
+    assert.equal(overviewTsx.includes("tx.status === 'refunded'"), true);
+    assert.equal(formatTs.includes('Motivo da recusa:'), true);
+  });
 });
+
+

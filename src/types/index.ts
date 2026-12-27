@@ -579,6 +579,7 @@ export interface TransactionRecord {
   reviewedBy?: string;
   status: TransactionStatus;
   provider?: string;
+  channel?: string;
   transakStatus?: string;
   externalOrderId?: string;
   failureReason?: string;

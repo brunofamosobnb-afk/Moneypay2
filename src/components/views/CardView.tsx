@@ -799,7 +799,7 @@ export const CardView: React.FC<CardViewProps> = ({ onNavigate, onBack }) => {
                       <p className="font-medium text-white">
                         {tx.proofNote || txTypeLabelPt(tx.type)}
                       </p>
-                      <p className="font-mono text-[11px] text-zinc-500">{tx.reference}</p>
+                      <p className="font-mono text-[11px] text-zinc-500">{tx.reference || tx.id || '—'}</p>
                     </td>
                     <td className="py-3 pr-4 font-mono text-xs text-zinc-300">
                       {tx.fromCurrency || tx.method.toUpperCase()}

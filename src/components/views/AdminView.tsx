@@ -670,11 +670,11 @@ export const AdminView: React.FC<{ onBack?: () => void }> = ({ onBack }) => {
       if (txFilter.trim()) {
         const q = txFilter.toLowerCase();
         return (
-          tx.id.toLowerCase().includes(q) ||
-          tx.reference.toLowerCase().includes(q) ||
-          tx.ownerEmail.toLowerCase().includes(q) ||
-          tx.ownerName.toLowerCase().includes(q) ||
-          (tx.txid || '').toLowerCase().includes(q)
+          String(tx.id || '').toLowerCase().includes(q) ||
+          String(tx.reference || '').toLowerCase().includes(q) ||
+          String(tx.ownerEmail || '').toLowerCase().includes(q) ||
+          String(tx.ownerName || '').toLowerCase().includes(q) ||
+          String(tx.txid || '').toLowerCase().includes(q)
         );
       }
       return true;
@@ -696,10 +696,10 @@ export const AdminView: React.FC<{ onBack?: () => void }> = ({ onBack }) => {
   const exportCsv = () => {
     const header = ['ID', 'Referencia', 'Cliente', 'Email', 'Tipo', 'Metodo', 'De', 'Para', 'Montante', 'Estado', 'TXID', 'Ambiente'];
     const rows = filteredAllTx.map((tx) => [
-      tx.id,
-      tx.reference,
-      tx.ownerName,
-      tx.ownerEmail,
+      tx.id || '',
+      tx.reference || tx.id || '',
+      tx.ownerName || '',
+      tx.ownerEmail || '',
       tx.type,
       tx.method,
       tx.fromCurrency || '',
@@ -1649,8 +1649,8 @@ export const AdminView: React.FC<{ onBack?: () => void }> = ({ onBack }) => {
                     return (
                       <tr key={tx.id}>
                         <td className="py-3 pr-3">
-                          <p className="font-semibold text-[#0A192F] dark:text-white">{tx.ownerName}</p>
-                          <p className="font-mono text-slate-500">{tx.reference}</p>
+                          <p className="font-semibold text-[#0A192F] dark:text-white">{tx.ownerName || 'Cliente'}</p>
+                          <p className="font-mono text-slate-500">{tx.reference || tx.externalOrderId || tx.id || '—'}</p>
                         </td>
                         <td className="py-3 px-3">
                           <p>{txTypeLabelPt(tx.type)}</p>
@@ -1700,7 +1700,9 @@ export const AdminView: React.FC<{ onBack?: () => void }> = ({ onBack }) => {
                             tx.status !== 'refunded' &&
                             tx.status !== 'failed' &&
                             tx.status !== 'rejected' &&
-                            !tx.reference.startsWith('transak_') && (
+                            !String(tx.reference || '').startsWith('transak_') &&
+                            !String(tx.id || '').startsWith('transak_') &&
+                            tx.provider !== 'TRANSAK' && (
                             <button onClick={() => handleTxAction(tx, 'completed')} className="text-emerald-700 dark:text-emerald-400 font-semibold hover:underline">
                               {tx.type === 'deposit' || tx.type === 'buy_crypto'
                                 ? 'Aprovar Depósito'

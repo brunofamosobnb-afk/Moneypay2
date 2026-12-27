@@ -1,15 +1,17 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
   Bell,
   CheckCheck,
   CheckCircle2,
+  ChevronRight,
   Clock,
   RefreshCw,
   Search,
   ShieldAlert,
   Wallet,
+  X,
   XCircle,
 } from 'lucide-react';
 import { useApp } from '../../contexts/AppContext';
@@ -24,11 +26,11 @@ interface NotificationsViewProps {
 type NotifFilter = 'all' | 'unread' | 'deposit' | 'rejected';
 
 function isRejectedNotification(n: AppNotification): boolean {
-  const st = (n.status || '').toLowerCase();
+  const st = String(n.status || '').toLowerCase();
   if (st === 'failed' || st === 'cancelled' || st === 'expired' || st === 'refunded' || st === 'rejected') {
     return true;
   }
-  const titleLower = (n.title || '').toLowerCase();
+  const titleLower = String(n.title || '').toLowerCase();
   return (
     titleLower.includes('recusad') ||
     titleLower.includes('falhou') ||
@@ -38,8 +40,27 @@ function isRejectedNotification(n: AppNotification): boolean {
   );
 }
 
+function getCategoryLabel(category?: string): string {
+  switch (category) {
+    case 'deposit':
+      return 'Depósito / Cartão';
+    case 'conversion':
+      return 'Conversão';
+    case 'withdrawal':
+      return 'Levantamento';
+    case 'refund':
+      return 'Reembolso';
+    case 'security':
+      return 'Segurança';
+    case 'card':
+      return 'Cartão Virtual';
+    default:
+      return 'Sistema';
+  }
+}
+
 function getStatusBadgeStyle(status?: string): { bg: string; text: string; border: string } {
-  const st = (status || '').toLowerCase();
+  const st = String(status || '').toLowerCase();
   if (st === 'completed' || st === 'approved') {
     return {
       bg: 'bg-emerald-500/15',
@@ -69,9 +90,34 @@ function getStatusBadgeStyle(status?: string): { bg: string; text: string; borde
 }
 
 export const NotificationsView: React.FC<NotificationsViewProps> = ({ onNavigate, onBack }) => {
-  const { notifications, markNotificationRead, markAllNotificationsRead } = useApp();
+  const {
+    notifications,
+    selectedNotificationId,
+    setSelectedNotificationId,
+    markNotificationRead,
+    markAllNotificationsRead,
+  } = useApp();
   const [filter, setFilter] = useState<NotifFilter>('all');
   const [search, setSearch] = useState('');
+
+  const activeNotification = useMemo(
+    () =>
+      selectedNotificationId
+        ? notifications.find((n) => n.id === selectedNotificationId) || null
+        : null,
+    [notifications, selectedNotificationId],
+  );
+
+  useEffect(() => {
+    if (!activeNotification) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSelectedNotificationId(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeNotification, setSelectedNotificationId]);
 
   const unreadCount = useMemo(
     () => notifications.filter((n) => !n.read).length,
@@ -92,15 +138,23 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({ onNavigate
 
       if (!q) return true;
       return (
-        n.title.toLowerCase().includes(q) ||
-        n.message.toLowerCase().includes(q) ||
-        (n.transactionId || '').toLowerCase().includes(q) ||
-        (n.orderId || '').toLowerCase().includes(q) ||
-        (n.asset || '').toLowerCase().includes(q) ||
-        (n.failureReason || '').toLowerCase().includes(q)
+        String(n.title || '').toLowerCase().includes(q) ||
+        String(n.message || '').toLowerCase().includes(q) ||
+        String(n.transactionId || '').toLowerCase().includes(q) ||
+        String(n.orderId || '').toLowerCase().includes(q) ||
+        String(n.asset || '').toLowerCase().includes(q) ||
+        String(n.failureReason || '').toLowerCase().includes(q) ||
+        String(n.networkCode || '').toLowerCase().includes(q)
       );
     });
   }, [notifications, filter, search]);
+
+  const openNotificationDetail = (n: AppNotification) => {
+    setSelectedNotificationId(n.id);
+    if (!n.read) {
+      void markNotificationRead(n.id);
+    }
+  };
 
   return (
     <div className="max-w-3xl mx-auto space-y-6 pb-20 text-white">
@@ -194,7 +248,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({ onNavigate
       ) : (
         <div className="space-y-3">
           {filtered.map((n) => {
-            const st = (n.status || '').toLowerCase();
+            const st = String(n.status || '').toLowerCase();
             const rejected = isRejectedNotification(n);
             const badgeStyle = getStatusBadgeStyle(n.status);
             const hasTxMeta = Boolean(
@@ -207,10 +261,16 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({ onNavigate
             return (
               <div
                 key={n.id}
-                onClick={() => {
-                  if (!n.read) void markNotificationRead(n.id);
+                role="button"
+                tabIndex={0}
+                onClick={() => openNotificationDetail(n)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    openNotificationDetail(n);
+                  }
                 }}
-                className={`rounded-2xl border p-4 transition cursor-pointer ${
+                className={`rounded-2xl border p-4 transition cursor-pointer active:scale-[0.99] ${
                   !n.read
                     ? 'bg-[#161616] border-white/25 shadow-lg'
                     : 'bg-[#121212] border-[#222222] hover:border-[#333333]'
@@ -252,7 +312,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({ onNavigate
                             title="Não lida"
                           />
                         )}
-                        <h3 className="text-sm font-bold text-white truncate">{n.title}</h3>
+                        <h3 className="text-sm font-bold text-white truncate">{n.title || 'Notificação'}</h3>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
                         {n.status && (
@@ -265,6 +325,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({ onNavigate
                         <span className="text-[11px] text-zinc-500">
                           {formatDateTime(n.createdAt)}
                         </span>
+                        <ChevronRight className="w-3.5 h-3.5 text-zinc-500" />
                       </div>
                     </div>
 
@@ -311,6 +372,16 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({ onNavigate
                     )}
 
                     <div className="flex flex-wrap items-center gap-3 pt-1">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openNotificationDetail(n);
+                        }}
+                        className="text-[11px] font-semibold text-white hover:text-zinc-200 underline underline-offset-2"
+                      >
+                        Abrir detalhes
+                      </button>
                       {!n.read && (
                         <button
                           type="button"
@@ -359,6 +430,168 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({ onNavigate
           })}
         </div>
       )}
+
+      {/* Individual Notification Detail Modal (mobile-safe for iPhone & Android) */}
+      {activeNotification && (() => {
+        const st = String(activeNotification.status || '').toLowerCase();
+        const rejected = isRejectedNotification(activeNotification);
+        const badgeStyle = getStatusBadgeStyle(activeNotification.status);
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Detalhes da notificação"
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm p-0 pt-[max(1rem,env(safe-area-inset-top))] sm:p-4"
+            onClick={() => setSelectedNotificationId(null)}
+          >
+            <div
+              className="w-full max-w-lg max-h-[90dvh] overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-[#141414] border border-[#262626] p-5 sm:p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-5 shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#222222]">
+                <div className="space-y-1.5 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="px-2 py-0.5 rounded-md bg-[#1E1E1E] border border-[#2C2C2C] text-[10px] font-semibold text-zinc-300">
+                      {getCategoryLabel(activeNotification.category)}
+                    </span>
+                    {activeNotification.status && (
+                      <span
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase border ${badgeStyle.bg} ${badgeStyle.text} ${badgeStyle.border}`}
+                      >
+                        {statusLabelPt(activeNotification.status)}
+                      </span>
+                    )}
+                  </div>
+                  <h2 className="font-display text-base font-bold text-white break-words">
+                    {activeNotification.title || 'Notificação'}
+                  </h2>
+                  <p className="text-[11px] text-zinc-500">
+                    {formatDateTime(activeNotification.createdAt)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedNotificationId(null)}
+                  className="p-2 rounded-xl text-zinc-400 hover:text-white hover:bg-[#1E1E1E] shrink-0"
+                  aria-label="Fechar detalhes"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <p className="text-sm text-zinc-200 leading-relaxed break-words">
+                {activeNotification.message || 'Sem detalhes adicionais registados.'}
+              </p>
+
+              <div className="rounded-2xl bg-[#0D0D0D] border border-[#222222] divide-y divide-[#1A1A1A] text-xs">
+                {activeNotification.provider && (
+                  <div className="px-4 py-2.5 flex items-center justify-between gap-3">
+                    <span className="text-zinc-500">Fornecedor</span>
+                    <span className="font-mono font-semibold text-white">{activeNotification.provider}</span>
+                  </div>
+                )}
+                {activeNotification.transakStatus && (
+                  <div className="px-4 py-2.5 flex items-center justify-between gap-3">
+                    <span className="text-zinc-500">Estado oficial</span>
+                    <span className="font-mono text-zinc-200 break-all text-right">
+                      {activeNotification.transakStatus}
+                    </span>
+                  </div>
+                )}
+                {typeof activeNotification.fiatAmount === 'number' &&
+                  activeNotification.fiatAmount > 0 &&
+                  activeNotification.fiatCurrency && (
+                    <div className="px-4 py-2.5 flex items-center justify-between gap-3">
+                      <span className="text-zinc-500">Valor pago</span>
+                      <span className="font-mono font-semibold text-white">
+                        {activeNotification.fiatAmount.toFixed(2)} {activeNotification.fiatCurrency}
+                      </span>
+                    </div>
+                  )}
+                {typeof activeNotification.cryptoAmount === 'number' &&
+                  activeNotification.cryptoAmount > 0 &&
+                  activeNotification.asset && (
+                    <div className="px-4 py-2.5 flex items-center justify-between gap-3">
+                      <span className="text-zinc-500">
+                        {st === 'completed' ? 'Creditado' : 'Quantidade'}
+                      </span>
+                      <span className="font-mono font-semibold text-white">
+                        {activeNotification.cryptoAmount} {activeNotification.asset}
+                        {activeNotification.networkCode ? ` · ${activeNotification.networkCode}` : ''}
+                      </span>
+                    </div>
+                  )}
+                {activeNotification.transactionId && (
+                  <div className="px-4 py-2.5 flex items-center justify-between gap-3">
+                    <span className="text-zinc-500 shrink-0">ID Transação</span>
+                    <span className="font-mono text-zinc-200 break-all text-right">
+                      {activeNotification.transactionId}
+                    </span>
+                  </div>
+                )}
+                {activeNotification.orderId && (
+                  <div className="px-4 py-2.5 flex items-center justify-between gap-3">
+                    <span className="text-zinc-500 shrink-0">Ordem</span>
+                    <span className="font-mono text-zinc-200 break-all text-right">
+                      {activeNotification.orderId}
+                    </span>
+                  </div>
+                )}
+                {activeNotification.failureReason && (
+                  <div className="px-4 py-2.5 flex items-start justify-between gap-3">
+                    <span className="text-zinc-500 shrink-0">Motivo</span>
+                    <span className="text-rose-300 font-medium break-words text-right">
+                      {activeNotification.failureReason}
+                    </span>
+                  </div>
+                )}
+                <div className="px-4 py-2.5 flex items-center justify-between gap-3">
+                  <span className="text-zinc-500">Estado de leitura</span>
+                  <span className={activeNotification.read ? 'text-emerald-400 font-semibold' : 'text-amber-400 font-semibold'}>
+                    {activeNotification.read ? 'Lida' : 'Não lida'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-2.5 pt-1">
+                {activeNotification.category === 'deposit' && onNavigate && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedNotificationId(null);
+                      onNavigate('wallets');
+                    }}
+                    className="flex-1 min-w-[140px] py-3 px-4 rounded-xl bg-[#1C1C1C] hover:bg-[#252525] border border-[#2D2D2D] text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5"
+                  >
+                    <Wallet className="w-3.5 h-3.5" />
+                    <span>Ver Histórico / Carteiras</span>
+                  </button>
+                )}
+                {rejected && activeNotification.provider === 'TRANSAK' && onNavigate && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedNotificationId(null);
+                      onNavigate('deposit');
+                    }}
+                    className="flex-1 min-w-[140px] py-3 px-4 rounded-xl bg-white hover:bg-zinc-200 text-black text-xs font-bold inline-flex items-center justify-center gap-1.5"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Tentar novamente</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSelectedNotificationId(null)}
+                  className="py-3 px-5 rounded-xl bg-[#1A1A1A] hover:bg-[#242424] border border-[#2A2A2A] text-xs font-semibold text-zinc-200"
+                >
+                  Fechar
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

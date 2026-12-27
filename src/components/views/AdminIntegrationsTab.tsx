@@ -641,7 +641,7 @@ export const AdminIntegrationsTab: React.FC = () => {
                         <p className="font-semibold text-[#0A192F] dark:text-white truncate">
                           {tx.ownerName} · {txTypeLabelPt(tx.type)}
                         </p>
-                        <p className="font-mono text-slate-500">{tx.reference}</p>
+                        <p className="font-mono text-slate-500">{tx.reference || tx.id || '—'}</p>
                       </div>
                       <div className="text-right shrink-0">
                         <p className="font-mono font-semibold">
