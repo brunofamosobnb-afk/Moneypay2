@@ -502,17 +502,48 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
                       <button
                         key={n.id}
                         type="button"
-                        onClick={() => void markNotificationRead(n.id)}
+                        onClick={() => {
+                          void markNotificationRead(n.id);
+                          setNotifDropdownOpen(false);
+                          onNavigate('notifications');
+                        }}
                         className={`w-full text-left px-4 py-3 hover:bg-[#181818] transition ${
                           !n.read ? 'bg-[#181818]/70' : ''
                         }`}
                       >
-                        <p className="text-xs font-semibold text-white">{n.title}</p>
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            {!n.read && <span className="w-1.5 h-1.5 rounded-full bg-[#E11D48] shrink-0" />}
+                            <p className="text-xs font-semibold text-white truncate">{n.title}</p>
+                          </div>
+                          {n.status && (
+                            <span className="px-1.5 py-0.5 rounded bg-[#1E1E1E] text-[10px] font-semibold text-zinc-300 shrink-0">
+                              {statusLabelPt(n.status)}
+                            </span>
+                          )}
+                        </div>
                         <p className="text-[11px] text-zinc-400 mt-0.5 line-clamp-2">{n.message}</p>
-                        <p className="text-[10px] text-zinc-500 mt-1">{formatDateTime(n.createdAt)}</p>
+                        <div className="flex items-center justify-between gap-2 mt-1 text-[10px] text-zinc-500">
+                          <span>{formatDateTime(n.createdAt)}</span>
+                          {(n.transactionId || n.orderId) && (
+                            <span className="font-mono truncate max-w-[120px]">{n.transactionId || n.orderId}</span>
+                          )}
+                        </div>
                       </button>
                     ))
                   )}
+                </div>
+                <div className="p-2.5 border-t border-[#202020] bg-[#0D0D0D]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNotifDropdownOpen(false);
+                      onNavigate('notifications');
+                    }}
+                    className="w-full py-2 rounded-xl bg-[#1A1A1A] hover:bg-[#242424] border border-[#2A2A2A] text-xs font-semibold text-white transition text-center"
+                  >
+                    Ver Centro de notificações
+                  </button>
                 </div>
               </div>
             )}
@@ -841,7 +872,13 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
                       </p>
                       <p className="text-[11px] text-zinc-500 truncate">
                         {formatDateTime(tx.createdAt)}
+                        {tx.networkCode ? ` · ${tx.networkCode}` : ''}
                       </p>
+                      {tx.failureReason && (tx.status === 'failed' || tx.status === 'cancelled' || tx.status === 'expired') && (
+                        <p className="text-[11px] text-rose-400/90 truncate max-w-[220px]">
+                          {tx.failureReason}
+                        </p>
+                      )}
                     </div>
                   </div>
 

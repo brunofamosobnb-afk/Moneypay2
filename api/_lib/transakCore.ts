@@ -85,6 +85,9 @@ export interface TransakOrderData {
   walletAddress: string;
   contractAddress: string;
   transactionHash: string;
+  transactionLink?: string;
+  statusUpdatedAt?: string;
+  orderEventTimestampMs?: number;
   email: string;
   paymentOptionId: string;
   failureReason?: string;
@@ -153,7 +156,7 @@ export function resolveTransakFailureReason(data: Record<string, any>): string {
 export function describeTransakFailurePt(transakStatus: string, sanitizedReason: string): string {
   const statusUpper = String(transakStatus || '').trim().toUpperCase();
   const reasonLower = sanitizedReason.toLowerCase();
-  if (statusUpper === 'CANCELLED') {
+  if (statusUpper === 'CANCELLED' || statusUpper === 'CANCELED') {
     return sanitizedReason
       ? `Ordem cancelada na Transak (${sanitizedReason}). Nenhum valor foi creditado.`
       : 'Ordem cancelada na Transak. Nenhum valor foi creditado.';
@@ -161,7 +164,7 @@ export function describeTransakFailurePt(transakStatus: string, sanitizedReason:
   if (statusUpper === 'EXPIRED') {
     return sanitizedReason
       ? `Ordem expirada na Transak (${sanitizedReason}). Nenhum valor foi creditado.`
-      : 'Ordem expirada na Transak. Nenhum valor foi creditado.';
+      : 'Ordem expirada na Transak antes da conclusão do pagamento. Nenhum valor foi creditado.';
   }
   if (statusUpper === 'REFUNDED') {
     return sanitizedReason
@@ -173,6 +176,14 @@ export function describeTransakFailurePt(transakStatus: string, sanitizedReason:
   }
   if (reasonLower.includes('3ds') || reasonLower.includes('3d secure') || reasonLower.includes('authentication')) {
     return `Autenticação 3D-Secure não concluída (${sanitizedReason}). Nenhum valor foi creditado.`;
+  }
+  if (reasonLower.includes('declin') || reasonLower.includes('do not honor') || reasonLower.includes('recus')) {
+    return `Cartão recusado pelo emissor (${sanitizedReason}). Nenhum valor foi creditado.`;
+  }
+  if (statusUpper === 'PAYMENT_FAILED' || statusUpper === 'FAILED') {
+    return sanitizedReason
+      ? `Pagamento recusado ou falhou na Transak (${sanitizedReason}). Nenhum valor foi creditado.`
+      : 'Pagamento recusado ou falhou na Transak. Nenhum valor foi creditado.';
   }
   if (sanitizedReason) {
     return `Pagamento recusado ou falhou na Transak (${sanitizedReason}). Nenhum valor foi creditado.`;
@@ -354,6 +365,32 @@ export function resolveWalletFields(asset: AuthorizedTransakAsset): WalletFieldM
   return { availField: 'balanceUsdt', reservedField: 'reservedUsdt' };
 }
 
+export function parseOrderEventTimestampMs(data: Record<string, any>): {
+  statusUpdatedAt: string;
+  orderEventTimestampMs: number;
+} {
+  const candidates: unknown[] = [];
+  if (Array.isArray(data?.statusHistories) && data.statusHistories.length > 0) {
+    const lastEntry = data.statusHistories[data.statusHistories.length - 1];
+    if (lastEntry && typeof lastEntry === 'object') {
+      candidates.push(
+        (lastEntry as Record<string, unknown>).createdAt,
+        (lastEntry as Record<string, unknown>).updatedAt,
+      );
+    }
+  }
+  candidates.push(data?.completedAt, data?.statusUpdatedAt, data?.updatedAt, data?.createdAt);
+  for (const cand of candidates) {
+    if (typeof cand === 'string' && cand.trim()) {
+      const parsed = Date.parse(cand.trim());
+      if (Number.isFinite(parsed) && parsed > 0) {
+        return { statusUpdatedAt: cand.trim(), orderEventTimestampMs: parsed };
+      }
+    }
+  }
+  return { statusUpdatedAt: '', orderEventTimestampMs: 0 };
+}
+
 export function normalizeTransakOrder(rawInput: Record<string, any>): TransakOrderData {
   const data = (rawInput?.data && typeof rawInput.data === 'object' ? rawInput.data : rawInput) as Record<
     string,
@@ -368,6 +405,7 @@ export function normalizeTransakOrder(rawInput: Record<string, any>): TransakOrd
   const totalFeeInFiat = Number(data?.totalFeeInFiat ?? data?.totalFee ?? 0);
   const partnerFeeInLocalCurrency = Number(data?.partnerFeeInLocalCurrency ?? data?.partnerFee ?? 0);
   const conversionPrice = Number(data?.conversionPrice ?? data?.quotePrice ?? 0);
+  const { statusUpdatedAt, orderEventTimestampMs } = parseOrderEventTimestampMs(data);
 
   return {
     id: String(data?.id || '').trim(),
@@ -392,6 +430,9 @@ export function normalizeTransakOrder(rawInput: Record<string, any>): TransakOrd
       data?.cryptoCurrencyContractAddress || data?.tokenContractAddress || data?.contractAddress || '',
     ).trim(),
     transactionHash: String(data?.transactionHash || '').trim(),
+    transactionLink: String(data?.transactionLink || '').trim(),
+    statusUpdatedAt,
+    orderEventTimestampMs,
     email: String(data?.email || '').trim(),
     paymentOptionId: String(data?.paymentOptionId || '').trim(),
     failureReason: resolveTransakFailureReason(data),
@@ -411,7 +452,8 @@ export interface DestinationValidationResult {
     | 'UNAUTHORIZED_NETWORK_WALLET'
     | 'DESTINATION_WALLET_MISMATCH'
     | 'INVALID_TOKEN_CONTRACT'
-    | 'INVALID_AMOUNT';
+    | 'INVALID_AMOUNT'
+    | 'ASSET_DELIVERY_NOT_CONFIRMED';
   reason?: string;
   asset?: AuthorizedTransakAsset;
   network?: AuthorizedTransakNetwork;
@@ -501,6 +543,29 @@ export function validateTransakOrderIntegrity(params: {
         reason: `Contrato do token (${order.contractAddress}) não corresponde ao contrato oficial de ${asset} em ${network}.`,
       };
     }
+  }
+
+  // Validate official asset delivery proof before authorizing balance credit.
+  const rawDeliveryStatus = String(order.raw?.deliveryStatus || '').trim().toUpperCase();
+  const explicitNotDelivered =
+    order.raw?.isDelivered === false ||
+    rawDeliveryStatus === 'PENDING' ||
+    rawDeliveryStatus === 'ON_HOLD' ||
+    rawDeliveryStatus === 'PENDING_DELIVERY' ||
+    rawDeliveryStatus === 'FAILED';
+  const rawTxHash = String(order.transactionHash || '').trim();
+  const invalidHashPlaceholders = new Set(['', 'null', 'undefined', 'pending', 'none', 'n/a', 'na', '0x']);
+  const hasValidTxHash =
+    rawTxHash.length >= 4 && !invalidHashPlaceholders.has(rawTxHash.toLowerCase());
+  const hasValidTxLink = /^https:\/\/\S+/i.test(String(order.transactionLink || '').trim());
+
+  if (order.status !== 'COMPLETED' || explicitNotDelivered || (!hasValidTxHash && !hasValidTxLink)) {
+    return {
+      valid: false,
+      code: 'ASSET_DELIVERY_NOT_CONFIRMED',
+      reason:
+        'A ordem reporta COMPLETED, mas a entrega on-chain dos ativos (transactionHash/transactionLink) ainda não foi confirmada pela Transak.',
+    };
   }
 
   return {
@@ -831,18 +896,181 @@ export type MappedLocalOrderStatus =
   | 'pending'
   | 'failed'
   | 'cancelled'
+  | 'expired'
   | 'refunded';
 
 export function mapTransakStatusToLocal(rawStatus: string): MappedLocalOrderStatus {
   const s = String(rawStatus || '').trim().toUpperCase();
   if (s === 'COMPLETED') return 'completed';
-  if (s === 'PROCESSING' || s === 'PENDING_DELIVERY_FROM_TRANSAK' || s === 'ORDER_PAYMENT_VERIFYING') {
+  if (
+    s === 'ON_HOLD_PENDING_DELIVERY_FROM_TRANSAK' ||
+    s === 'UNDER_REVIEW' ||
+    s === 'ORDER_UNDER_REVIEW' ||
+    s === 'PENDING_REVIEW'
+  ) {
+    return 'under_review';
+  }
+  if (
+    s === 'PROCESSING' ||
+    s === 'PENDING_DELIVERY_FROM_TRANSAK' ||
+    s === 'ORDER_PAYMENT_VERIFYING' ||
+    s === 'PAYMENT_DONE_MARKED_BY_USER'
+  ) {
     return 'processing';
   }
-  if (s === 'FAILED') return 'failed';
-  if (s === 'CANCELLED' || s === 'EXPIRED') return 'cancelled';
+  if (s === 'FAILED' || s === 'PAYMENT_FAILED' || s === 'DECLINED') return 'failed';
+  if (s === 'CANCELLED' || s === 'CANCELED') return 'cancelled';
+  if (s === 'EXPIRED') return 'expired';
   if (s === 'REFUNDED') return 'refunded';
   return 'pending';
+}
+
+const TRANSAK_STAGE_RANK: Record<MappedLocalOrderStatus, number> = {
+  pending: 1,
+  processing: 2,
+  under_review: 3,
+  failed: 4,
+  cancelled: 4,
+  expired: 4,
+  completed: 5,
+  refunded: 6,
+};
+
+function isLocallySettledAndCredited(
+  orderData: Record<string, any> | undefined,
+  txData: Record<string, any> | undefined,
+  ledgerExists = false,
+): boolean {
+  if (ledgerExists) return true;
+  if (orderData?.credited === true) return true;
+  if (orderData?.quarantined === true || txData?.quarantined === true) return true;
+  const oSt = String(orderData?.status || '').trim().toLowerCase();
+  const tSt = String(txData?.status || '').trim().toLowerCase();
+  if (oSt === 'completed' || tSt === 'completed' || tSt === 'quarantined') return true;
+  // Uncredited 'under_review' (e.g. ON_HOLD_PENDING_DELIVERY_FROM_TRANSAK) is NEVER settled/COMPLETED.
+  return false;
+}
+
+function buildTransakNotifId(orderId: string, stage: MappedLocalOrderStatus): string {
+  return `notif_tx_${orderId}_${stage}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+}
+
+function formatFiatShort(amount: number, currency: string): string {
+  const cur = String(currency || 'USD').trim().toUpperCase().slice(0, 12) || 'USD';
+  const num = Number.isFinite(amount) && amount >= 0 ? amount : 0;
+  return `${num.toFixed(2)} ${cur}`;
+}
+
+function buildTransakNotificationDoc(params: {
+  notifId: string;
+  ownerId: string;
+  txDocId: string;
+  orderId: string;
+  localStatus: MappedLocalOrderStatus;
+  transakStatus: string;
+  asset: string;
+  networkCode: string;
+  cryptoAmount: number;
+  fiatAmount: number;
+  fiatCurrency: string;
+  failureReason?: string;
+  quarantined?: boolean;
+  quarantineHours?: number;
+  refundedAfterSettlement?: boolean;
+  validationErrorMessage?: string;
+  createdAt: unknown;
+}): Record<string, any> {
+  const asset = String(params.asset || 'USDT').trim().toUpperCase().slice(0, 16) || 'USDT';
+  const netCode = String(params.networkCode || 'POLYGON').trim().toUpperCase().slice(0, 20) || 'POLYGON';
+  const fiatCurrency = String(params.fiatCurrency || 'USD').trim().toUpperCase().slice(0, 12) || 'USD';
+  const fiatAmount = Number.isFinite(params.fiatAmount) && params.fiatAmount >= 0 ? params.fiatAmount : 0;
+  const cryptoAmount =
+    Number.isFinite(params.cryptoAmount) && params.cryptoAmount >= 0 ? params.cryptoAmount : 0;
+  const fiatLabel = formatFiatShort(fiatAmount, fiatCurrency);
+  const safeReason = sanitizeFailureReason(params.failureReason || params.validationErrorMessage || '');
+  const reasonLower = safeReason.toLowerCase();
+  const rawUpper = String(params.transakStatus || '').trim().toUpperCase();
+
+  let title = 'Atualização de Compra';
+  let message = '';
+
+  switch (params.localStatus) {
+    case 'completed':
+      title = `Depósito Confirmado · ${cryptoAmount} ${asset}`;
+      message = `Pagamento de ${fiatLabel} confirmado. Creditados ${cryptoAmount} ${asset} (${netCode}) na sua carteira. ID: ${params.txDocId}.`;
+      break;
+    case 'under_review':
+      if (params.quarantined) {
+        title = `Depósito em Verificação · ${asset}`;
+        message = `Pagamento de ${fiatLabel} recebido. ${cryptoAmount} ${asset} (${netCode}) em reserva preventiva de ${params.quarantineHours ?? 24}h. ID: ${params.txDocId}.`;
+      } else {
+        title = `Ordem em Verificação na Transak · ${asset}`;
+        message = `Compra de ${cryptoAmount} ${asset} (${fiatLabel} · ${netCode}) em análise pré-entrega (${rawUpper || 'UNDER_REVIEW'}). Nenhum saldo foi creditado ainda. ID: ${params.txDocId}.`;
+      }
+      break;
+    case 'processing':
+      title = `Pagamento em Processamento · ${asset}`;
+      message = `Ordem de ${cryptoAmount} ${asset} (${fiatLabel} · ${netCode}) em estado ${rawUpper || 'PROCESSING'}. O saldo só é creditado após COMPLETED e entrega confirmada. ID: ${params.txDocId}.`;
+      break;
+    case 'pending':
+      title = `Ordem Pendente · ${asset}`;
+      message = `Compra de ${cryptoAmount} ${asset} (${fiatLabel} · ${netCode}) aguarda conclusão do pagamento. ID: ${params.txDocId}.`;
+      break;
+    case 'cancelled':
+      title = 'Pagamento Cancelado';
+      message = `A compra de ${cryptoAmount} ${asset} (${fiatLabel} · ${netCode}) foi cancelada${safeReason ? `: ${safeReason}` : ''}. Nenhum valor foi creditado. ID: ${params.txDocId}.`;
+      break;
+    case 'expired':
+      title = 'Ordem Expirada';
+      message = `A compra de ${cryptoAmount} ${asset} (${fiatLabel} · ${netCode}) expirou antes da conclusão do pagamento${safeReason ? ` (${safeReason})` : ''}. Nenhum valor foi creditado. ID: ${params.txDocId}.`;
+      break;
+    case 'refunded':
+      title = 'Pagamento Reembolsado';
+      message = params.refundedAfterSettlement
+        ? `O pagamento de ${fiatLabel} (${cryptoAmount} ${asset}) foi reembolsado na Transak após liquidação prévia. O histórico financeiro foi preservado. ID: ${params.txDocId}.`
+        : `O pagamento de ${fiatLabel} (${cryptoAmount} ${asset}) foi reembolsado na Transak${safeReason ? `: ${safeReason}` : ''}. Nenhum valor foi creditado. ID: ${params.txDocId}.`;
+      break;
+    case 'failed':
+    default:
+      if (params.validationErrorMessage) {
+        title = 'Depósito Bloqueado por Segurança';
+        message = `Ordem ${params.txDocId} (${cryptoAmount} ${asset} · ${netCode}) bloqueada na validação: ${safeReason}. Nenhum saldo creditado.`;
+      } else if (
+        reasonLower.includes('insufficient') &&
+        (reasonLower.includes('balance') || reasonLower.includes('fund'))
+      ) {
+        title = 'Pagamento Recusado · Saldo Insuficiente';
+        message = `Compra de ${cryptoAmount} ${asset} (${fiatLabel} · ${netCode}) recusada: ${safeReason}. Nenhum valor foi creditado. ID: ${params.txDocId}.`;
+      } else if (reasonLower.includes('3ds') || reasonLower.includes('3d secure') || reasonLower.includes('authentication')) {
+        title = 'Pagamento Recusado · Falha 3D-Secure';
+        message = `Autenticação 3D-Secure falhou na compra de ${cryptoAmount} ${asset} (${fiatLabel}): ${safeReason}. Nenhum valor creditado. ID: ${params.txDocId}.`;
+      } else {
+        title = 'Pagamento Recusado';
+        message = `A compra de ${cryptoAmount} ${asset} (${fiatLabel} · ${netCode}) falhou${safeReason ? `: ${safeReason}` : ' (cartão recusado pelo fornecedor)'}. Nenhum valor creditado. ID: ${params.txDocId}.`;
+      }
+      break;
+  }
+
+  return {
+    id: params.notifId,
+    ownerId: params.ownerId,
+    title: title.slice(0, 100),
+    message: message.slice(0, 480),
+    category: 'deposit',
+    read: false,
+    transactionId: params.txDocId.slice(0, 128),
+    orderId: params.orderId.slice(0, 128),
+    provider: 'TRANSAK',
+    status: params.localStatus,
+    transakStatus: String(params.transakStatus || params.localStatus.toUpperCase()).slice(0, 64),
+    fiatAmount,
+    fiatCurrency,
+    cryptoAmount,
+    asset,
+    networkCode: netCode,
+    ...(safeReason ? { failureReason: safeReason.slice(0, 240) } : {}),
+    createdAt: params.createdAt,
+  };
 }
 
 export interface TransakDbAdapter {
@@ -999,7 +1227,9 @@ export async function settleTransakOrder(
   const feesRef = db.collection('platformSettings').doc('fees');
   const walletsRef = db.collection('platformSettings').doc('wallets');
 
-  // Helper to record non-final/failed/validation-blocked state without EVER touching balances.
+  const incomingEventAtMs = Number(order.orderEventTimestampMs || 0);
+
+  // Helper to record non-final/failed/validation-blocked/refunded state without EVER touching user balances or deleting history.
   const recordNonCreditedState = async (params: {
     localStatus: MappedLocalOrderStatus;
     validationErrorCode?: string;
@@ -1007,26 +1237,108 @@ export async function settleTransakOrder(
   }): Promise<{
     alreadyFinalized: boolean;
     existingStatus?: MappedLocalOrderStatus;
-    preservedTerminalStatus?: MappedLocalOrderStatus;
+    preservedNewerStatus?: MappedLocalOrderStatus;
+    refundedAfterSettlement?: boolean;
   }> => {
     let alreadyFinalized = false;
     let existingStatus: MappedLocalOrderStatus | undefined;
-    let preservedTerminalStatus: MappedLocalOrderStatus | undefined;
+    let preservedNewerStatus: MappedLocalOrderStatus | undefined;
+    let refundedAfterSettlement = false;
 
     await db.runTransaction(async (t) => {
-      const [existingOrderSnap, existingTxSnap] = await Promise.all([t.get(orderRef), t.get(txRef)]);
+      const notifId = buildTransakNotifId(orderId, params.localStatus);
+      const notifRef = db.collection('notifications').doc(notifId);
+      const [existingOrderSnap, existingTxSnap, existingLedgerSnap, existingNotifSnap] = await Promise.all([
+        t.get(orderRef),
+        t.get(txRef),
+        t.get(ledgerRef),
+        t.get(notifRef),
+      ]);
       const prevOrderData = existingOrderSnap.exists ? existingOrderSnap.data() : undefined;
       const prevTxData = existingTxSnap.exists ? existingTxSnap.data() : undefined;
+      const prevSettled = isLocallySettledAndCredited(prevOrderData, prevTxData, existingLedgerSnap.exists);
+      const prevLocalStatus = String(prevOrderData?.status || prevTxData?.status || '').toLowerCase() as MappedLocalOrderStatus | '';
+      const prevEventAtMs = Number(prevOrderData?.lastOrderEventAtMs || 0);
 
-      if (
-        prevOrderData?.credited === true ||
-        prevOrderData?.status === 'completed' ||
-        prevOrderData?.status === 'under_review' ||
-        prevTxData?.status === 'completed' ||
-        prevTxData?.status === 'under_review' ||
-        prevTxData?.status === 'COMPLETED' ||
-        prevTxData?.status === 'QUARANTINED'
-      ) {
+      // REFUNDED after prior COMPLETED settlement: record REFUNDED explicitly without erasing ledger/tx history.
+      if (prevSettled) {
+        if (params.localStatus === 'refunded') {
+          if (prevLocalStatus === 'refunded') {
+            preservedNewerStatus = 'refunded';
+            return;
+          }
+          refundedAfterSettlement = true;
+          const resolvedOwnerUid = ownerUid || String(prevOrderData?.ownerId || prevTxData?.ownerId || '').trim();
+          const normAsset = normalizeTransakAsset(order.cryptoCurrency) || String(prevOrderData?.asset || order.cryptoCurrency || 'UNKNOWN');
+          const normNet = normalizeTransakNetwork(order.network);
+          const netCode = normNet
+            ? NETWORK_DISPLAY_CODE[normNet]
+            : String(prevOrderData?.networkCode || order.network.toUpperCase() || 'UNKNOWN');
+          const safeFailureReason = sanitizeFailureReason(order.failureReason);
+
+          t.set(
+            orderRef,
+            {
+              status: 'refunded',
+              transakStatus: 'REFUNDED',
+              refundedAfterSettlement: true,
+              refundAdjustmentPending: true,
+              lastSource: source,
+              ...(incomingEventAtMs > 0 ? { lastOrderEventAtMs: Math.max(prevEventAtMs, incomingEventAtMs) } : {}),
+              ...(safeFailureReason ? { failureReason: safeFailureReason, statusReason: safeFailureReason } : {}),
+              refundedAt: fieldValue.serverTimestamp(),
+              updatedAt: fieldValue.serverTimestamp(),
+            },
+            { merge: true },
+          );
+          if (resolvedOwnerUid) {
+            t.set(
+              txRef,
+              {
+                status: 'refunded',
+                transakStatus: 'REFUNDED',
+                refundedAfterSettlement: true,
+                ...(safeFailureReason ? { failureReason: safeFailureReason } : {}),
+                notes: 'Ordem reembolsada na Transak após liquidação prévia. Histórico e ledger preservados.',
+                updatedAt: fieldValue.serverTimestamp(),
+              },
+              { merge: true },
+            );
+            if (!existingNotifSnap.exists) {
+              t.set(
+                notifRef,
+                buildTransakNotificationDoc({
+                  notifId,
+                  ownerId: resolvedOwnerUid,
+                  txDocId,
+                  orderId,
+                  localStatus: 'refunded',
+                  transakStatus: 'REFUNDED',
+                  asset: normAsset,
+                  networkCode: netCode,
+                  cryptoAmount: order.cryptoAmount || Number(prevOrderData?.cryptoAmount || 0),
+                  fiatAmount: order.fiatAmount || Number(prevOrderData?.fiatAmount || 0),
+                  fiatCurrency: order.fiatCurrency || String(prevOrderData?.fiatCurrency || 'USD'),
+                  failureReason: safeFailureReason,
+                  refundedAfterSettlement: true,
+                  createdAt: fieldValue.serverTimestamp(),
+                }),
+              );
+            }
+          }
+          t.set(db.collection('auditLogs').doc(), {
+            action: 'TRANSAK_ORDER_REFUNDED_AFTER_CREDIT',
+            targetUserId: resolvedOwnerUid,
+            transactionId: txDocId,
+            orderId,
+            transakStatus: 'REFUNDED',
+            reason: safeFailureReason || 'Reembolso Transak recebido após crédito prévio; ledger preservado.',
+            performedBy: `SYSTEM_${source.toUpperCase()}`,
+            createdAt: fieldValue.serverTimestamp(),
+          });
+          return;
+        }
+
         alreadyFinalized = true;
         existingStatus =
           prevOrderData?.quarantined || prevTxData?.quarantined || prevTxData?.status === 'QUARANTINED'
@@ -1035,16 +1347,31 @@ export async function settleTransakOrder(
         return;
       }
 
-      const prevLocalStatus = String(prevOrderData?.status || prevTxData?.status || '').toLowerCase();
-      const prevIsTerminalRejected =
-        prevLocalStatus === 'failed' || prevLocalStatus === 'cancelled' || prevLocalStatus === 'refunded';
-      const incomingIsNonFinal = params.localStatus === 'pending' || params.localStatus === 'processing';
-      if (prevIsTerminalRejected && incomingIsNonFinal) {
-        // Never downgrade a terminal failure/cancel/refund back to pending/processing from a stale event.
-        preservedTerminalStatus = prevLocalStatus as MappedLocalOrderStatus;
-        return;
+      // Enforce monotonic non-downgrade across states and older event timestamps.
+      if (prevLocalStatus && prevLocalStatus in TRANSAK_STAGE_RANK) {
+        const prevRank = TRANSAK_STAGE_RANK[prevLocalStatus as MappedLocalOrderStatus];
+        const nextRank = TRANSAK_STAGE_RANK[params.localStatus];
+        const isOlderTimestamp =
+          prevEventAtMs > 0 &&
+          incomingEventAtMs > 0 &&
+          incomingEventAtMs < prevEventAtMs;
+        const isTerminalLocal =
+          prevLocalStatus === 'failed' ||
+          prevLocalStatus === 'cancelled' ||
+          prevLocalStatus === 'expired' ||
+          prevLocalStatus === 'refunded';
+
+        if (
+          prevLocalStatus === 'refunded' ||
+          (isTerminalLocal && params.localStatus !== 'refunded' && (nextRank < prevRank || prevLocalStatus !== params.localStatus)) ||
+          (!params.validationErrorCode && (nextRank < prevRank || (isOlderTimestamp && nextRank <= prevRank)))
+        ) {
+          preservedNewerStatus = prevLocalStatus as MappedLocalOrderStatus;
+          return;
+        }
       }
 
+      const resolvedOwnerUid = ownerUid || String(prevOrderData?.ownerId || prevTxData?.ownerId || '').trim();
       const normAsset = normalizeTransakAsset(order.cryptoCurrency) || order.cryptoCurrency || 'UNKNOWN';
       const normNet = normalizeTransakNetwork(order.network);
       const netCode = normNet ? NETWORK_DISPLAY_CODE[normNet] : order.network.toUpperCase() || 'UNKNOWN';
@@ -1054,6 +1381,7 @@ export async function settleTransakOrder(
       const isRejectedTransition =
         (params.localStatus === 'failed' ||
           params.localStatus === 'cancelled' ||
+          params.localStatus === 'expired' ||
           params.localStatus === 'refunded') &&
         !params.validationErrorCode;
       const shouldWriteRejectedAudit =
@@ -1067,8 +1395,8 @@ export async function settleTransakOrder(
         {
           id: orderId,
           orderId,
-          ownerId: ownerUid || prevOrderData?.ownerId || '',
-          userId: ownerUid || prevOrderData?.userId || '',
+          ownerId: resolvedOwnerUid,
+          userId: resolvedOwnerUid,
           provider: 'TRANSAK',
           environment: isProduction ? 'production' : 'demo',
           transakStatus,
@@ -1090,6 +1418,8 @@ export async function settleTransakOrder(
           partnerFee: order.partnerFeeInLocalCurrency,
           rateApplied: order.conversionPrice,
           transactionHash: order.transactionHash || '',
+          ...(order.transactionLink ? { transactionLink: order.transactionLink } : {}),
+          ...(incomingEventAtMs > 0 ? { lastOrderEventAtMs: Math.max(prevEventAtMs, incomingEventAtMs) } : {}),
           lastSource: source,
           ...(safeFailureReason
             ? {
@@ -1110,13 +1440,13 @@ export async function settleTransakOrder(
         { merge: true },
       );
 
-      if (ownerUid) {
+      if (resolvedOwnerUid) {
         t.set(
           txRef,
           {
             id: txDocId,
-            ownerId: ownerUid,
-            userId: ownerUid,
+            ownerId: resolvedOwnerUid,
+            userId: resolvedOwnerUid,
             provider: 'TRANSAK',
             externalOrderId: orderId,
             reference: txDocId,
@@ -1154,12 +1484,36 @@ export async function settleTransakOrder(
           },
           { merge: true },
         );
+
+        // Idempotent in-app notification per order stage (writes exactly once for this stage).
+        if (!existingNotifSnap.exists) {
+          t.set(
+            notifRef,
+            buildTransakNotificationDoc({
+              notifId,
+              ownerId: resolvedOwnerUid,
+              txDocId,
+              orderId,
+              localStatus: params.localStatus,
+              transakStatus,
+              asset: normAsset,
+              networkCode: netCode,
+              cryptoAmount: order.cryptoAmount,
+              fiatAmount: order.fiatAmount,
+              fiatCurrency: order.fiatCurrency,
+              failureReason: safeFailureReason,
+              quarantined: false,
+              validationErrorMessage: params.validationErrorMessage,
+              createdAt: fieldValue.serverTimestamp(),
+            }),
+          );
+        }
       }
 
       if (params.validationErrorCode) {
         t.set(db.collection('auditLogs').doc(), {
           action: 'TRANSAK_CONFIRMATION_FAILED',
-          targetUserId: ownerUid || '',
+          targetUserId: resolvedOwnerUid,
           transactionId: txDocId,
           orderId,
           reason: sanitizeFailureReason(`${params.validationErrorCode}: ${params.validationErrorMessage || ''}`),
@@ -1170,12 +1524,14 @@ export async function settleTransakOrder(
         const auditAction =
           params.localStatus === 'cancelled'
             ? 'TRANSAK_ORDER_CANCELLED'
+            : params.localStatus === 'expired'
+            ? 'TRANSAK_ORDER_EXPIRED'
             : params.localStatus === 'refunded'
             ? 'TRANSAK_ORDER_REFUNDED'
             : 'TRANSAK_ORDER_FAILED';
         t.set(db.collection('auditLogs').doc(), {
           action: auditAction,
-          targetUserId: ownerUid || '',
+          targetUserId: resolvedOwnerUid,
           transactionId: txDocId,
           orderId,
           transakStatus,
@@ -1187,12 +1543,14 @@ export async function settleTransakOrder(
       }
     });
 
-    return { alreadyFinalized, existingStatus, preservedTerminalStatus };
+    return { alreadyFinalized, existingStatus, preservedNewerStatus, refundedAfterSettlement };
   };
 
   // STRICT GATE: Only DEFINITIVE 'COMPLETED' orders may ever be credited.
   if (transakStatus !== 'COMPLETED') {
     const safeFailureReason = sanitizeFailureReason(order.failureReason);
+    const normNetNonComp = normalizeTransakNetwork(order.network);
+    const netCodeNonComp = normNetNonComp ? NETWORK_DISPLAY_CODE[normNetNonComp] : order.network.toUpperCase() || '';
     const rec = await recordNonCreditedState({ localStatus: mappedStatus });
     if (rec.alreadyFinalized) {
       return {
@@ -1206,7 +1564,7 @@ export async function settleTransakOrder(
         status: rec.existingStatus || 'completed',
         transakStatus,
         asset: order.cryptoCurrency,
-        networkCode: '',
+        networkCode: netCodeNonComp,
         amount: order.cryptoAmount,
         fiatAmount: order.fiatAmount,
         fiatCurrency: order.fiatCurrency,
@@ -1217,21 +1575,24 @@ export async function settleTransakOrder(
         message: `Ordem ${orderId} já foi finalizada anteriormente (${rec.existingStatus}).`,
       };
     }
-    const effectiveStatus = rec.preservedTerminalStatus || mappedStatus;
+    const effectiveStatus = rec.preservedNewerStatus || mappedStatus;
     const isRejected =
-      effectiveStatus === 'failed' || effectiveStatus === 'cancelled' || effectiveStatus === 'refunded';
+      effectiveStatus === 'failed' ||
+      effectiveStatus === 'cancelled' ||
+      effectiveStatus === 'expired' ||
+      effectiveStatus === 'refunded';
     return {
       ok: true,
       httpStatus: 200,
       credited: false,
       completed: false,
-      alreadyProcessed: Boolean(rec.preservedTerminalStatus),
+      alreadyProcessed: Boolean(rec.preservedNewerStatus) && !rec.refundedAfterSettlement,
       quarantined: false,
       orderId,
       status: effectiveStatus,
       transakStatus,
       asset: order.cryptoCurrency,
-      networkCode: '',
+      networkCode: netCodeNonComp,
       amount: order.cryptoAmount,
       fiatAmount: order.fiatAmount,
       fiatCurrency: order.fiatCurrency,
@@ -1240,12 +1601,14 @@ export async function settleTransakOrder(
       destinationAddress: order.walletAddress,
       paymentOptionId: order.paymentOptionId || '',
       ...(safeFailureReason ? { failureReason: safeFailureReason } : {}),
-      message: isRejected
+      message: rec.refundedAfterSettlement
+        ? `Ordem ${orderId} reembolsada na Transak após liquidação prévia. Histórico financeiro preservado.`
+        : isRejected
         ? describeTransakFailurePt(
-            rec.preservedTerminalStatus ? rec.preservedTerminalStatus.toUpperCase() : transakStatus,
+            rec.preservedNewerStatus ? rec.preservedNewerStatus.toUpperCase() : transakStatus,
             safeFailureReason,
           )
-        : `Ordem ${orderId} em estado ${transakStatus || 'PENDING'}. O saldo só será creditado após confirmação definitiva COMPLETED.`,
+        : `Ordem ${orderId} em estado ${transakStatus || 'PENDING'}. O saldo só será creditado após confirmação definitiva COMPLETED e entrega dos ativos.`,
     };
   }
 
@@ -1296,30 +1659,58 @@ export async function settleTransakOrder(
   let existingErrorCode: string | undefined;
   let existingErrorMsg: string | undefined;
 
+  const completedNotifId = buildTransakNotifId(orderId, 'completed');
+  const reviewNotifId = buildTransakNotifId(orderId, 'under_review');
+  const failedNotifId = buildTransakNotifId(orderId, 'failed');
+  const completedNotifRef = db.collection('notifications').doc(completedNotifId);
+  const reviewNotifRef = db.collection('notifications').doc(reviewNotifId);
+  const failedNotifRef = db.collection('notifications').doc(failedNotifId);
+
   await db.runTransaction(async (t) => {
-    const [existingTxSnap, existingOrderSnap, existingLedgerSnap, feesSnap, walletsSnap, userSnap] =
-      await Promise.all([
-        t.get(txRef),
-        t.get(orderRef),
-        t.get(ledgerRef),
-        t.get(feesRef),
-        t.get(walletsRef),
-        t.get(userRef),
-      ]);
+    const [
+      existingTxSnap,
+      existingOrderSnap,
+      existingLedgerSnap,
+      feesSnap,
+      walletsSnap,
+      userSnap,
+      completedNotifSnap,
+      reviewNotifSnap,
+      failedNotifSnap,
+    ] = await Promise.all([
+      t.get(txRef),
+      t.get(orderRef),
+      t.get(ledgerRef),
+      t.get(feesRef),
+      t.get(walletsRef),
+      t.get(userRef),
+      t.get(completedNotifRef),
+      t.get(reviewNotifRef),
+      t.get(failedNotifRef),
+    ]);
 
     const prevTx = existingTxSnap.exists ? existingTxSnap.data() : undefined;
     const prevOrder = existingOrderSnap.exists ? existingOrderSnap.data() : undefined;
+    const prevLocalStatus = String(prevOrder?.status || prevTx?.status || '').trim().toLowerCase();
+    const prevEventAtMs = Number(prevOrder?.lastOrderEventAtMs || 0);
+    const prevTerminalNonCredited =
+      prevLocalStatus === 'refunded' ||
+      prevLocalStatus === 'cancelled' ||
+      prevLocalStatus === 'expired' ||
+      (prevLocalStatus === 'failed' &&
+        (prevOrder?.transakStatus === 'FAILED' ||
+          prevOrder?.transakStatus === 'PAYMENT_FAILED' ||
+          prevOrder?.transakStatus === 'DECLINED' ||
+          (prevEventAtMs > 0 && incomingEventAtMs > 0 && incomingEventAtMs < prevEventAtMs)));
 
-    if (
-      existingLedgerSnap.exists ||
-      prevOrder?.credited === true ||
-      prevOrder?.status === 'completed' ||
-      prevOrder?.status === 'under_review' ||
-      prevTx?.status === 'completed' ||
-      prevTx?.status === 'under_review' ||
-      prevTx?.status === 'COMPLETED' ||
-      prevTx?.status === 'QUARANTINED'
-    ) {
+    if (prevTerminalNonCredited) {
+      alreadyProcessed = true;
+      quarantined = false;
+      resultingStatus = prevLocalStatus as MappedLocalOrderStatus;
+      return;
+    }
+
+    if (isLocallySettledAndCredited(prevOrder, prevTx, existingLedgerSnap.exists)) {
       alreadyProcessed = true;
       quarantined = Boolean(
         prevOrder?.quarantined || prevTx?.quarantined || prevTx?.status === 'QUARANTINED',
@@ -1342,7 +1733,12 @@ export async function settleTransakOrder(
     if (!validation.valid || !validation.asset || !validation.network || !validation.networkCode) {
       existingErrorCode = validation.code || 'VALIDATION_FAILED';
       existingErrorMsg = validation.reason || 'Falha na validação de integridade da ordem.';
-      resultingStatus = 'failed';
+      const isDeliveryMissing = existingErrorCode === 'ASSET_DELIVERY_NOT_CONFIRMED';
+      resultingStatus = isDeliveryMissing ? 'processing' : 'failed';
+      const rawNet = normalizeTransakNetwork(order.network);
+      const fallbackNetCode = rawNet ? NETWORK_DISPLAY_CODE[rawNet] : order.network.toUpperCase() || 'UNKNOWN';
+      const fallbackAsset = normalizeTransakAsset(order.cryptoCurrency) || order.cryptoCurrency || 'UNKNOWN';
+
       t.set(
         orderRef,
         {
@@ -1353,15 +1749,16 @@ export async function settleTransakOrder(
           provider: 'TRANSAK',
           environment: isProduction ? 'production' : 'demo',
           transakStatus,
-          status: 'failed',
+          status: resultingStatus,
           credited: false,
           quarantined: false,
+          deliveryConfirmed: false,
           confirmationError: true,
           validationErrorCode: existingErrorCode,
           validationErrorMessage: existingErrorMsg,
           asset: order.cryptoCurrency,
           network: order.network,
-          networkCode: order.network.toUpperCase(),
+          networkCode: fallbackNetCode,
           contractAddress: order.contractAddress || '',
           destinationAddress: order.walletAddress || '',
           cryptoAmount: order.cryptoAmount,
@@ -1384,6 +1781,26 @@ export async function settleTransakOrder(
         performedBy: `SYSTEM_${source.toUpperCase()}`,
         createdAt: fieldValue.serverTimestamp(),
       });
+      if (!isDeliveryMissing && !failedNotifSnap.exists) {
+        t.set(
+          failedNotifRef,
+          buildTransakNotificationDoc({
+            notifId: failedNotifId,
+            ownerId: ownerUid,
+            txDocId,
+            orderId,
+            localStatus: 'failed',
+            transakStatus,
+            asset: fallbackAsset,
+            networkCode: fallbackNetCode,
+            cryptoAmount: order.cryptoAmount,
+            fiatAmount: order.fiatAmount,
+            fiatCurrency: order.fiatCurrency,
+            validationErrorMessage: existingErrorMsg,
+            createdAt: fieldValue.serverTimestamp(),
+          }),
+        );
+      }
       return;
     }
 
@@ -1497,6 +1914,9 @@ export async function settleTransakOrder(
         rateApplied: order.conversionPrice,
         transactionHash: order.transactionHash || '',
         lastSource: source,
+        deliveryConfirmed: true,
+        ...(order.transactionLink ? { transactionLink: order.transactionLink } : {}),
+        ...(incomingEventAtMs > 0 ? { lastOrderEventAtMs: incomingEventAtMs } : {}),
         confirmationError: false,
         quarantineReleaseAt: releaseAt,
         settledAt: fieldValue.serverTimestamp(),
@@ -1555,15 +1975,27 @@ export async function settleTransakOrder(
         createdAt: fieldValue.serverTimestamp(),
       });
 
-      t.set(db.collection('notifications').doc(), {
-        ownerId: ownerUid,
-        userId: ownerUid,
-        title: 'Depósito em Verificação de Segurança',
-        message: `O teu depósito de ${order.cryptoAmount} ${asset} (${networkCode}) está em reserva preventiva por ${quarantineHours}h.`,
-        category: 'deposit',
-        read: false,
-        createdAt: fieldValue.serverTimestamp(),
-      });
+      if (!reviewNotifSnap.exists) {
+        t.set(
+          reviewNotifRef,
+          buildTransakNotificationDoc({
+            notifId: reviewNotifId,
+            ownerId: ownerUid,
+            txDocId,
+            orderId,
+            localStatus: 'under_review',
+            transakStatus,
+            asset,
+            networkCode,
+            cryptoAmount: order.cryptoAmount,
+            fiatAmount: order.fiatAmount,
+            fiatCurrency: order.fiatCurrency,
+            quarantined: true,
+            quarantineHours,
+            createdAt: fieldValue.serverTimestamp(),
+          }),
+        );
+      }
     } else {
       quarantined = false;
       credited = true;
@@ -1603,6 +2035,9 @@ export async function settleTransakOrder(
         rateApplied: order.conversionPrice,
         transactionHash: order.transactionHash || '',
         lastSource: source,
+        deliveryConfirmed: true,
+        ...(order.transactionLink ? { transactionLink: order.transactionLink } : {}),
+        ...(incomingEventAtMs > 0 ? { lastOrderEventAtMs: incomingEventAtMs } : {}),
         confirmationError: false,
         settledAt: fieldValue.serverTimestamp(),
         updatedAt: fieldValue.serverTimestamp(),
@@ -1646,15 +2081,25 @@ export async function settleTransakOrder(
         createdAt: fieldValue.serverTimestamp(),
       });
 
-      t.set(db.collection('notifications').doc(), {
-        ownerId: ownerUid,
-        userId: ownerUid,
-        title: 'Depósito Confirmado',
-        message: `Foram creditados ${order.cryptoAmount} ${asset} (${networkCode}) na tua carteira.`,
-        category: 'deposit',
-        read: false,
-        createdAt: fieldValue.serverTimestamp(),
-      });
+      if (!completedNotifSnap.exists) {
+        t.set(
+          completedNotifRef,
+          buildTransakNotificationDoc({
+            notifId: completedNotifId,
+            ownerId: ownerUid,
+            txDocId,
+            orderId,
+            localStatus: 'completed',
+            transakStatus,
+            asset,
+            networkCode,
+            cryptoAmount: order.cryptoAmount,
+            fiatAmount: order.fiatAmount,
+            fiatCurrency: order.fiatCurrency,
+            createdAt: fieldValue.serverTimestamp(),
+          }),
+        );
+      }
     }
   });
 
@@ -1667,7 +2112,7 @@ export async function settleTransakOrder(
       alreadyProcessed: false,
       quarantined: false,
       orderId,
-      status: 'failed',
+      status: existingErrorCode === 'ASSET_DELIVERY_NOT_CONFIRMED' ? 'processing' : 'failed',
       transakStatus,
       asset: order.cryptoCurrency,
       networkCode: order.network.toUpperCase(),
@@ -1683,6 +2128,7 @@ export async function settleTransakOrder(
     };
   }
 
+  const isCompletedStatus = resultingStatus === 'completed' || resultingStatus === 'under_review';
   const settledValidation = validationResult as DestinationValidationResult | null;
   const finalAsset =
     settledValidation?.asset || normalizeTransakAsset(order.cryptoCurrency) || order.cryptoCurrency;
@@ -1696,7 +2142,7 @@ export async function settleTransakOrder(
     ok: true,
     httpStatus: 200,
     credited,
-    completed: true,
+    completed: isCompletedStatus,
     alreadyProcessed,
     quarantined,
     orderId,
@@ -1715,7 +2161,9 @@ export async function settleTransakOrder(
     recipientName,
     appliedThresholdUsd,
     appliedQuarantineHours,
-    message: alreadyProcessed
+    message: !isCompletedStatus
+      ? `Ordem ${orderId} preserva estado terminal (${resultingStatus}). Nenhum crédito efetuado.`
+      : alreadyProcessed
       ? `Ordem ${orderId} já se encontrava processada (${resultingStatus}).`
       : quarantined
       ? `Ordem ${orderId} confirmada e retida em reserva preventiva por ${appliedQuarantineHours}h (${order.cryptoAmount} ${finalAsset}).`
@@ -1760,6 +2208,8 @@ export interface ReconciliationResult {
   confirmationFailureIds: string[];
   divergences: ReconciliationDivergence[];
   autoSettledOrderIds: string[];
+  autoSettledOutcomes?: SettleOrderOutcome[];
+  syncedStateOrderIds?: string[];
   errors: string[];
 }
 
@@ -1792,6 +2242,8 @@ export async function reconcileTransakOrders(params: {
   const rejectedOrderIds: string[] = [];
   const confirmationFailureIds: string[] = [];
   const autoSettledOrderIds: string[] = [];
+  const autoSettledOutcomes: SettleOrderOutcome[] = [];
+  const syncedStateOrderIds: string[] = [];
 
   const [ordersSnap, txSnap, ledgerSnap, walletsSnap] = await Promise.all([
     db.collection('transakOrders').limit(300).get(),
@@ -1840,10 +2292,14 @@ export async function reconcileTransakOrders(params: {
       }
     }
 
-    // Refresh any local pending/processing orders not already in the list
+    // Refresh any local non-final/uncredited orders (including ON_HOLD_PENDING_DELIVERY_FROM_TRANSAK / under_review) when webhook was missed.
     for (const [oid, lOrder] of localOrders.entries()) {
       const localStatus = String(lOrder?.status || '').toLowerCase();
-      if (!remoteOrders.has(oid) && (localStatus === 'pending' || localStatus === 'processing')) {
+      const needsRefresh =
+        localStatus === 'pending' ||
+        localStatus === 'processing' ||
+        (localStatus === 'under_review' && !lOrder?.credited && !lOrder?.quarantined);
+      if (!remoteOrders.has(oid) && needsRefresh) {
         const single = await transakClient.fetchOrderById(oid, tokenRes.data);
         if (single.ok && single.data) {
           remoteOrders.set(oid, single.data);
@@ -1877,12 +2333,7 @@ export async function reconcileTransakOrders(params: {
     const ledger = ledgerByOrderId.get(oid);
 
     const localStatus = String(localOrd?.status || localTx?.status || '').toLowerCase();
-    const isLocallyCredited =
-      Boolean(localOrd?.credited) ||
-      localStatus === 'completed' ||
-      localStatus === 'under_review' ||
-      localTx?.status === 'COMPLETED' ||
-      localTx?.status === 'QUARANTINED';
+    const isLocallyCredited = isLocallySettledAndCredited(localOrd, localTx, Boolean(ledger));
 
     const asset = String(remote?.cryptoCurrency || localOrd?.asset || localTx?.asset || '').toUpperCase();
     const amount = Number(remote?.cryptoAmount ?? localOrd?.cryptoAmount ?? localTx?.amount ?? 0);
@@ -1924,6 +2375,7 @@ export async function reconcileTransakOrders(params: {
             );
             if (settleRes.ok && settleRes.credited) {
               autoSettledOrderIds.push(oid);
+              autoSettledOutcomes.push(settleRes);
             } else if (!settleRes.ok) {
               confirmationFailures += 1;
               if (!confirmationFailureIds.includes(oid)) confirmationFailureIds.push(oid);
@@ -1980,7 +2432,15 @@ export async function reconcileTransakOrders(params: {
             });
           }
         }
-      } else if (rStatus === 'FAILED' || rStatus === 'CANCELLED' || rStatus === 'EXPIRED' || rStatus === 'REFUNDED') {
+      } else if (
+        rStatus === 'FAILED' ||
+        rStatus === 'PAYMENT_FAILED' ||
+        rStatus === 'DECLINED' ||
+        rStatus === 'CANCELLED' ||
+        rStatus === 'CANCELED' ||
+        rStatus === 'EXPIRED' ||
+        rStatus === 'REFUNDED'
+      ) {
         rejectedOrders += 1;
         rejectedOrderIds.push(oid);
         if (isLocallyCredited) {
@@ -1992,6 +2452,16 @@ export async function reconcileTransakOrders(params: {
             transakStatus: rStatus,
             localStatus,
           });
+        }
+        const expectedLocal = mapTransakStatusToLocal(rStatus);
+        if (autoSettle && (localOrd || localTx || rStatus === 'REFUNDED') && localStatus !== expectedLocal) {
+          const syncRes = await settleTransakOrder(
+            { db, fieldValue, timestampFromMillis, isProduction, env },
+            { order: remote, source: 'reconciliation', authorizedWalletsOverride: authorizedWallets },
+          );
+          if (syncRes.ok && syncRes.status === expectedLocal) {
+            syncedStateOrderIds.push(oid);
+          }
         }
       } else {
         pendingOrders += 1;
@@ -2005,6 +2475,16 @@ export async function reconcileTransakOrders(params: {
             transakStatus: rStatus,
             localStatus,
           });
+        }
+        const expectedLocal = mapTransakStatusToLocal(rStatus);
+        if (autoSettle && (localOrd || localTx) && localStatus !== expectedLocal) {
+          const syncRes = await settleTransakOrder(
+            { db, fieldValue, timestampFromMillis, isProduction, env },
+            { order: remote, source: 'reconciliation', authorizedWalletsOverride: authorizedWallets },
+          );
+          if (syncRes.ok && syncRes.status === expectedLocal) {
+            syncedStateOrderIds.push(oid);
+          }
         }
       }
     } else {
@@ -2034,7 +2514,12 @@ export async function reconcileTransakOrders(params: {
             localStatus,
           });
         }
-      } else if (localStatus === 'failed' || localStatus === 'cancelled' || localStatus === 'refunded') {
+      } else if (
+        localStatus === 'failed' ||
+        localStatus === 'cancelled' ||
+        localStatus === 'expired' ||
+        localStatus === 'refunded'
+      ) {
         rejectedOrders += 1;
         rejectedOrderIds.push(oid);
       } else {
@@ -2067,6 +2552,8 @@ export async function reconcileTransakOrders(params: {
     confirmationFailureIds,
     divergences,
     autoSettledOrderIds,
+    autoSettledOutcomes,
+    syncedStateOrderIds,
     errors,
   };
 }

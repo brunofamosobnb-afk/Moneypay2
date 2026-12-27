@@ -1,8 +1,18 @@
 {
   "rewrites": [
     {
+      "source": "/api/(.*)",
+      "destination": "/api/index"
+    },
+    {
       "source": "/((?!api/|assets/|manifest\\.json|manifest\\.webmanifest|sw\\.js|registerSW\\.js|workbox-.*\\.js|.*\\.(?:png|svg|ico|jpg|jpeg|webp|woff|woff2|css|js)).*)",
       "destination": "/index.html"
+    }
+  ],
+  "crons": [
+    {
+      "path": "/api/transak/reconcile",
+      "schedule": "0 3 * * *"
     }
   ]
 }

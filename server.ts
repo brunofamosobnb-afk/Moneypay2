@@ -116,8 +116,11 @@ function loadFirebaseAppletConfig(): {
   let fileProjectId = '';
   let fileDatabaseId = '';
   try {
-    const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
-    if (fs.existsSync(cfgPath)) {
+    const cfgPath = [
+      path.resolve(__dirname, 'firebase-applet-config.json'),
+      path.resolve(process.cwd(), 'firebase-applet-config.json'),
+    ].find((candidate) => fs.existsSync(candidate));
+    if (cfgPath) {
       const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as {
         projectId?: string;
         firestoreDatabaseId?: string;
@@ -1825,6 +1828,36 @@ function pickValidTransakBtc(candidates: Array<unknown>): string {
   return '';
 }
 
+function extractPlainPlatformWalletsForTransak(data: Record<string, any> | undefined): {
+  bep20: string;
+  polygon: string;
+  btc: string;
+} {
+  const netMap = (data?.networkAddresses || {}) as Record<string, unknown>;
+  const cryptoMap = (data?.cryptoAddresses || {}) as Record<string, unknown>;
+
+  return {
+    bep20: pickValidTransakEvm([
+      netMap.bep20,
+      netMap.BEP20,
+      netMap.bsc,
+      netMap.BSC,
+      data?.bep20Address,
+      cryptoMap.BEP20,
+    ]),
+    polygon: pickValidTransakEvm([
+      netMap.polygon,
+      netMap.POLYGON,
+      netMap.matic,
+      netMap.MATIC,
+      data?.polygonAddress,
+      cryptoMap.Polygon,
+      cryptoMap.POLYGON,
+    ]),
+    btc: pickValidTransakBtc([netMap.btc, netMap.BTC, data?.btcAddress, cryptoMap.BTC]),
+  };
+}
+
 async function fetchPlatformWalletsForTransak(authHeader?: string): Promise<{
   wallets: { bep20: string; polygon: string; btc: string };
   foundDoc: boolean;
@@ -1840,6 +1873,9 @@ async function fetchPlatformWalletsForTransak(authHeader?: string): Promise<{
     aud && allowedFirebaseProjectIds.includes(aud) ? aud : DEFAULT_CLIENT_PROJECT_ID;
   const finalDatabaseId = resolveFirestoreDatabaseForProject(finalProjectId);
 
+  let foundDoc = false;
+  let restStatus: number | undefined;
+
   try {
     const restUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
       finalProjectId,
@@ -1847,47 +1883,80 @@ async function fetchPlatformWalletsForTransak(authHeader?: string): Promise<{
     const docRes = await fetch(restUrl, {
       headers: { Authorization: authHeader },
     });
-    const restStatus = docRes.status;
-    if (!docRes.ok) return { wallets: empty, foundDoc: false, restStatus };
-    const docJson = (await docRes.json().catch(() => ({}))) as {
-      fields?: Record<string, any>;
-    };
-    const fields = docJson.fields || {};
-    const netFields = fields.networkAddresses?.mapValue?.fields || {};
-    const cryptoFields = fields.cryptoAddresses?.mapValue?.fields || {};
+    restStatus = docRes.status;
+    if (docRes.ok) {
+      foundDoc = true;
+      const docJson = (await docRes.json().catch(() => ({}))) as {
+        fields?: Record<string, any>;
+      };
+      const fields = docJson.fields || {};
+      const netFields = fields.networkAddresses?.mapValue?.fields || {};
+      const cryptoFields = fields.cryptoAddresses?.mapValue?.fields || {};
 
-    return {
-      foundDoc: true,
-      restStatus,
-      wallets: {
-        bep20: pickValidTransakEvm([
-          netFields.bep20?.stringValue,
-          netFields.BEP20?.stringValue,
-          netFields.bsc?.stringValue,
-          netFields.BSC?.stringValue,
-          fields.bep20Address?.stringValue,
-          cryptoFields.BEP20?.stringValue,
-        ]),
-        polygon: pickValidTransakEvm([
-          netFields.polygon?.stringValue,
-          netFields.POLYGON?.stringValue,
-          netFields.matic?.stringValue,
-          netFields.MATIC?.stringValue,
-          fields.polygonAddress?.stringValue,
-          cryptoFields.Polygon?.stringValue,
-          cryptoFields.POLYGON?.stringValue,
-        ]),
-        btc: pickValidTransakBtc([
-          netFields.btc?.stringValue,
-          netFields.BTC?.stringValue,
-          fields.btcAddress?.stringValue,
-          cryptoFields.BTC?.stringValue,
-        ]),
-      },
-    };
+      return {
+        foundDoc: true,
+        restStatus,
+        wallets: {
+          bep20: pickValidTransakEvm([
+            netFields.bep20?.stringValue,
+            netFields.BEP20?.stringValue,
+            netFields.bsc?.stringValue,
+            netFields.BSC?.stringValue,
+            fields.bep20Address?.stringValue,
+            cryptoFields.BEP20?.stringValue,
+          ]),
+          polygon: pickValidTransakEvm([
+            netFields.polygon?.stringValue,
+            netFields.POLYGON?.stringValue,
+            netFields.matic?.stringValue,
+            netFields.MATIC?.stringValue,
+            fields.polygonAddress?.stringValue,
+            cryptoFields.Polygon?.stringValue,
+            cryptoFields.POLYGON?.stringValue,
+          ]),
+          btc: pickValidTransakBtc([
+            netFields.btc?.stringValue,
+            netFields.BTC?.stringValue,
+            fields.btcAddress?.stringValue,
+            cryptoFields.BTC?.stringValue,
+          ]),
+        },
+      };
+    }
   } catch {
-    return { wallets: empty, foundDoc: false };
+    // Continue to optional Admin SDK fallback
   }
+
+  if (process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
+    try {
+      const { initializeApp, getApps, cert } = await import('firebase-admin/app');
+      type ServiceAccountType = import('firebase-admin/app').ServiceAccount;
+      const { getFirestore } = await import('firebase-admin/firestore');
+      const appName = `transak-wallets-${finalProjectId}`;
+      const existingApp = getApps().find((a) => a.name === appName);
+      const sa = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_JSON) as ServiceAccountType & {
+        project_id?: string;
+      };
+      const adminApp =
+        existingApp || initializeApp({ credential: cert(sa), projectId: finalProjectId }, appName);
+      const adminDb =
+        finalDatabaseId && finalDatabaseId !== '(default)'
+          ? getFirestore(adminApp, finalDatabaseId)
+          : getFirestore(adminApp);
+      const snap = await adminDb.collection('platformSettings').doc('wallets').get();
+      if (snap.exists) {
+        return {
+          wallets: extractPlainPlatformWalletsForTransak(snap.data() as Record<string, any>),
+          foundDoc: true,
+          restStatus,
+        };
+      }
+    } catch {
+      // Non-fatal fallback
+    }
+  }
+
+  return { wallets: empty, foundDoc, restStatus };
 }
 
 function isTransakCustomerConflict(status: number, data: Record<string, any>, rawText: string): boolean {
@@ -2602,6 +2671,9 @@ app.all('/api/transak/verify-order', requireFirebaseAuth, async (req: Request, r
               amount: outcome.amount,
               currency: outcome.asset,
               txId: `transak_${outcome.orderId}`,
+              fiatAmount: outcome.fiatAmount,
+              fiatCurrency: outcome.fiatCurrency,
+              networkCode: outcome.networkCode,
             });
         await sendTransactionalEmail({
           to: outcome.recipientEmail,
@@ -2619,6 +2691,7 @@ app.all('/api/transak/verify-order', requireFirebaseAuth, async (req: Request, r
     if (
       outcome.status === 'failed' ||
       outcome.status === 'cancelled' ||
+      outcome.status === 'expired' ||
       outcome.status === 'refunded'
     ) {
       console.warn('[TRANSAK_VERIFY_ORDER] Ordem não concluída (sem crédito):', {
@@ -2639,6 +2712,7 @@ app.all('/api/transak/verify-order', requireFirebaseAuth, async (req: Request, r
       quarantined: outcome.quarantined,
       environment,
       orderId: outcome.orderId,
+      transactionId: `transak_${outcome.orderId}`,
       transakStatus: outcome.transakStatus,
       status: outcome.status,
       asset: outcome.asset,
@@ -2771,6 +2845,9 @@ app.post('/api/transak/confirm-order', requireFirebaseAuth, async (req: Request,
               amount: outcome.amount,
               currency: outcome.asset,
               txId: `transak_${outcome.orderId}`,
+              fiatAmount: outcome.fiatAmount,
+              fiatCurrency: outcome.fiatCurrency,
+              networkCode: outcome.networkCode,
             });
         await sendTransactionalEmail({
           to: outcome.recipientEmail,
@@ -2788,6 +2865,7 @@ app.post('/api/transak/confirm-order', requireFirebaseAuth, async (req: Request,
     if (
       outcome.status === 'failed' ||
       outcome.status === 'cancelled' ||
+      outcome.status === 'expired' ||
       outcome.status === 'refunded'
     ) {
       console.warn('[TRANSAK_CONFIRM_ORDER] Ordem não concluída (sem crédito):', {
@@ -2808,6 +2886,7 @@ app.post('/api/transak/confirm-order', requireFirebaseAuth, async (req: Request,
       quarantined: outcome.quarantined,
       environment,
       orderId: outcome.orderId,
+      transactionId: `transak_${outcome.orderId}`,
       transakStatus: outcome.transakStatus,
       status: outcome.status,
       asset: outcome.asset,
@@ -2925,6 +3004,9 @@ app.post('/api/webhooks/transak', async (req: Request, res: Response) => {
               amount: outcome.amount,
               currency: outcome.asset,
               txId: `transak_${outcome.orderId}`,
+              fiatAmount: outcome.fiatAmount,
+              fiatCurrency: outcome.fiatCurrency,
+              networkCode: outcome.networkCode,
             });
         await sendTransactionalEmail({
           to: outcome.recipientEmail,
@@ -2942,6 +3024,7 @@ app.post('/api/webhooks/transak', async (req: Request, res: Response) => {
     if (
       outcome.status === 'failed' ||
       outcome.status === 'cancelled' ||
+      outcome.status === 'expired' ||
       outcome.status === 'refunded'
     ) {
       console.warn('[TRANSAK_WEBHOOK] Ordem não concluída (sem crédito):', {
@@ -2959,6 +3042,7 @@ app.post('/api/webhooks/transak', async (req: Request, res: Response) => {
         ok: false,
         received: true,
         orderId: outcome.orderId,
+        transactionId: `transak_${outcome.orderId}`,
         eventID: jwtCheck.eventID,
         code: outcome.validationErrorCode,
         error: outcome.error,
@@ -2972,6 +3056,7 @@ app.post('/api/webhooks/transak', async (req: Request, res: Response) => {
       received: true,
       eventID: jwtCheck.eventID,
       orderId: outcome.orderId,
+      transactionId: `transak_${outcome.orderId}`,
       status: outcome.status,
       transakStatus: outcome.transakStatus,
       paymentOptionId: outcome.paymentOptionId || '',
@@ -3036,7 +3121,11 @@ app.all('/api/transak/reconcile', async (req: Request, res: Response) => {
   }
 
   try {
-    const autoSettle = req.method === 'POST' && Boolean(req.body?.autoSettle);
+    const queryAutoSettle = typeof req.query?.autoSettle === 'string' ? req.query.autoSettle.toLowerCase() : '';
+    const autoSettle = isCron
+      ? queryAutoSettle !== 'false'
+      : (req.method === 'POST' && Boolean(req.body?.autoSettle)) ||
+        (req.method === 'GET' && queryAutoSettle === 'true');
     const databaseId = resolveFirestoreDatabaseForProject(targetProjectId);
     const { adminDb, FieldValue, Timestamp } = await getTransakAdminFirestore(
       targetProjectId,
@@ -3063,13 +3152,48 @@ app.all('/api/transak/reconcile', async (req: Request, res: Response) => {
       autoSettle,
     });
 
+    for (const outcome of report.autoSettledOutcomes || []) {
+      if (outcome.ok && outcome.credited && !outcome.alreadyProcessed && outcome.recipientEmail) {
+        try {
+          const emailPayload = outcome.quarantined
+            ? quarantineAlertEmail({
+                userName: outcome.recipientName || 'Cliente',
+                amount: outcome.amount,
+                currency: outcome.asset,
+                reason: `Depósito por cartão ($${outcome.fiatAmountUsd}) >= limite preventivo ($${outcome.appliedThresholdUsd}) · Quarentena de ${outcome.appliedQuarantineHours}h.`,
+              })
+            : depositConfirmedEmail({
+                userName: outcome.recipientName || 'Cliente',
+                amount: outcome.amount,
+                currency: outcome.asset,
+                txId: `transak_${outcome.orderId}`,
+                fiatAmount: outcome.fiatAmount,
+                fiatCurrency: outcome.fiatCurrency,
+                networkCode: outcome.networkCode,
+              });
+          await sendTransactionalEmail({
+            to: outcome.recipientEmail,
+            subject: emailPayload.subject,
+            html: emailPayload.html,
+          });
+        } catch (mailErr) {
+          console.error('[TRANSAK_RECONCILE] Falha ao enviar e-mail:', {
+            orderId: outcome.orderId,
+            message: mailErr instanceof Error ? mailErr.message : String(mailErr),
+          });
+        }
+      }
+    }
+
+    const { autoSettledOutcomes: _ignoredOutcomes, ...publicReport } = report;
+
     await adminDb.collection('reconciliationReports').doc('latest_transak').set({
-      ...report,
+      ...publicReport,
       triggeredBy,
       savedAt: FieldValue.serverTimestamp(),
     });
 
-    res.status(200).json(report);
+    res.status(200).json(publicReport);
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Erro interno na reconciliação Transak.';
     res.status(500).json({ ok: false, error: message });
@@ -3715,4 +3839,17 @@ async function startServer() {
   });
 }
 
-void startServer();
+const isServerlessRuntime =
+  Boolean(process.env.VERCEL) ||
+  Boolean(process.env.VERCEL_ENV) ||
+  Boolean(process.env.AWS_LAMBDA_FUNCTION_NAME) ||
+  process.env.NODE_ENV === 'test' ||
+  process.env.DISABLE_AUTO_LISTEN === 'true';
+
+if (!isServerlessRuntime) {
+  void startServer();
+}
+
+export { app };
+export default app;
+

@@ -10,6 +10,9 @@ export interface DepositConfirmedEmailParams {
   amount: number | string;
   currency: string;
   txId: string;
+  fiatAmount?: number;
+  fiatCurrency?: string;
+  networkCode?: string;
 }
 
 export interface QuarantineAlertEmailParams {
@@ -74,24 +77,34 @@ export function depositConfirmedEmail({
   amount,
   currency,
   txId,
+  fiatAmount,
+  fiatCurrency,
+  networkCode,
 }: DepositConfirmedEmailParams): EmailTemplateOutput {
   const safeName = formatDisplayName(userName);
   const safeAmount = formatAmount(amount);
   const safeCurrency = escapeHtml(String(currency || '').toUpperCase());
   const safeTxId = escapeHtml(txId || 'N/D');
+  const safeNetwork = escapeHtml(String(networkCode || '').trim().toUpperCase());
+  const hasFiat = typeof fiatAmount === 'number' && Number.isFinite(fiatAmount) && fiatAmount > 0 && Boolean(fiatCurrency);
+  const safeFiat = hasFiat ? escapeHtml(`${fiatAmount.toFixed(2)} ${String(fiatCurrency).toUpperCase()}`) : '';
+
+  const summaryRows: Array<{ label: string; value: string; mono?: boolean; highlight?: boolean }> = [
+    { label: 'Operação', value: 'Depósito Creditado', highlight: true },
+    ...(safeFiat ? [{ label: 'Valor Pago', value: safeFiat, mono: true }] : []),
+    { label: 'Montante Creditado', value: `${safeAmount} ${safeCurrency}`, mono: true },
+    ...(safeNetwork ? [{ label: 'Rede', value: safeNetwork, mono: true }] : []),
+    { label: 'ID da Transação', value: safeTxId, mono: true },
+  ];
 
   const bodyHtml = `
     <p style="margin:0 0 14px 0;font-size:14px;line-height:1.6;color:#D4D4D8;">
       Olá, <strong style="color:#FFFFFF;">${safeName}</strong>,
     </p>
     <p style="margin:0 0 14px 0;font-size:14px;line-height:1.6;color:#D4D4D8;">
-      Confirmamos que o teu depósito de <strong style="color:#10B981;">${safeAmount} ${safeCurrency}</strong> foi processado e creditado diretamente na tua carteira MONEY PAY.
+      Confirmamos que o teu depósito de <strong style="color:#10B981;">${safeAmount} ${safeCurrency}</strong>${safeNetwork ? ` (${safeNetwork})` : ''} foi processado e creditado diretamente na tua carteira MONEY PAY.
     </p>
-    ${renderSummaryRows([
-      { label: 'Operação', value: 'Depósito Creditado', highlight: true },
-      { label: 'Montante', value: `${safeAmount} ${safeCurrency}`, mono: true },
-      { label: 'Referência', value: safeTxId, mono: true },
-    ])}
+    ${renderSummaryRows(summaryRows)}
     <p style="margin:14px 0 0 0;font-size:13px;line-height:1.6;color:#A1A1AA;">
       O saldo já se encontra disponível para transferências, câmbio e operações no mercado P2P da plataforma.
     </p>

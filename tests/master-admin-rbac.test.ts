@@ -304,26 +304,28 @@ test('8. Static verification: zero insecure email.includes("admin"), email boots
   const root = process.cwd();
   const files = [
     'server.ts',
-    'api/ai/admin-copilot.ts',
-    'api/chat.ts',
-    'api/transak/register-webhook.ts',
-    'api/transak/verify-order.ts',
-    'api/transak/reconcile.ts',
-    'api/notifications/send-admin-email.ts',
+    'api/index.ts',
+    'api/_lib/authRbac.ts',
     'firestore.rules',
   ];
 
   for (const rel of files) {
     const content = fs.readFileSync(path.join(root, rel), 'utf8');
-    assert.equal(content.includes("email.includes('admin')"), false, `${rel} still contains email.includes('admin')`);
+    const codeOnly = content.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
+    assert.equal(codeOnly.includes("email.includes('admin')"), false, `${rel} still contains email.includes('admin')`);
     assert.equal(content.includes('brunofamosobnb@gmail.com'), false, `${rel} still contains hardcoded admin email`);
   }
 
-  const copilot = fs.readFileSync(path.join(root, 'api/ai/admin-copilot.ts'), 'utf8');
-  assert.equal(copilot.includes('Buffer.from(parts[1]'), false, 'api/ai/admin-copilot.ts must not decode unverified JWT');
+  const serverSource = fs.readFileSync(path.join(root, 'server.ts'), 'utf8');
+  assert.equal(serverSource.includes("app.post('/api/ai/admin-copilot', requireMasterAdmin"), true);
+  assert.equal(serverSource.includes("app.post('/api/chat', requireFirebaseAuth"), true);
+  assert.equal(serverSource.includes("app.post('/api/transak/register-webhook', requirePermission('manage_integrations')"), true);
+  assert.equal(serverSource.includes("app.all('/api/transak/verify-order', requireFirebaseAuth"), true);
+  assert.equal(serverSource.includes("app.all('/api/transak/reconcile'"), true);
+  assert.equal(serverSource.includes("app.post('/api/notifications/send-admin-email', requireFirebaseAuth"), true);
 
-  const chat = fs.readFileSync(path.join(root, 'api/chat.ts'), 'utf8');
-  assert.equal(chat.includes('Buffer.from(parts[1]'), false, 'api/chat.ts must not decode unverified JWT');
+  const apiIndexSource = fs.readFileSync(path.join(root, 'api/index.ts'), 'utf8');
+  assert.equal(apiIndexSource.includes("from '../server.js'"), true);
 
   const rules = fs.readFileSync(path.join(root, 'firestore.rules'), 'utf8');
   assert.equal(

@@ -613,7 +613,9 @@ test('11. Static audit guard checks confirm documented open vulnerabilities', ()
   const root = process.cwd();
   const serverTs = fs.readFileSync(path.join(root, 'server.ts'), 'utf8');
   const rules = fs.readFileSync(path.join(root, 'firestore.rules'), 'utf8');
-  const moonpayWh = fs.readFileSync(path.join(root, 'api/webhooks/moonpay.ts'), 'utf8');
+  const moonpayIdx = serverTs.indexOf("app.post('/api/webhooks/moonpay'");
+  assert.notEqual(moonpayIdx, -1, 'server.ts must define /api/webhooks/moonpay');
+  const moonpayWh = serverTs.slice(moonpayIdx);
 
   // Verify exact security remediation and remaining tracked findings:
   assert.equal(serverTs.includes("email.includes('admin')"), false);

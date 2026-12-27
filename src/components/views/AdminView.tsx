@@ -1612,6 +1612,8 @@ export const AdminView: React.FC<{ onBack?: () => void }> = ({ onBack }) => {
                   <option value="rejected">Recusada</option>
                   <option value="returned">Devolvida</option>
                   <option value="cancelled">Cancelada</option>
+                  <option value="expired">Expirada</option>
+                  <option value="refunded">Reembolsada</option>
                   <option value="failed">Falhada</option>
                 </select>
                 <button
@@ -1691,7 +1693,14 @@ export const AdminView: React.FC<{ onBack?: () => void }> = ({ onBack }) => {
                           >
                             Recibo
                           </button>
-                          {canManageTx && tx.status !== 'completed' && tx.status !== 'cancelled' && (
+                          {canManageTx &&
+                            tx.status !== 'completed' &&
+                            tx.status !== 'cancelled' &&
+                            tx.status !== 'expired' &&
+                            tx.status !== 'refunded' &&
+                            tx.status !== 'failed' &&
+                            tx.status !== 'rejected' &&
+                            !tx.reference.startsWith('transak_') && (
                             <button onClick={() => handleTxAction(tx, 'completed')} className="text-emerald-700 dark:text-emerald-400 font-semibold hover:underline">
                               {tx.type === 'deposit' || tx.type === 'buy_crypto'
                                 ? 'Aprovar Depósito'

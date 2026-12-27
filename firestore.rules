@@ -705,7 +705,7 @@ service cloud.firestore {
       && isOptString(data, 'proofUrl', 600)
       && isOptString(data, 'reviewedBy', 160)
       && isOptString(data, 'notes', 300)
-      && data.status in ['pending', 'under_review', 'approved', 'processing', 'completed', 'failed', 'rejected', 'returned', 'refunded', 'cancelled']
+      && data.status in ['pending', 'under_review', 'approved', 'processing', 'completed', 'failed', 'rejected', 'returned', 'refunded', 'cancelled', 'expired']
       && data.idempotencyKey is string && data.idempotencyKey.size() >= 6 && data.idempotencyKey.size() <= 96
       && data.createdAt is timestamp
       && data.updatedAt == request.time;
@@ -758,13 +758,28 @@ service cloud.firestore {
 
     function isValidNotification(data) {
       return data.keys().hasAll(['id', 'ownerId', 'title', 'message', 'category', 'read', 'createdAt'])
-      && data.keys().hasOnly(['id', 'ownerId', 'title', 'message', 'category', 'read', 'createdAt'])
+      && data.keys().hasOnly([
+        'id', 'ownerId', 'title', 'message', 'category', 'read', 'createdAt',
+        'transactionId', 'orderId', 'provider', 'status', 'transakStatus',
+        'fiatAmount', 'fiatCurrency', 'cryptoAmount', 'asset', 'networkCode', 'failureReason'
+      ])
       && isValidId(data.id)
       && isValidId(data.ownerId)
       && data.title is string && data.title.size() >= 1 && data.title.size() <= 100
-      && data.message is string && data.message.size() >= 1 && data.message.size() <= 320
+      && data.message is string && data.message.size() >= 1 && data.message.size() <= 500
       && data.category in ['deposit', 'conversion', 'withdrawal', 'refund', 'security', 'system', 'card']
       && data.read is bool
+      && isOptString(data, 'transactionId', 128)
+      && isOptString(data, 'orderId', 128)
+      && isOptString(data, 'provider', 32)
+      && isOptString(data, 'status', 40)
+      && isOptString(data, 'transakStatus', 64)
+      && isOptNumber(data, 'fiatAmount')
+      && isOptString(data, 'fiatCurrency', 12)
+      && isOptNumber(data, 'cryptoAmount')
+      && isOptString(data, 'asset', 16)
+      && isOptString(data, 'networkCode', 20)
+      && isOptString(data, 'failureReason', 280)
       && data.createdAt is timestamp;
     }
 
@@ -1260,7 +1275,7 @@ service cloud.firestore {
           || isSuperAdmin()
           || (
             isOwner(existing().ownerId)
-            && !(existing().status in ['completed', 'rejected', 'refunded', 'returned', 'cancelled'])
+            && !(existing().status in ['completed', 'rejected', 'refunded', 'returned', 'cancelled', 'expired', 'failed'])
             && incoming().diff(existing()).affectedKeys().hasOnly(['proofNote', 'notes', 'updatedAt'])
           )
         );

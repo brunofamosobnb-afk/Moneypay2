@@ -339,7 +339,8 @@ export type TransactionStatus =
   | 'rejected'
   | 'returned'
   | 'refunded'
-  | 'cancelled';
+  | 'cancelled'
+  | 'expired';
 
 export type RefundStatus = 'pending' | 'under_review' | 'info_requested' | 'approved' | 'rejected';
 export type KycStatus = 'unverified' | 'pending' | 'verified' | 'approved' | 'rejected' | 'additional_docs';
@@ -577,6 +578,11 @@ export interface TransactionRecord {
   proofUrl?: string;
   reviewedBy?: string;
   status: TransactionStatus;
+  provider?: string;
+  transakStatus?: string;
+  externalOrderId?: string;
+  failureReason?: string;
+  refundedAfterSettlement?: boolean;
   idempotencyKey: string;
   notes?: string;
   createdAt?: unknown;
@@ -629,6 +635,17 @@ export interface AppNotification {
   message: string;
   category: NotificationCategory;
   read: boolean;
+  transactionId?: string;
+  orderId?: string;
+  provider?: string;
+  status?: string;
+  transakStatus?: string;
+  fiatAmount?: number;
+  fiatCurrency?: string;
+  cryptoAmount?: number;
+  asset?: string;
+  networkCode?: string;
+  failureReason?: string;
   createdAt?: unknown;
 }
 

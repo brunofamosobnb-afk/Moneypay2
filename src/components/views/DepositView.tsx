@@ -137,12 +137,154 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
     }
   }, []);
 
+  const verifyTransakOrderOnServer = useCallback(
+    async (orderId: string, opts?: { closeOnSettlement?: boolean; silentPending?: boolean }) => {
+      if (!orderId || !user?.uid) return;
+      if (confirmingOrdersRef.current.has(orderId)) return;
+      confirmingOrdersRef.current.add(orderId);
+      if (!opts?.silentPending) {
+        setConfirmingOrder(true);
+        setCardError(null);
+      }
+
+      try {
+        const idToken = await user.getIdToken(true);
+        if (!idToken) {
+          throw new Error('Não foi possível obter o token de sessão Firebase.');
+        }
+
+        const resp = await fetch('/api/transak/confirm-order', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({ orderId }),
+        });
+
+        const result = (await resp.json().catch(() => ({}))) as {
+          ok?: boolean;
+          credited?: boolean;
+          completed?: boolean;
+          quarantined?: boolean;
+          amount?: number;
+          asset?: string;
+          networkCode?: string;
+          status?: string;
+          transakStatus?: string;
+          failureReason?: string;
+          message?: string;
+          error?: unknown;
+        };
+
+        if (!resp.ok || !result.ok) {
+          confirmingOrdersRef.current.delete(orderId);
+          if (!opts?.silentPending) {
+            throw new Error(
+              toSafeErrorString(
+                result.error,
+                `Falha ao validar ordem Transak (HTTP ${resp.status}).`,
+              ),
+            );
+          }
+          return;
+        }
+
+        if (result.completed && result.credited) {
+          const assetLabel = result.asset || 'USDT';
+          const netSuffix = result.networkCode ? ` (${result.networkCode})` : '';
+          if (opts?.closeOnSettlement !== false) {
+            setTransakWidgetUrl(null);
+            setActiveTransakOrderId(null);
+            setActiveModal((prev) => (prev === 'card' ? null : prev));
+          }
+          pushToast({
+            type: result.quarantined ? 'warning' : 'success',
+            title: result.quarantined
+              ? 'Depósito retido em reserva preventiva'
+              : 'Depósito confirmado!',
+            description:
+              result.message ||
+              (result.quarantined
+                ? `${result.amount ?? ''} ${assetLabel}${netSuffix} em verificação de segurança.`
+                : `Saldo creditado: ${result.amount ?? ''} ${assetLabel}${netSuffix}.`),
+          });
+        } else if (
+          result.status === 'failed' ||
+          result.status === 'cancelled' ||
+          result.status === 'expired' ||
+          result.status === 'refunded'
+        ) {
+          const failMsg =
+            result.message ||
+            'Pagamento não concluído na Transak. Nenhum valor foi creditado.';
+          const failTitle =
+            result.status === 'cancelled'
+              ? 'Ordem cancelada'
+              : result.status === 'expired'
+              ? 'Ordem expirada'
+              : result.status === 'refunded'
+              ? 'Ordem reembolsada'
+              : result.failureReason?.toLowerCase().includes('insufficient')
+              ? 'Saldo insuficiente no cartão'
+              : /3d-?secure|3ds|authenticat/i.test(result.failureReason || '')
+              ? 'Falha na autenticação 3D-Secure'
+              : 'Pagamento recusado';
+          setTransakWidgetUrl(null);
+          setActiveTransakOrderId(null);
+          setActiveModal((prev) => (prev === 'card' ? null : prev));
+          setCardError(failMsg);
+          pushToast({
+            type: 'error',
+            title: failTitle,
+            description: failMsg,
+          });
+        } else {
+          confirmingOrdersRef.current.delete(orderId);
+          if (!opts?.silentPending) {
+            const isUnderReview = result.status === 'under_review';
+            const pendingMsg =
+              result.message ||
+              `Ordem ${orderId} ainda sem liquidação final (${result.transakStatus || result.status || 'PENDING'}). O crédito só é efetuado após confirmação COMPLETED e entrega dos ativos.`;
+            pushToast({
+              type: isUnderReview ? 'warning' : 'info',
+              title: isUnderReview ? 'Ordem em análise pré-entrega' : 'Ordem em processamento',
+              description: pendingMsg,
+            });
+          }
+        }
+      } catch (err) {
+        if (!opts?.silentPending) {
+          const msg = toSafeErrorString(
+            err,
+            'Evento detetado, mas não foi possível validar o estado oficial da ordem na Transak.',
+          );
+          setCardError(msg);
+          pushToast({
+            type: 'error',
+            title: 'Falha na validação da ordem',
+            description: msg,
+          });
+        }
+      } finally {
+        if (!opts?.silentPending) {
+          setConfirmingOrder(false);
+        }
+      }
+    },
+    [user, pushToast],
+  );
+
   const closeCardModal = useCallback(() => {
+    const pendingOrderId = activeTransakOrderId;
+    if (pendingOrderId && user?.uid && !confirmingOrdersRef.current.has(pendingOrderId)) {
+      void verifyTransakOrderOnServer(pendingOrderId, { closeOnSettlement: true, silentPending: true });
+    }
     setTransakWidgetUrl(null);
     setActiveTransakOrderId(null);
     setConfirmingOrder(false);
     setActiveModal((prev) => (prev === 'card' ? null : prev));
-  }, []);
+  }, [activeTransakOrderId, user, verifyTransakOrderOnServer]);
 
   useEffect(() => {
     if (activeModal !== 'card' || !transakWidgetUrl) return;
@@ -189,8 +331,11 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
       // postMessage serves strictly as a UI event trigger; status and credit only come from server verification against Transak API.
       const isFailureOrCancelEvent =
         eventId === 'TRANSAK_ORDER_FAILED' ||
+        eventId === 'TRANSAK_ORDER_PAYMENT_FAILED' ||
         eventId === 'TRANSAK_ORDER_CANCELLED' ||
         orderStatus === 'FAILED' ||
+        orderStatus === 'PAYMENT_FAILED' ||
+        orderStatus === 'DECLINED' ||
         orderStatus === 'CANCELLED' ||
         orderStatus === 'EXPIRED' ||
         orderStatus === 'REFUNDED';
@@ -257,8 +402,14 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
               }
               if (serverData.status === 'cancelled') {
                 resolvedTitle = 'Ordem cancelada';
+              } else if (serverData.status === 'expired' || orderStatus === 'EXPIRED') {
+                resolvedTitle = 'Ordem expirada';
+              } else if (serverData.status === 'refunded' || orderStatus === 'REFUNDED') {
+                resolvedTitle = 'Ordem reembolsada';
               } else if (serverData.failureReason?.toLowerCase().includes('insufficient')) {
                 resolvedTitle = 'Saldo insuficiente no cartão';
+              } else if (/3d-?secure|3ds|authenticat/i.test(serverData.failureReason || '')) {
+                resolvedTitle = 'Falha na autenticação 3D-Secure';
               }
             } else {
               confirmingOrdersRef.current.delete(orderId);
@@ -285,127 +436,24 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
       const isOrderEventToVerify =
         eventId === 'TRANSAK_ORDER_SUCCESSFUL' ||
         orderStatus === 'COMPLETED' ||
-        orderStatus === 'PROCESSING';
+        orderStatus === 'PROCESSING' ||
+        orderStatus === 'PENDING_DELIVERY_FROM_TRANSAK' ||
+        orderStatus === 'ON_HOLD_PENDING_DELIVERY_FROM_TRANSAK' ||
+        orderStatus === 'ORDER_PAYMENT_VERIFYING' ||
+        orderStatus === 'UNDER_REVIEW' ||
+        orderStatus === 'ORDER_UNDER_REVIEW' ||
+        orderStatus === 'PENDING_REVIEW';
       if (!isOrderEventToVerify || !orderId) return;
 
-      if (confirmingOrdersRef.current.has(orderId)) return;
-      confirmingOrdersRef.current.add(orderId);
       setActiveTransakOrderId(orderId);
-      setConfirmingOrder(true);
-      setCardError(null);
-
-      try {
-        if (!user?.uid) {
-          throw new Error('Sessão Firebase expirada ao confirmar ordem.');
-        }
-        const idToken = await user.getIdToken(true);
-        if (!idToken) {
-          throw new Error('Não foi possível obter o token de sessão Firebase.');
-        }
-
-        const resp = await fetch('/api/transak/confirm-order', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${idToken}`,
-          },
-          body: JSON.stringify({ orderId }),
-        });
-
-        const result = (await resp.json().catch(() => ({}))) as {
-          ok?: boolean;
-          credited?: boolean;
-          completed?: boolean;
-          quarantined?: boolean;
-          amount?: number;
-          asset?: string;
-          networkCode?: string;
-          status?: string;
-          transakStatus?: string;
-          failureReason?: string;
-          message?: string;
-          error?: unknown;
-        };
-
-        if (!resp.ok || !result.ok) {
-          confirmingOrdersRef.current.delete(orderId);
-          throw new Error(
-            toSafeErrorString(
-              result.error,
-              `Falha ao validar ordem Transak (HTTP ${resp.status}).`,
-            ),
-          );
-        }
-
-        if (result.completed && result.credited) {
-          const assetLabel = result.asset || 'USDT';
-          const netSuffix = result.networkCode ? ` (${result.networkCode})` : '';
-          setTransakWidgetUrl(null);
-          setActiveTransakOrderId(null);
-          setActiveModal(null);
-          pushToast({
-            type: result.quarantined ? 'warning' : 'success',
-            title: result.quarantined
-              ? 'Depósito retido em reserva preventiva'
-              : 'Depósito confirmado!',
-            description:
-              result.message ||
-              (result.quarantined
-                ? `${result.amount ?? ''} ${assetLabel}${netSuffix} em verificação de segurança.`
-                : `Saldo creditado: ${result.amount ?? ''} ${assetLabel}${netSuffix}.`),
-          });
-        } else if (
-          result.status === 'failed' ||
-          result.status === 'cancelled' ||
-          result.status === 'refunded'
-        ) {
-          const failMsg =
-            result.message ||
-            'Pagamento não concluído na Transak. Nenhum valor foi creditado.';
-          setTransakWidgetUrl(null);
-          setActiveTransakOrderId(null);
-          setActiveModal(null);
-          setCardError(failMsg);
-          pushToast({
-            type: 'error',
-            title: result.failureReason?.toLowerCase().includes('insufficient')
-              ? 'Saldo insuficiente no cartão'
-              : 'Pagamento não concluído',
-            description: failMsg,
-          });
-        } else {
-          // Order is still PROCESSING / PENDING — never claim credited before definitive COMPLETED status.
-          confirmingOrdersRef.current.delete(orderId);
-          const pendingMsg =
-            result.message ||
-            `Ordem ${orderId} ainda em processamento (${result.transakStatus || result.status || 'PENDING'}). O crédito só é efetuado após confirmação definitiva COMPLETED.`;
-          pushToast({
-            type: 'info',
-            title: 'Ordem em processamento',
-            description: pendingMsg,
-          });
-        }
-      } catch (err) {
-        const msg = toSafeErrorString(
-          err,
-          'Evento detetado, mas não foi possível validar o estado oficial da ordem na Transak.',
-        );
-        setCardError(msg);
-        pushToast({
-          type: 'error',
-          title: 'Falha na validação da ordem',
-          description: msg,
-        });
-      } finally {
-        setConfirmingOrder(false);
-      }
+      await verifyTransakOrderOnServer(orderId, { closeOnSettlement: true });
     };
 
     window.addEventListener('message', handleTransakMessage);
     return () => {
       window.removeEventListener('message', handleTransakMessage);
     };
-  }, [activeModal, transakWidgetUrl, user, pushToast, closeCardModal]);
+  }, [activeModal, transakWidgetUrl, user, pushToast, closeCardModal, verifyTransakOrderOnServer]);
 
   // Bank Transfer state inside modal
   const [bankSubRegion, setBankSubRegion] = useState<'angola' | 'europe'>('europe');
@@ -1067,8 +1115,18 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
           )}
 
           {activeTransakOrderId && !confirmingOrder && (
-            <div className="shrink-0 flex items-center justify-center px-4 py-1.5 bg-white/5 border-b border-white/10 text-[10px] font-mono text-zinc-400">
-              Ordem ativa: {activeTransakOrderId}
+            <div className="shrink-0 flex items-center justify-center gap-3 px-4 py-1.5 bg-white/5 border-b border-white/10 text-[10px] font-mono text-zinc-400">
+              <span>Ordem ativa: {activeTransakOrderId}</span>
+              <button
+                type="button"
+                onClick={() => {
+                  void verifyTransakOrderOnServer(activeTransakOrderId, { closeOnSettlement: true });
+                }}
+                className="inline-flex items-center gap-1 font-sans font-semibold text-sky-300 hover:text-sky-200 underline underline-offset-2"
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span>Verificar agora</span>
+              </button>
             </div>
           )}
 

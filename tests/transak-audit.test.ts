@@ -312,7 +312,21 @@ describe('Auditoria Crítica Transak — Bateria Obrigatória', () => {
 
     const notifs = fs.listCollection('notifications');
     assert.equal(notifs.length, 1);
-    assert.equal(notifs[0].data.ownerId, 'user_alice');
+    const notif = fs.getDocData('notifications', 'notif_tx_ord_ok_usdt_completed')!;
+    assert.ok(notif);
+    assert.equal(notif.id, 'notif_tx_ord_ok_usdt_completed');
+    assert.equal(notif.ownerId, 'user_alice');
+    assert.equal(notif.userId, undefined);
+    assert.equal(notif.read, false);
+    assert.equal(notif.transactionId, 'transak_ord_ok_usdt');
+    assert.equal(notif.orderId, 'ord_ok_usdt');
+    assert.equal(notif.status, 'completed');
+    assert.equal(notif.transakStatus, 'COMPLETED');
+    assert.equal(notif.fiatAmount, 50);
+    assert.equal(notif.fiatCurrency, 'USD');
+    assert.equal(notif.cryptoAmount, 48.5);
+    assert.equal(notif.asset, 'USDT');
+    assert.equal(notif.networkCode, 'POLYGON');
   });
 
   it('2. Pagamento pendente (PROCESSING e AWAITING_PAYMENT_FROM_USER) NÃO credita saldo', async () => {
@@ -341,19 +355,19 @@ describe('Auditoria Crítica Transak — Bateria Obrigatória', () => {
     }
   });
 
-  it('3. Pagamento cancelado (CANCELLED e EXPIRED) NÃO credita saldo', async () => {
+  it('3. Pagamento cancelado (CANCELLED) e expirado (EXPIRED) NÃO creditam saldo e notificam o utilizador com idempotência', async () => {
     const fs = setupDb();
 
-    for (const [id, status] of [
-      ['ord_cancel_01', 'CANCELLED'],
-      ['ord_exp_02', 'EXPIRED'],
+    for (const [id, status, expectedLocalStatus] of [
+      ['ord_cancel_01', 'CANCELLED', 'cancelled'],
+      ['ord_exp_02', 'EXPIRED', 'expired'],
     ] as const) {
       const res = await settleTransakOrder(
         {
           db: fs.asAdapter(),
           fieldValue: fs.fieldValue,
           timestampFromMillis: fs.timestampFromMillis,
-          isProduction: true,
+          isProduction: false,
         },
         { order: makeOrder({ id, status }), source: 'webhook' },
       );
@@ -361,9 +375,18 @@ describe('Auditoria Crítica Transak — Bateria Obrigatória', () => {
       assert.equal(res.ok, true);
       assert.equal(res.credited, false);
       assert.equal(res.completed, false);
-      assert.equal(res.status, 'cancelled');
+      assert.equal(res.status, expectedLocalStatus);
       assert.equal(fs.getDocData('users', 'user_alice')!.balanceUsdt, 10);
       assert.equal(fs.getDocData('ledgerEntries', `transak_${id}`), undefined);
+      assert.equal(fs.getDocData('transactions', `transak_${id}`)!.status, expectedLocalStatus);
+
+      const notif = fs.getDocData('notifications', `notif_tx_${id}_${expectedLocalStatus}`)!;
+      assert.ok(notif);
+      assert.equal(notif.ownerId, 'user_alice');
+      assert.equal(notif.userId, undefined);
+      assert.equal(notif.status, expectedLocalStatus);
+      assert.equal(notif.transakStatus, status);
+      assert.equal(notif.transactionId, `transak_${id}`);
     }
   });
 
@@ -647,6 +670,8 @@ describe('Auditoria Crítica Transak — Bateria Obrigatória', () => {
         network: 'polygon',
         walletAddress: WALLETS.polygon,
         contractAddress: OFFICIAL_MAINNET_CONTRACTS.polygon.USDT![0],
+        transactionHash: '0xuncredited_tx_01',
+        completedAt: '2026-12-26T10:02:00.000Z',
       },
       {
         id: 'ord_mismatch',
@@ -660,6 +685,8 @@ describe('Auditoria Crítica Transak — Bateria Obrigatória', () => {
         network: 'polygon',
         walletAddress: WALLETS.polygon,
         contractAddress: OFFICIAL_MAINNET_CONTRACTS.polygon.USDC![0],
+        transactionHash: '0xmismatch_tx_01',
+        completedAt: '2026-12-26T10:03:00.000Z',
       },
     ];
 
@@ -748,7 +775,20 @@ describe('Auditoria Crítica Transak — Bateria Obrigatória', () => {
     assert.equal(alice.reservedUsdc, 0);
 
     assert.equal(db.listCollection('ledgerEntries').length, 0);
-    assert.equal(db.listCollection('notifications').length, 0);
+    const notifs = db.listCollection('notifications');
+    assert.equal(notifs.length, 1);
+    const failNotif = db.getDocData('notifications', 'notif_tx_ord_stg_3ds_insuff_failed')!;
+    assert.ok(failNotif);
+    assert.equal(failNotif.id, 'notif_tx_ord_stg_3ds_insuff_failed');
+    assert.equal(failNotif.ownerId, 'user_alice');
+    assert.equal(failNotif.userId, undefined);
+    assert.equal(failNotif.read, false);
+    assert.equal(failNotif.status, 'failed');
+    assert.equal(failNotif.transactionId, 'transak_ord_stg_3ds_insuff');
+    assert.equal(failNotif.failureReason, 'Insufficient balance');
+    assert.match(failNotif.title, /Saldo Insuficiente/i);
+    assert.match(failNotif.message, /Insufficient balance/i);
+
     assert.equal(db.getDocData('transakOrders', 'ord_stg_3ds_insuff')!.failureReason, 'Insufficient balance');
     assert.equal(db.getDocData('transakOrders', 'ord_stg_3ds_insuff')!.quarantined, false);
     assert.equal(db.getDocData('transactions', 'transak_ord_stg_3ds_insuff')!.status, 'failed');
@@ -935,10 +975,551 @@ describe('Auditoria Crítica Transak — Bateria Obrigatória', () => {
     assert.equal(deposit.includes('TRANSAK_ORDER_CREATED'), true);
     assert.equal(deposit.includes('TRANSAK_WIDGET_CLOSE'), true);
 
-    const createSession = fs.readFileSync(path.join(root, 'api/transak/create-session.ts'), 'utf8');
+    const serverSource = fs.readFileSync(path.join(root, 'server.ts'), 'utf8');
+    const createSessionStart = serverSource.indexOf("app.post('/api/transak/create-session'");
+    const createSessionEnd = serverSource.indexOf("app.post('/api/transak/register-webhook'");
+    const createSession = serverSource.slice(createSessionStart, createSessionEnd);
     assert.equal(createSession.includes('defaultPaymentMethod'), true);
     assert.equal(createSession.includes("productsAvailed: 'BUY'"), true);
     // Ensure we never hard-lock paymentMethod so user can switch Apple Pay <-> Card inside Transak
     assert.equal(/^\s*paymentMethod\s*:/m.test(createSession), false);
+  });
+
+  it('20. STAGING PAYMENT_FAILED / Cartão recusado e falha 3D-Secure geram notificação legível sem crédito nem ledger', async () => {
+    const db = setupDb({ quarantineEnabled: true, thresholdUsd: 50, quarantineHours: 24 });
+
+    const cardDeclined = await settleTransakOrder(makeDeps(db, false), {
+      order: makeOrder({
+        id: 'ord_pay_declined_1',
+        status: 'PAYMENT_FAILED',
+        fiatAmount: 120,
+        fiatAmountInUsd: 120,
+        cryptoAmount: 116,
+        statusReason: 'Card declined - Do not honor',
+      }),
+      source: 'webhook',
+    });
+
+    assert.equal(cardDeclined.ok, true);
+    assert.equal(cardDeclined.credited, false);
+    assert.equal(cardDeclined.status, 'failed');
+    assert.equal(cardDeclined.transakStatus, 'PAYMENT_FAILED');
+    assert.match(cardDeclined.message, /recusado/i);
+
+    const n1 = db.getDocData('notifications', 'notif_tx_ord_pay_declined_1_failed')!;
+    assert.ok(n1);
+    assert.equal(n1.ownerId, 'user_alice');
+    assert.equal(n1.userId, undefined);
+    assert.equal(n1.transakStatus, 'PAYMENT_FAILED');
+    assert.match(n1.title, /Pagamento Recusado/i);
+    assert.match(n1.message, /Do not honor/i);
+
+    const fail3ds = await settleTransakOrder(makeDeps(db, false), {
+      order: makeOrder({
+        id: 'ord_pay_3ds_2',
+        status: 'FAILED',
+        statusReason: '3DS authentication failed',
+      }),
+      source: 'webhook',
+    });
+
+    assert.equal(fail3ds.credited, false);
+    assert.equal(fail3ds.status, 'failed');
+    const n2 = db.getDocData('notifications', 'notif_tx_ord_pay_3ds_2_failed')!;
+    assert.ok(n2);
+    assert.match(n2.title, /3D-Secure/i);
+    assert.equal(db.getDocData('users', 'user_alice')!.balanceUsdt, 10);
+    assert.equal(db.getDocData('users', 'user_alice')!.reservedUsdt, 0);
+    assert.equal(db.listCollection('ledgerEntries').length, 0);
+  });
+
+  it('21. Ciclo completo PENDING -> PROCESSING -> COMPLETED + deduplicação de notificações repetidas', async () => {
+    const db = setupDb({ quarantineEnabled: false });
+    const deps = makeDeps(db, false);
+
+    // 1) AWAITING_PAYMENT_FROM_USER -> pending (sem crédito)
+    const pendingRes = await settleTransakOrder(deps, {
+      order: makeOrder({ id: 'ord_life_01', status: 'AWAITING_PAYMENT_FROM_USER', cryptoAmount: 30 }),
+      source: 'webhook',
+    });
+    assert.equal(pendingRes.status, 'pending');
+    assert.equal(pendingRes.credited, false);
+    assert.equal(db.getDocData('users', 'user_alice')!.balanceUsdt, 10);
+
+    // 2) PROCESSING repetido 2x -> apenas 1 notificação de processamento, zero crédito
+    await settleTransakOrder(deps, {
+      order: makeOrder({ id: 'ord_life_01', status: 'PROCESSING', cryptoAmount: 30 }),
+      source: 'webhook',
+    });
+    await settleTransakOrder(deps, {
+      order: makeOrder({ id: 'ord_life_01', status: 'PROCESSING', cryptoAmount: 30 }),
+      source: 'confirm_order',
+      requireOwnerUid: 'user_alice',
+    });
+    assert.equal(db.getDocData('users', 'user_alice')!.balanceUsdt, 10);
+    assert.equal(
+      db.listCollection('notifications').filter((n) => n.id === 'notif_tx_ord_life_01_processing').length,
+      1,
+    );
+
+    // 3) Concorrência webhook + confirm_order ao atingir COMPLETED -> 1 crédito e 1 notificação completed
+    const [c1, c2] = await Promise.all([
+      settleTransakOrder(deps, {
+        order: makeOrder({ id: 'ord_life_01', status: 'COMPLETED', cryptoAmount: 30 }),
+        source: 'webhook',
+      }),
+      settleTransakOrder(deps, {
+        order: makeOrder({ id: 'ord_life_01', status: 'COMPLETED', cryptoAmount: 30 }),
+        source: 'confirm_order',
+        requireOwnerUid: 'user_alice',
+      }),
+    ]);
+    assert.equal([c1, c2].filter((r) => r.credited).length, 1);
+    assert.equal(db.getDocData('users', 'user_alice')!.balanceUsdt, 40);
+
+    // Simula leitura pelo utilizador e garante que novo webhook duplicado não repõe read: false
+    db.seed('notifications', 'notif_tx_ord_life_01_completed', {
+      ...db.getDocData('notifications', 'notif_tx_ord_life_01_completed')!,
+      read: true,
+    });
+    await settleTransakOrder(deps, {
+      order: makeOrder({ id: 'ord_life_01', status: 'COMPLETED', cryptoAmount: 30 }),
+      source: 'webhook',
+    });
+    assert.equal(db.getDocData('notifications', 'notif_tx_ord_life_01_completed')!.read, true);
+    assert.equal(db.listCollection('notifications').length, 3); // pending + processing + completed (exatamente 1 por estágio)
+  });
+
+  it('22. Conformidade das notificações com firestore.rules e integração do Centro de Notificações na UI', () => {
+    const root = process.cwd();
+    const rules = fs.readFileSync(path.join(root, 'firestore.rules'), 'utf8');
+    assert.equal(rules.includes('function isValidNotification(data)'), true);
+    assert.equal(rules.includes('transactionId'), true);
+    assert.equal(rules.includes('failureReason'), true);
+    assert.equal(rules.includes("'expired'"), true);
+
+    const appTsx = fs.readFileSync(path.join(root, 'src/App.tsx'), 'utf8');
+    assert.equal(appTsx.includes("activeView === 'notifications'"), true);
+    assert.equal(appTsx.includes('NotificationsView'), true);
+
+    const layoutTsx = fs.readFileSync(path.join(root, 'src/components/DashboardLayout.tsx'), 'utf8');
+    assert.equal(layoutTsx.includes("id: 'notifications'"), true);
+    assert.equal(layoutTsx.includes('Abrir Centro de notificações'), true);
+
+    const notifView = fs.readFileSync(path.join(root, 'src/components/views/NotificationsView.tsx'), 'utf8');
+    assert.equal(notifView.includes('Centro de Notificações'), true);
+    assert.equal(notifView.includes('Marcar todas como lidas'), true);
+  });
+
+  it('23. Estados ON_HOLD_PENDING_DELIVERY_FROM_TRANSAK, under_review e PENDING_DELIVERY_FROM_TRANSAK NUNCA creditam nem bloqueiam posterior COMPLETED', async () => {
+    const db = setupDb({ quarantineEnabled: false });
+    const deps = makeDeps(db, true);
+
+    const holdStates: Array<{ status: string; expectedLocal: string }> = [
+      { status: 'ORDER_CREATED', expectedLocal: 'pending' },
+      { status: 'AWAITING_PAYMENT_FROM_USER', expectedLocal: 'pending' },
+      { status: 'PAYMENT_DONE_MARKED_BY_USER', expectedLocal: 'processing' },
+      { status: 'ORDER_PAYMENT_VERIFYING', expectedLocal: 'processing' },
+      { status: 'PENDING_DELIVERY_FROM_TRANSAK', expectedLocal: 'processing' },
+      { status: 'ON_HOLD_PENDING_DELIVERY_FROM_TRANSAK', expectedLocal: 'under_review' },
+      { status: 'UNDER_REVIEW', expectedLocal: 'under_review' },
+      { status: 'ORDER_UNDER_REVIEW', expectedLocal: 'under_review' },
+      { status: 'PENDING_REVIEW', expectedLocal: 'under_review' },
+    ];
+
+    for (const item of holdStates) {
+      const id = `ord_hold_${item.status.toLowerCase()}`;
+      const res = await settleTransakOrder(deps, {
+        order: makeOrder({ id, status: item.status, cryptoAmount: 25 }),
+        source: 'webhook',
+      });
+      assert.equal(res.ok, true);
+      assert.equal(res.completed, false, `${item.status} nunca deve ser completed`);
+      assert.equal(res.credited, false, `${item.status} nunca deve creditar`);
+      assert.equal(res.quarantined, false, `${item.status} pré-entrega não pode marcar quarentena`);
+      assert.equal(res.status, item.expectedLocal);
+      assert.equal(db.getDocData('ledgerEntries', `transak_${id}`), undefined);
+    }
+
+    assert.equal(db.getDocData('users', 'user_alice')!.balanceUsdt, 10);
+
+    // Ordem que esteve em ON_HOLD_PENDING_DELIVERY_FROM_TRANSAK deve liquidar normalmente ao atingir COMPLETED + hash
+    const released = await settleTransakOrder(deps, {
+      order: makeOrder({
+        id: 'ord_hold_on_hold_pending_delivery_from_transak',
+        status: 'COMPLETED',
+        cryptoAmount: 25,
+        transactionHash: '0xreleased_after_hold_01',
+        completedAt: '2026-12-26T12:00:00.000Z',
+      }),
+      source: 'webhook',
+    });
+    assert.equal(released.ok, true);
+    assert.equal(released.completed, true);
+    assert.equal(released.credited, true);
+    assert.equal(db.getDocData('users', 'user_alice')!.balanceUsdt, 35);
+    assert.ok(db.getDocData('ledgerEntries', 'transak_ord_hold_on_hold_pending_delivery_from_transak'));
+  });
+
+  it('24. Bloqueia crédito se COMPLETED não trouxer prova de entrega (transactionHash/transactionLink ou isDelivered=false)', async () => {
+    const db = setupDb({ quarantineEnabled: false });
+    const deps = makeDeps(db, true);
+
+    // 24a: COMPLETED sem hash nem transactionLink -> HTTP 422 ASSET_DELIVERY_NOT_CONFIRMED, zero crédito
+    const noHash = await settleTransakOrder(deps, {
+      order: makeOrder({
+        id: 'ord_nodelivery_01',
+        status: 'COMPLETED',
+        transactionHash: '',
+        transactionLink: '',
+        cryptoAmount: 40,
+      }),
+      source: 'webhook',
+    });
+    assert.equal(noHash.ok, false);
+    assert.equal(noHash.httpStatus, 422);
+    assert.equal(noHash.credited, false);
+    assert.equal(noHash.completed, false);
+    assert.equal(noHash.validationErrorCode, 'ASSET_DELIVERY_NOT_CONFIRMED');
+    assert.equal(db.getDocData('users', 'user_alice')!.balanceUsdt, 10);
+    assert.equal(db.getDocData('ledgerEntries', 'transak_ord_nodelivery_01'), undefined);
+    assert.equal(db.getDocData('transakOrders', 'ord_nodelivery_01')!.credited, false);
+    assert.equal(db.getDocData('transakOrders', 'ord_nodelivery_01')!.deliveryConfirmed, false);
+
+    // 24b: isDelivered=false -> rejeitado mesmo com hash
+    const notDeliveredFlag = await settleTransakOrder(deps, {
+      order: makeOrder({
+        id: 'ord_nodelivery_02',
+        status: 'COMPLETED',
+        isDelivered: false,
+        deliveryStatus: 'PENDING',
+        transactionHash: '0xpending_delivery',
+        cryptoAmount: 40,
+      }),
+      source: 'confirm_order',
+      requireOwnerUid: 'user_alice',
+    });
+    assert.equal(notDeliveredFlag.ok, false);
+    assert.equal(notDeliveredFlag.validationErrorCode, 'ASSET_DELIVERY_NOT_CONFIRMED');
+    assert.equal(notDeliveredFlag.credited, false);
+
+    // 24c: Quando a Transak entrega posteriormente com transactionHash válido, liquida e credita 1x
+    const settledLater = await settleTransakOrder(deps, {
+      order: makeOrder({
+        id: 'ord_nodelivery_01',
+        status: 'COMPLETED',
+        transactionHash: '0xdelivered_confirmed_hash_99',
+        completedAt: '2026-12-26T12:15:00.000Z',
+        cryptoAmount: 40,
+      }),
+      source: 'reconciliation',
+    });
+    assert.equal(settledLater.ok, true);
+    assert.equal(settledLater.credited, true);
+    assert.equal(settledLater.completed, true);
+    assert.equal(db.getDocData('users', 'user_alice')!.balanceUsdt, 50);
+    assert.ok(db.getDocData('ledgerEntries', 'transak_ord_nodelivery_01'));
+  });
+
+  it('25. REFUNDED (antes e após liquidação) preserva integralmente transações e ledger sem apagar histórico', async () => {
+    const db = setupDb({ quarantineEnabled: false });
+    const deps = makeDeps(db, true);
+
+    // 25a: REFUNDED antes de qualquer crédito
+    const preRefund = await settleTransakOrder(deps, {
+      order: makeOrder({
+        id: 'ord_refund_pre',
+        status: 'REFUNDED',
+        cryptoAmount: 30,
+        statusReason: 'Refunded prior to crypto delivery',
+        updatedAt: '2026-12-26T11:00:00.000Z',
+      }),
+      source: 'webhook',
+    });
+    assert.equal(preRefund.ok, true);
+    assert.equal(preRefund.status, 'refunded');
+    assert.equal(preRefund.credited, false);
+    assert.equal(db.getDocData('users', 'user_alice')!.balanceUsdt, 10);
+    assert.equal(db.getDocData('transakOrders', 'ord_refund_pre')!.status, 'refunded');
+    assert.equal(db.getDocData('transactions', 'transak_ord_refund_pre')!.status, 'refunded');
+    assert.ok(db.getDocData('notifications', 'notif_tx_ord_refund_pre_refunded'));
+
+    // 25b: Ordem liquidada (COMPLETED) que posteriormente recebe REFUNDED
+    const okSettle = await settleTransakOrder(deps, {
+      order: makeOrder({
+        id: 'ord_refund_post',
+        status: 'COMPLETED',
+        cryptoAmount: 20,
+        completedAt: '2026-12-26T11:05:00.000Z',
+      }),
+      source: 'webhook',
+    });
+    assert.equal(okSettle.credited, true);
+    assert.equal(db.getDocData('users', 'user_alice')!.balanceUsdt, 30);
+
+    const postRefund = await settleTransakOrder(deps, {
+      order: makeOrder({
+        id: 'ord_refund_post',
+        status: 'REFUNDED',
+        cryptoAmount: 20,
+        statusReason: 'Chargeback / Refund issued',
+        updatedAt: '2026-12-26T13:00:00.000Z',
+      }),
+      source: 'webhook',
+    });
+    assert.equal(postRefund.ok, true);
+    assert.equal(postRefund.status, 'refunded');
+    assert.equal(postRefund.transakStatus, 'REFUNDED');
+    assert.equal(postRefund.credited, false);
+
+    // Histórico financeiro intacto (ledgerEntries + transactions mantidos)
+    const txDoc = db.getDocData('transactions', 'transak_ord_refund_post')!;
+    const ledgerDoc = db.getDocData('ledgerEntries', 'transak_ord_refund_post')!;
+    const orderDoc = db.getDocData('transakOrders', 'ord_refund_post')!;
+    assert.ok(txDoc);
+    assert.ok(ledgerDoc);
+    assert.equal(txDoc.status, 'refunded');
+    assert.equal(txDoc.refundedAfterSettlement, true);
+    assert.equal(orderDoc.refundedAfterSettlement, true);
+    assert.equal(orderDoc.refundAdjustmentPending, true);
+    assert.ok(db.getDocData('notifications', 'notif_tx_ord_refund_post_refunded'));
+    assert.ok(
+      db.listCollection('auditLogs').some(
+        (l) => l.data.action === 'TRANSAK_ORDER_REFUNDED_AFTER_CREDIT' && l.data.orderId === 'ord_refund_post',
+      ),
+    );
+
+    // Replay tardio de COMPLETED após REFUNDED nunca volta a creditar nem reverte estado refunded
+    const lateCompleted = await settleTransakOrder(deps, {
+      order: makeOrder({
+        id: 'ord_refund_post',
+        status: 'COMPLETED',
+        cryptoAmount: 20,
+        completedAt: '2026-12-26T11:05:00.000Z',
+      }),
+      source: 'webhook',
+    });
+    assert.equal(lateCompleted.credited, false);
+    assert.equal(lateCompleted.status, 'refunded');
+    assert.equal(db.getDocData('transactions', 'transak_ord_refund_post')!.status, 'refunded');
+  });
+
+  it('26. Eventos antigos ou fora de ordem nunca revertem estados mais recentes nem reabrem ordens terminais', async () => {
+    const db = setupDb({ quarantineEnabled: false });
+    const deps = makeDeps(db, true);
+
+    // Avança para PROCESSING -> ON_HOLD_PENDING_DELIVERY_FROM_TRANSAK (under_review)
+    await settleTransakOrder(deps, {
+      order: makeOrder({
+        id: 'ord_mono_01',
+        status: 'PROCESSING',
+        updatedAt: '2026-12-26T10:05:00.000Z',
+      }),
+      source: 'webhook',
+    });
+    await settleTransakOrder(deps, {
+      order: makeOrder({
+        id: 'ord_mono_01',
+        status: 'ON_HOLD_PENDING_DELIVERY_FROM_TRANSAK',
+        updatedAt: '2026-12-26T10:10:00.000Z',
+      }),
+      source: 'webhook',
+    });
+    assert.equal(db.getDocData('transakOrders', 'ord_mono_01')!.status, 'under_review');
+
+    // Evento atrasado ORDER_CREATED e PROCESSING devem ser ignorados pelo guarda monotónico
+    const staleCreated = await settleTransakOrder(deps, {
+      order: makeOrder({
+        id: 'ord_mono_01',
+        status: 'ORDER_CREATED',
+        createdAt: '2026-12-26T10:00:00.000Z',
+        updatedAt: '2026-12-26T10:01:00.000Z',
+      }),
+      source: 'webhook',
+    });
+    assert.equal(staleCreated.status, 'under_review');
+    assert.equal(db.getDocData('transakOrders', 'ord_mono_01')!.status, 'under_review');
+
+    const staleProc = await settleTransakOrder(deps, {
+      order: makeOrder({
+        id: 'ord_mono_01',
+        status: 'PROCESSING',
+        updatedAt: '2026-12-26T10:05:00.000Z',
+      }),
+      source: 'webhook',
+    });
+    assert.equal(staleProc.status, 'under_review');
+    assert.equal(db.getDocData('transakOrders', 'ord_mono_01')!.status, 'under_review');
+
+    // Ordem terminal EXPIRED nunca pode ser revertida por COMPLETED tardio
+    await settleTransakOrder(deps, {
+      order: makeOrder({
+        id: 'ord_mono_exp',
+        status: 'EXPIRED',
+        updatedAt: '2026-12-26T10:30:00.000Z',
+      }),
+      source: 'webhook',
+    });
+    const lateCompleteOnExpired = await settleTransakOrder(deps, {
+      order: makeOrder({
+        id: 'ord_mono_exp',
+        status: 'COMPLETED',
+        cryptoAmount: 90,
+        completedAt: '2026-12-26T10:20:00.000Z',
+      }),
+      source: 'webhook',
+    });
+    assert.equal(lateCompleteOnExpired.credited, false);
+    assert.equal(lateCompleteOnExpired.status, 'expired');
+    assert.equal(db.getDocData('users', 'user_alice')!.balanceUsdt, 10);
+  });
+
+  it('27. Reconciliação recupera webhooks não recebidos (pending/processing/under_review) e sincroniza estados remotos', async () => {
+    const db = setupDb({ quarantineEnabled: false });
+
+    // Ordem ficou presa em under_review local porque o webhook COMPLETED não chegou
+    db.seed('transakOrders', 'ord_missed_wh_01', {
+      orderId: 'ord_missed_wh_01',
+      ownerId: 'user_alice',
+      status: 'under_review',
+      transakStatus: 'ON_HOLD_PENDING_DELIVERY_FROM_TRANSAK',
+      asset: 'USDT',
+      cryptoAmount: 55,
+      fiatAmountInUsd: 56,
+      credited: false,
+      quarantined: false,
+    });
+    db.seed('transactions', 'transak_ord_missed_wh_01', {
+      ownerId: 'user_alice',
+      provider: 'TRANSAK',
+      externalOrderId: 'ord_missed_wh_01',
+      status: 'under_review',
+      asset: 'USDT',
+      amount: 55,
+    });
+
+    // Ordem ficou em processing local mas na Transak passou a REFUNDED sem webhook
+    db.seed('transakOrders', 'ord_missed_ref_02', {
+      orderId: 'ord_missed_ref_02',
+      ownerId: 'user_alice',
+      status: 'processing',
+      transakStatus: 'PROCESSING',
+      asset: 'USDT',
+      cryptoAmount: 20,
+      fiatAmountInUsd: 21,
+      credited: false,
+      quarantined: false,
+    });
+    db.seed('transactions', 'transak_ord_missed_ref_02', {
+      ownerId: 'user_alice',
+      provider: 'TRANSAK',
+      externalOrderId: 'ord_missed_ref_02',
+      status: 'processing',
+      asset: 'USDT',
+      amount: 20,
+    });
+
+    const remoteById: Record<string, Record<string, any>> = {
+      ord_missed_wh_01: {
+        id: 'ord_missed_wh_01',
+        partnerCustomerId: 'user_alice',
+        status: 'COMPLETED',
+        cryptoCurrency: 'USDT',
+        cryptoAmount: 55,
+        fiatCurrency: 'USD',
+        fiatAmount: 56,
+        fiatAmountInUsd: 56,
+        network: 'polygon',
+        walletAddress: WALLETS.polygon,
+        contractAddress: OFFICIAL_MAINNET_CONTRACTS.polygon.USDT![0],
+        transactionHash: '0xrecovered_missed_webhook_hash',
+        completedAt: '2026-12-26T14:00:00.000Z',
+      },
+      ord_missed_ref_02: {
+        id: 'ord_missed_ref_02',
+        partnerCustomerId: 'user_alice',
+        status: 'REFUNDED',
+        statusReason: 'Issuer refund settled',
+        cryptoCurrency: 'USDT',
+        cryptoAmount: 20,
+        fiatCurrency: 'USD',
+        fiatAmount: 21,
+        fiatAmountInUsd: 21,
+        network: 'polygon',
+        walletAddress: WALLETS.polygon,
+        updatedAt: '2026-12-26T14:05:00.000Z',
+      },
+    };
+
+    const mockClient = createTransakApiClient({
+      apiKey: 'k',
+      apiSecret: 's',
+      isProduction: true,
+      fetchImpl: (async (url: string | URL | Request) => {
+        const u = String(url);
+        if (u.includes('refresh-token')) {
+          return new Response(JSON.stringify({ data: { accessToken: 'tok_missed' } }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        // Simula listagem vazia para forçar fallback via fetchOrderById individual
+        if (u.includes('/orders?')) {
+          return new Response(JSON.stringify({ data: [] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        const match = u.match(/\/order\/([^/?]+)/);
+        const found = match ? remoteById[match[1]] : undefined;
+        return new Response(JSON.stringify({ data: found || null }), {
+          status: found ? 200 : 404,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as typeof fetch,
+    });
+
+    const report = await reconcileTransakOrders({
+      db: db.asAdapter(),
+      fieldValue: db.fieldValue,
+      timestampFromMillis: db.timestampFromMillis,
+      isProduction: true,
+      transakClient: mockClient,
+      autoSettle: true,
+    });
+
+    assert.equal(report.ok, true);
+    assert.ok(report.autoSettledOrderIds.includes('ord_missed_wh_01'));
+    assert.equal(report.autoSettledOutcomes?.length, 1);
+    assert.equal(report.autoSettledOutcomes?.[0].recipientEmail, 'alice@example.com');
+    assert.ok(report.syncedStateOrderIds?.includes('ord_missed_ref_02'));
+    assert.equal(db.getDocData('users', 'user_alice')!.balanceUsdt, 65); // 10 + 55
+    assert.equal(db.getDocData('transakOrders', 'ord_missed_wh_01')!.status, 'completed');
+    assert.equal(db.getDocData('transakOrders', 'ord_missed_ref_02')!.status, 'refunded');
+    assert.ok(db.getDocData('ledgerEntries', 'transak_ord_missed_wh_01'));
+    assert.equal(db.getDocData('ledgerEntries', 'transak_ord_missed_ref_02'), undefined);
+  });
+
+  it('28. Verificação estática do Cron GET autoSettle, estados UI, botão Verificar e filtro refunded', () => {
+    const root = process.cwd();
+    const apiIndex = fs.readFileSync(path.join(root, 'api/index.ts'), 'utf8');
+    const serverTs = fs.readFileSync(path.join(root, 'server.ts'), 'utf8');
+    const vercelJson = fs.readFileSync(path.join(root, 'vercel.json'), 'utf8');
+    const formatTs = fs.readFileSync(path.join(root, 'src/lib/format.ts'), 'utf8');
+    const walletsTsx = fs.readFileSync(path.join(root, 'src/components/views/WalletsView.tsx'), 'utf8');
+    const adminTsx = fs.readFileSync(path.join(root, 'src/components/views/AdminView.tsx'), 'utf8');
+
+    assert.equal(apiIndex.includes("from '../server.js'"), true);
+    assert.equal(serverTs.includes('const isCron = isValidCronBearerHeader(authHeader);'), true);
+    assert.equal(serverTs.includes('isCron\n      ? queryAutoSettle !== \'false\''), true);
+    assert.equal(serverTs.includes('autoSettledOutcomes: _ignoredOutcomes'), true);
+    assert.equal(serverTs.includes("queryAutoSettle !== 'false'"), true);
+    assert.equal(vercelJson.includes('/api/transak/reconcile'), true);
+    assert.equal(vercelJson.includes('/api/index'), true);
+    assert.equal(formatTs.includes('ON_HOLD_PENDING_DELIVERY_FROM_TRANSAK'), true);
+    assert.equal(formatTs.includes('PENDING_DELIVERY_FROM_TRANSAK'), true);
+    assert.equal(formatTs.includes('REFUNDED'), true);
+    assert.equal(walletsTsx.includes('/api/transak/confirm-order'), true);
+    assert.equal(adminTsx.includes('<option value="refunded">Reembolsada</option>'), true);
   });
 });

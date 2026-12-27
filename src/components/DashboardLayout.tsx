@@ -29,7 +29,7 @@ import { AppView } from '../types';
 import { BrandLogo, PWAInstallButton } from './BrandMark';
 import { InstallAppBanner } from './InstallAppBanner';
 import { LEGAL_DOC_ROUTES, useLegalNav } from './LegalDocumentsView';
-import { formatDateTime } from '../lib/format';
+import { formatDateTime, statusLabelPt } from '../lib/format';
 import { ASSETS } from '../lib/constants';
 
 interface DashboardLayoutProps {
@@ -85,6 +85,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
     { id: 'card', label: t('navCard'), icon: CreditCard },
     { id: 'withdraw', label: t('navWithdraw'), icon: Send },
     { id: 'referrals', label: t('navReferrals'), icon: Gift },
+    { id: 'notifications', label: t('navNotifications'), icon: Bell },
     { id: 'security', label: t('navSecurity'), icon: UserCheck },
     { id: 'support', label: t('navSupport'), icon: HelpCircle },
   ];
@@ -123,6 +124,11 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
               >
                 <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-white' : ''}`} />
                 <span>{item.label}</span>
+                {item.id === 'notifications' && unreadCount > 0 && (
+                  <span className="ml-auto px-1.5 py-0.5 rounded-full bg-[#E11D48] text-[10px] font-bold text-white tabular-nums">
+                    {unreadCount}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -231,6 +237,11 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                   >
                     <Icon className="w-4 h-4 shrink-0" />
                     <span>{item.label}</span>
+                    {item.id === 'notifications' && unreadCount > 0 && (
+                      <span className="ml-auto px-1.5 py-0.5 rounded-full bg-[#E11D48] text-[10px] font-bold text-white tabular-nums">
+                        {unreadCount}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -365,17 +376,50 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                       notifications.slice(0, 10).map((n) => (
                         <button
                           key={n.id}
-                          onClick={() => void markNotificationRead(n.id)}
+                          onClick={() => {
+                            void markNotificationRead(n.id);
+                            setNotifOpen(false);
+                            handleNav('notifications');
+                          }}
                           className={`w-full text-left px-4 py-3 hover:bg-[#181818] transition ${
                             !n.read ? 'bg-[#181818]/60' : ''
                           }`}
                         >
-                          <p className="text-xs font-semibold text-white">{n.title}</p>
-                          <p className="mt-0.5 text-xs text-zinc-400 leading-relaxed">{n.message}</p>
-                          <p className="mt-1 text-[11px] text-zinc-500">{formatDateTime(n.createdAt)}</p>
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              {!n.read && <span className="w-1.5 h-1.5 rounded-full bg-[#E11D48] shrink-0" />}
+                              <p className="text-xs font-semibold text-white truncate">{n.title}</p>
+                            </div>
+                            {n.status && (
+                              <span className="px-1.5 py-0.5 rounded bg-[#1E1E1E] text-[10px] font-semibold text-zinc-300 shrink-0">
+                                {statusLabelPt(n.status)}
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-0.5 text-xs text-zinc-400 leading-relaxed line-clamp-2">{n.message}</p>
+                          <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-zinc-500">
+                            <span>{formatDateTime(n.createdAt)}</span>
+                            {(n.transactionId || n.orderId) && (
+                              <span className="font-mono text-[10px] truncate max-w-[120px]">
+                                {n.transactionId || n.orderId}
+                              </span>
+                            )}
+                          </div>
                         </button>
                       ))
                     )}
+                  </div>
+                  <div className="p-2.5 border-t border-[#1E1E1E] bg-[#0E0E0E]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNotifOpen(false);
+                        handleNav('notifications');
+                      }}
+                      className="w-full py-2 rounded-xl bg-[#1A1A1A] hover:bg-[#242424] border border-[#2A2A2A] text-xs font-semibold text-white transition text-center"
+                    >
+                      Abrir Centro de notificações
+                    </button>
                   </div>
                 </div>
               )}

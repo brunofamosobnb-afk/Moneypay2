@@ -8,6 +8,7 @@ import {
   CreditCard,
   Download,
   Plus,
+  RefreshCw,
   Search,
   Trash2,
   Wallet as WalletIcon,
@@ -40,6 +41,7 @@ const CRYPTO_CODES = new Set(['USDT', 'USDC', 'BTC', 'ETH', 'SOL', 'BNB', 'TRX',
 
 export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate, onBack }) => {
   const {
+    user,
     profile,
     exchangeConfig,
     transactions,
@@ -50,12 +52,73 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate, onBack }) 
     addSavedWallet,
     removeSavedWallet,
     requestRefundForTx,
+    pushToast,
   } = useApp();
 
   const [selectedCurrency, setSelectedCurrency] = useState<string>('USDT');
   const [modalOpen, setModalOpen] = useState(false);
   const [currencySearch, setCurrencySearch] = useState('');
   const [txSearch, setTxSearch] = useState('');
+  const [verifyingOrderId, setVerifyingOrderId] = useState<string | null>(null);
+
+  const handleVerifyTransakTx = async (tx: (typeof transactions)[number]) => {
+    const orderId = (tx.externalOrderId || tx.reference.replace(/^transak_/, '')).trim();
+    if (!orderId || !user?.uid || verifyingOrderId) return;
+    setVerifyingOrderId(orderId);
+    try {
+      const idToken = await user.getIdToken(true);
+      const resp = await fetch('/api/transak/confirm-order', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ orderId }),
+      });
+      const data = (await resp.json().catch(() => ({}))) as {
+        ok?: boolean;
+        completed?: boolean;
+        credited?: boolean;
+        quarantined?: boolean;
+        status?: string;
+        transakStatus?: string;
+        asset?: string;
+        amount?: number;
+        message?: string;
+        error?: string;
+      };
+      if (!resp.ok || !data.ok) {
+        throw new Error(data.error || `Falha ao validar ordem (HTTP ${resp.status}).`);
+      }
+      if (data.completed && data.credited) {
+        pushToast({
+          type: data.quarantined ? 'warning' : 'success',
+          title: data.quarantined ? 'Depósito em reserva preventiva' : 'Depósito confirmado!',
+          description: data.message || `${data.amount ?? ''} ${data.asset || 'USDT'} atualizado na carteira.`,
+        });
+      } else if (data.status === 'failed' || data.status === 'cancelled' || data.status === 'expired' || data.status === 'refunded') {
+        pushToast({
+          type: 'error',
+          title: `Estado: ${statusLabelPt(data.status)}`,
+          description: data.message || 'Ordem não concluída. Nenhum crédito efetuado.',
+        });
+      } else {
+        pushToast({
+          type: 'info',
+          title: 'Estado sincronizado',
+          description: data.message || `Estado atual na Transak: ${data.transakStatus || data.status || 'PENDING'}.`,
+        });
+      }
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: 'Erro ao verificar ordem Transak',
+        description: err instanceof Error ? err.message : 'Tente novamente dentro de instantes.',
+      });
+    } finally {
+      setVerifyingOrderId(null);
+    }
+  };
 
   // Saved external wallet form
   const [label, setLabel] = useState('');
@@ -151,7 +214,10 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate, onBack }) 
           tx.reference.toLowerCase().includes(q) ||
           (tx.txid || '').toLowerCase().includes(q) ||
           (tx.destinationAddress || '').toLowerCase().includes(q) ||
-          (tx.method || '').toLowerCase().includes(q)
+          (tx.method || '').toLowerCase().includes(q) ||
+          (tx.networkCode || '').toLowerCase().includes(q) ||
+          (tx.externalOrderId || '').toLowerCase().includes(q) ||
+          (tx.failureReason || '').toLowerCase().includes(q)
         );
       }
       return true;
@@ -449,11 +515,20 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate, onBack }) 
                         <p className="font-medium text-white">
                           {txTypeLabelPt(tx.type)}
                         </p>
-                        <p className="text-xs text-zinc-500 uppercase">{tx.method}</p>
+                        <p className="text-xs text-zinc-500 uppercase">
+                          {tx.method}
+                          {tx.networkCode ? ` · ${tx.networkCode}` : ''}
+                        </p>
                       </td>
                       <td className="py-3 px-4 font-mono text-xs text-zinc-300">
                         <p>{tx.reference}</p>
                         {tx.txid && <p className="text-zinc-400 truncate max-w-[180px]">{tx.txid}</p>}
+                        {tx.failureReason &&
+                          (tx.status === 'failed' || tx.status === 'cancelled' || tx.status === 'expired' || tx.status === 'refunded') && (
+                            <p className="font-sans text-[11px] text-rose-400 mt-0.5 max-w-[240px] break-words">
+                              {tx.failureReason}
+                            </p>
+                          )}
                       </td>
                       <td className="py-3 px-4 text-xs text-zinc-400 whitespace-nowrap">
                         {formatDateTime(tx.createdAt)}
@@ -476,6 +551,18 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ onNavigate, onBack }) 
                       </td>
                       <td className="py-3 pl-4 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-3">
+                          {(tx.provider === 'TRANSAK' || tx.reference.startsWith('transak_')) &&
+                            (tx.status === 'pending' || tx.status === 'processing' || tx.status === 'under_review') && (
+                              <button
+                                type="button"
+                                disabled={verifyingOrderId !== null}
+                                onClick={() => void handleVerifyTransakTx(tx)}
+                                className="inline-flex items-center gap-1 text-xs font-semibold text-sky-400 hover:text-sky-300 hover:underline disabled:opacity-50"
+                              >
+                                <RefreshCw className={`w-3.5 h-3.5 ${verifyingOrderId === (tx.externalOrderId || tx.reference.replace(/^transak_/, '')).trim() ? 'animate-spin' : ''}`} />
+                                Verificar
+                              </button>
+                            )}
                           <button
                             type="button"
                             onClick={() => downloadTransactionReceipt(tx)}

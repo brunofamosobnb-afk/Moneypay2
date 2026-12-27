@@ -28,6 +28,7 @@ import { PayView } from './components/views/PayView';
 import { LifestyleView } from './components/views/LifestyleView';
 import { EarnCreditView } from './components/views/EarnCreditView';
 import { ReferralsView } from './components/views/ReferralsView';
+import { NotificationsView } from './components/views/NotificationsView';
 
 function AppShell() {
   const { authReady, user, toasts, dismissToast, t } = useApp();
@@ -167,6 +168,7 @@ function AppShell() {
           {activeView === 'deposit' && <DepositView onNavigate={navigateTo} onBack={goBack} />}
           {activeView === 'withdraw' && <WithdrawView onBack={goBack} />}
           {activeView === 'security' && <AccountSecurityView onNavigate={navigateTo} onBack={goBack} />}
+          {activeView === 'notifications' && <NotificationsView onNavigate={navigateTo} onBack={goBack} />}
           {activeView === 'support' && <SupportView onBack={goBack} />}
           {activeView === 'admin' && <AdminView onBack={goBack} />}
         </DashboardLayout>

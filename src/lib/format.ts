@@ -462,6 +462,33 @@ export function statusLabelPt(status: string): string {
       return 'Não verificado';
     case 'cancelled':
       return 'Cancelado';
+    case 'expired':
+    case 'EXPIRED':
+      return 'Expirada';
+    case 'PENDING':
+    case 'AWAITING_PAYMENT_FROM_USER':
+    case 'ORDER_CREATED':
+    case 'PAYMENT_DONE_MARKED_BY_USER':
+      return 'Pendente';
+    case 'ORDER_PAYMENT_VERIFYING':
+      return 'A verificar pagamento';
+    case 'PENDING_DELIVERY_FROM_TRANSAK':
+      return 'A aguardar entrega cripto';
+    case 'ON_HOLD_PENDING_DELIVERY_FROM_TRANSAK':
+      return 'Em análise (pré-entrega)';
+    case 'UNDER_REVIEW':
+    case 'ORDER_UNDER_REVIEW':
+    case 'PENDING_REVIEW':
+      return 'Em análise';
+    case 'COMPLETED':
+      return 'Concluída';
+    case 'REFUNDED':
+      return 'Reembolsada';
+    case 'DECLINED':
+      return 'Recusada';
+    case 'FAILED':
+    case 'PAYMENT_FAILED':
+      return 'Falhada';
     case 'available':
       return 'Disponível';
     case 'connected':
