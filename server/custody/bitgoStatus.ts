@@ -1,5 +1,10 @@
 import { CustodyEnvironment } from './types.js';
 import { markAndCheckWebhookReplay } from './security.js';
+import {
+  evaluateUsdcErc20ActivationGate,
+  resolveUnifiedBitgoWalletId,
+  type UsdcErc20ActivationGateResult,
+} from './walletResolver.js';
 
 const BITGO_TEST_BASE_V2 = 'https://app.bitgo-test.com/api/v2';
 const BITGO_PROD_BASE_V2 = 'https://app.bitgo.com/api/v2';
@@ -160,6 +165,41 @@ export interface BitgoPrimaryIntegrationReport {
       note?: string;
     }
   >;
+  usdcErc20?: {
+    walletId: string | null;
+    walletLabel: string | null;
+    baseCoin: string;
+    tokenCoin: string;
+    tokenEnabled: boolean;
+    receiveAddress: string | null;
+    addressValid: boolean;
+    pendingChainInitialization: boolean;
+    balanceString: string;
+    confirmedBalanceString: string;
+    spendableBalanceString: string;
+    envKeyUsed: string | null;
+    checkedAliases: string[];
+    aliasConflict: boolean;
+    aliasConflictMessage: string | null;
+    derivationMatchesMonitoring: boolean;
+    activationGate: UsdcErc20ActivationGateResult;
+  };
+  usdcSpl?: {
+    walletId: string | null;
+    walletLabel: string | null;
+    baseCoin: string;
+    tokenCoin: string;
+    tokenEnabled: boolean;
+    receiveAddress: string | null;
+    pendingChainInitialization: boolean;
+    balanceString: string;
+    confirmedBalanceString: string;
+    envKeyUsed: string | null;
+    checkedAliases: string[];
+    aliasConflict: boolean;
+    aliasConflictMessage: string | null;
+    derivationMatchesMonitoring: boolean;
+  };
   withdrawalAuth: BitgoWithdrawalAuthSummary;
   webhooks: {
     normal: {
@@ -496,11 +536,62 @@ export async function inspectBitgoPrimaryIntegration(
       priorityAssets: { trc20: defaultTrc20, bep20: defaultBep20 },
       walletSummaries: {
         TRC20: { walletId: null, walletLabel: null, coin: isProd ? 'trx' : 'ttrx', receiveAddress: null, pendingChainInitialization: false, balanceString: '0', confirmedBalanceString: '0', spendableBalanceString: '0', tokenCoin: isProd ? 'trx:usdt' : 'ttrx:usdt', tokenBalanceString: null, envVarName: 'BITGO_WALLET_ID_USDT_TRC20', envVarConfigured: Boolean(trc20EnvId), envIdMismatch: false, resolvedFromAutoDiscovery: false },
-        SPL: { walletId: null, walletLabel: null, coin: isProd ? 'sol' : 'tsol', receiveAddress: null, pendingChainInitialization: false, balanceString: '0', confirmedBalanceString: '0', spendableBalanceString: '0', tokenCoin: isProd ? 'sol:usdt' : 'tsol:usdt', tokenBalanceString: null, envVarName: 'BITGO_WALLET_ID_USDT_SPL', envVarConfigured: Boolean(process.env.BITGO_WALLET_ID_USDT_SPL?.trim()), envIdMismatch: false, resolvedFromAutoDiscovery: false },
+        SPL: { walletId: null, walletLabel: null, coin: isProd ? 'sol' : 'tsol', receiveAddress: null, pendingChainInitialization: false, balanceString: '0', confirmedBalanceString: '0', spendableBalanceString: '0', tokenCoin: isProd ? 'sol:usdc' : 'tsol:usdc', tokenBalanceString: null, envVarName: 'BITGO_WALLET_ID_USDC_SPL', envVarConfigured: Boolean(resolveUnifiedBitgoWalletId({ asset: 'USDC', networkCode: 'SPL', env: process.env }).walletId), envIdMismatch: false, resolvedFromAutoDiscovery: false },
         BTC: { walletId: null, walletLabel: null, coin: isProd ? 'btc' : 'tbtc', receiveAddress: null, pendingChainInitialization: false, balanceString: '0', confirmedBalanceString: '0', spendableBalanceString: '0', tokenCoin: null, tokenBalanceString: null, envVarName: 'BITGO_WALLET_ID_BTC', envVarConfigured: Boolean(process.env.BITGO_WALLET_ID_BTC?.trim()), envIdMismatch: false, resolvedFromAutoDiscovery: false },
-        ERC20: { walletId: null, walletLabel: null, coin: isProd ? 'eth' : 'hteth', receiveAddress: null, pendingChainInitialization: false, balanceString: '0', confirmedBalanceString: '0', spendableBalanceString: '0', tokenCoin: isProd ? 'erc20:usdt' : 'hteth:tusdt', tokenBalanceString: null, envVarName: 'BITGO_WALLET_ID_ETH_ERC20', envVarConfigured: Boolean(process.env.BITGO_WALLET_ID_ETH_ERC20?.trim()), envIdMismatch: false, resolvedFromAutoDiscovery: false },
+        ERC20: { walletId: null, walletLabel: null, coin: isProd ? 'eth' : 'hteth', receiveAddress: null, pendingChainInitialization: false, balanceString: '0', confirmedBalanceString: '0', spendableBalanceString: '0', tokenCoin: isProd ? 'erc20:usdc' : 'hteth:tusdc', tokenBalanceString: null, envVarName: 'BITGO_WALLET_ID_USDC_ERC20', envVarConfigured: Boolean(resolveUnifiedBitgoWalletId({ asset: 'USDC', networkCode: 'ERC20', env: process.env }).walletId), envIdMismatch: false, resolvedFromAutoDiscovery: false },
         BEP20: { walletId: null, walletLabel: null, coin: isProd ? 'bsc' : 'tbsc', receiveAddress: null, pendingChainInitialization: false, balanceString: '0', confirmedBalanceString: '0', spendableBalanceString: '0', tokenCoin: isProd ? 'bsc:usdt' : 'tbsc:usdt', tokenBalanceString: null, envVarName: 'BITGO_WALLET_ID_BSC_BEP20', envVarConfigured: Boolean(process.env.BITGO_WALLET_ID_BSC_BEP20?.trim()), envIdMismatch: false, resolvedFromAutoDiscovery: false },
       },
+      usdcErc20: (() => {
+        const ethRes = resolveUnifiedBitgoWalletId({ asset: 'USDC', networkCode: 'ERC20', env: process.env });
+        const tokenCoin = isProd ? 'erc20:usdc' : 'hteth:tusdc';
+        return {
+          walletId: ethRes.walletId || null,
+          walletLabel: null,
+          baseCoin: isProd ? 'eth' : 'hteth',
+          tokenCoin,
+          tokenEnabled: false,
+          receiveAddress: null,
+          addressValid: false,
+          pendingChainInitialization: false,
+          balanceString: '0',
+          confirmedBalanceString: '0',
+          spendableBalanceString: '0',
+          envKeyUsed: ethRes.envKeyUsed,
+          checkedAliases: ethRes.checkedAliases,
+          aliasConflict: ethRes.conflict,
+          aliasConflictMessage: ethRes.conflictMessage,
+          derivationMatchesMonitoring: !ethRes.conflict,
+          activationGate: evaluateUsdcErc20ActivationGate({
+            bitgoAuthenticated: false,
+            walletFound: false,
+            walletMatchesDerivationAndMonitoring: !ethRes.conflict,
+            tokenEnabled: false,
+            receiveAddress: null,
+            pendingChainInitialization: false,
+            webhookSecretConfigured,
+            tokenCoin,
+          }),
+        };
+      })(),
+      usdcSpl: (() => {
+        const solRes = resolveUnifiedBitgoWalletId({ asset: 'USDC', networkCode: 'SPL', env: process.env });
+        return {
+          walletId: solRes.walletId || null,
+          walletLabel: null,
+          baseCoin: isProd ? 'sol' : 'tsol',
+          tokenCoin: isProd ? 'sol:usdc' : 'tsol:usdc',
+          tokenEnabled: false,
+          receiveAddress: null,
+          pendingChainInitialization: false,
+          balanceString: '0',
+          confirmedBalanceString: '0',
+          envKeyUsed: solRes.envKeyUsed,
+          checkedAliases: solRes.checkedAliases,
+          aliasConflict: solRes.conflict,
+          aliasConflictMessage: solRes.conflictMessage,
+          derivationMatchesMonitoring: !solRes.conflict,
+        };
+      })(),
       withdrawalAuth: buildWithdrawalAuth([], false),
       webhooks: { normal: normalWebhookBase, policySigning: baseEmptyPolicy },
       networks: [],
@@ -641,20 +732,27 @@ export async function inspectBitgoPrimaryIntegration(
   const bscCoin = isProd ? 'bsc' : 'tbsc';
   const bscTokenCoin = isProd ? 'bsc:usdt' : 'tbsc:usdt';
 
-  const splEnvId = process.env.BITGO_WALLET_ID_USDT_SPL?.trim() || '';
+  const solUsdcCoin = isProd ? 'sol:usdc' : 'tsol:usdc';
+  const ethUsdcCoin = isProd ? 'erc20:usdc' : 'hteth:tusdc';
+
+  const splResolved = resolveUnifiedBitgoWalletId({ asset: 'USDC', networkCode: 'SPL', env: process.env });
+  const ethResolved = resolveUnifiedBitgoWalletId({ asset: 'USDC', networkCode: 'ERC20', env: process.env });
+  const splEnvId = splResolved.walletId;
   const btcEnvId = process.env.BITGO_WALLET_ID_BTC?.trim() || '';
-  const ethEnvId = process.env.BITGO_WALLET_ID_ETH_ERC20?.trim() || '';
+  const ethEnvId = ethResolved.walletId;
   const bscEnvId = process.env.BITGO_WALLET_ID_BSC_BEP20?.trim() || '';
 
   const matchedTrx = rawWallets.find((w) => !w.deleted && String(w.coin || '').toLowerCase() === trxCoin && (!trc20EnvId || w.id === trc20EnvId));
   const resolvedTrxId = trc20EnvId || matchedTrx?.id || '';
-  const matchedSol = rawWallets.find((w) => !w.deleted && String(w.coin || '').toLowerCase() === solCoin);
+  const matchedSol = rawWallets.find((w) => !w.deleted && String(w.coin || '').toLowerCase() === solCoin && (!splEnvId || w.id === splEnvId));
   const resolvedSolId = splEnvId || matchedSol?.id || '';
   const matchedBtc = rawWallets.find((w) => !w.deleted && String(w.coin || '').toLowerCase() === btcCoin);
   const resolvedBtcId = btcEnvId || matchedBtc?.id || '';
-  const matchedEth = rawWallets.find((w) => !w.deleted && String(w.coin || '').toLowerCase() === ethCoin);
-  const ethEnvIdMismatch = Boolean(ethEnvId && matchedEth?.id && matchedEth.id !== ethEnvId);
-  const resolvedEthId = matchedEth?.id || ethEnvId || '';
+  const matchedEth = rawWallets.find((w) => !w.deleted && String(w.coin || '').toLowerCase() === ethCoin && (!ethEnvId || w.id === ethEnvId));
+  const anyEthWallet = rawWallets.find((w) => !w.deleted && String(w.coin || '').toLowerCase() === ethCoin);
+  const ethEnvIdMismatch = Boolean(ethEnvId && !matchedEth && anyEthWallet?.id && anyEthWallet.id !== ethEnvId);
+  // Always prioritize the explicitly configured wallet ID so monitoring uses the EXACT same wallet as derivation
+  const resolvedEthId = ethEnvId || matchedEth?.id || anyEthWallet?.id || '';
   const matchedBsc = rawWallets.find((w) => !w.deleted && String(w.coin || '').toLowerCase() === bscCoin);
   const resolvedBscId = bscEnvId || matchedBsc?.id || '';
 
@@ -934,12 +1032,16 @@ export async function inspectBitgoPrimaryIntegration(
         balanceString: solDetailRes?.data?.balanceString ?? '0',
         confirmedBalanceString: solDetailRes?.data?.confirmedBalanceString ?? '0',
         spendableBalanceString: solDetailRes?.data?.spendableBalanceString ?? '0',
-        tokenCoin: solTokenCoin,
-        tokenBalanceString: solDetailRes?.data?.tokens?.[solTokenCoin]?.confirmedBalanceString ?? '0',
-        envVarName: 'BITGO_WALLET_ID_USDT_SPL',
+        tokenCoin: solDetailRes?.data?.tokens?.[solUsdcCoin] ? solUsdcCoin : solTokenCoin,
+        tokenBalanceString:
+          solDetailRes?.data?.tokens?.[solUsdcCoin]?.confirmedBalanceString ??
+          solDetailRes?.data?.tokens?.[solTokenCoin]?.confirmedBalanceString ??
+          '0',
+        envVarName: splResolved.envKeyUsed || splResolved.primaryEnvKey,
         envVarConfigured: Boolean(splEnvId),
-        envIdMismatch: false,
+        envIdMismatch: splResolved.conflict,
         resolvedFromAutoDiscovery: !splEnvId && Boolean(solDetailRes?.data?.id),
+        note: splResolved.conflictMessage || undefined,
       },
       BTC: {
         walletId: btcDetailRes?.data?.id || null,
@@ -966,15 +1068,22 @@ export async function inspectBitgoPrimaryIntegration(
         balanceString: ethDetailRes?.data?.balanceString ?? '0',
         confirmedBalanceString: ethDetailRes?.data?.confirmedBalanceString ?? '0',
         spendableBalanceString: ethDetailRes?.data?.spendableBalanceString ?? '0',
-        tokenCoin: ethTokenCoin,
-        tokenBalanceString: ethDetailRes?.data?.tokens?.[ethTokenCoin]?.confirmedBalanceString ?? '0',
-        envVarName: 'BITGO_WALLET_ID_ETH_ERC20',
+        tokenCoin: ethDetailRes?.data?.tokens?.[ethUsdcCoin] ? ethUsdcCoin : ethTokenCoin,
+        tokenBalanceString:
+          ethDetailRes?.data?.tokens?.[ethUsdcCoin]?.confirmedBalanceString ??
+          ethDetailRes?.data?.tokens?.[ethTokenCoin]?.confirmedBalanceString ??
+          '0',
+        envVarName: ethResolved.envKeyUsed || ethResolved.primaryEnvKey,
         envVarConfigured: Boolean(ethEnvId),
-        envIdMismatch: ethEnvIdMismatch,
-        resolvedFromAutoDiscovery: ethEnvIdMismatch || (!ethEnvId && Boolean(ethDetailRes?.data?.id)),
-        note: ethEnvIdMismatch && ethDetailRes?.data?.id
-          ? `A BitGo criou a carteira hteth com ID próprio (${ethDetailRes.data.id}). Atualize BITGO_WALLET_ID_ETH_ERC20 nos Secrets para evitar fallback automático.`
-          : 'Hoodi Testnet ativo (hteth + token hteth:tusdt).',
+        envIdMismatch: ethEnvIdMismatch || ethResolved.conflict,
+        resolvedFromAutoDiscovery: !ethEnvId && Boolean(ethDetailRes?.data?.id),
+        note: ethResolved.conflictMessage
+          ? ethResolved.conflictMessage
+          : ethEnvIdMismatch && anyEthWallet?.id
+          ? `A carteira configurada (${ethEnvId}) difere da carteira hteth encontrada (${anyEthWallet.id}). Atualize ${ethResolved.envKeyUsed || ethResolved.primaryEnvKey} para alinhar derivação e monitorização.`
+          : ethDetailRes?.data?.tokens?.[ethUsdcCoin]
+          ? `Monitorização USDC ERC20 (${ethUsdcCoin}) ativa independentemente de USDT.`
+          : 'Hoodi Testnet ativo (hteth); verifique habilitação do token hteth:tusdc para USDC ERC20.',
       },
       BEP20: {
         walletId: bscDetailRes?.data?.id || null,
@@ -994,6 +1103,60 @@ export async function inspectBitgoPrimaryIntegration(
         note: 'tbsc (BNB) ativo em Testnet; bsc:usdt será ativado na Mainnet.',
       },
     },
+    usdcErc20: (() => {
+      const ethData = ethDetailRes?.ok ? ethDetailRes.data : null;
+      const usdcTok = ethData?.tokens?.[ethUsdcCoin];
+      const ethAddr = ethData?.receiveAddress?.address || null;
+      const derivationMatches = !ethResolved.conflict && !ethEnvIdMismatch;
+      return {
+        walletId: ethData?.id || resolvedEthId || null,
+        walletLabel: ethData?.label || null,
+        baseCoin: ethCoin,
+        tokenCoin: ethUsdcCoin,
+        tokenEnabled: Boolean(usdcTok),
+        receiveAddress: ethAddr,
+        addressValid: Boolean(ethAddr && /^0x[a-fA-F0-9]{40}$/.test(ethAddr)),
+        pendingChainInitialization: ethPending,
+        balanceString: usdcTok?.balanceString ?? '0',
+        confirmedBalanceString: usdcTok?.confirmedBalanceString ?? '0',
+        spendableBalanceString: usdcTok?.spendableBalanceString ?? '0',
+        envKeyUsed: ethResolved.envKeyUsed,
+        checkedAliases: ethResolved.checkedAliases,
+        aliasConflict: ethResolved.conflict,
+        aliasConflictMessage: ethResolved.conflictMessage,
+        derivationMatchesMonitoring: derivationMatches,
+        activationGate: evaluateUsdcErc20ActivationGate({
+          bitgoAuthenticated: auth.authenticated,
+          walletFound: Boolean(ethData?.id),
+          walletMatchesDerivationAndMonitoring: derivationMatches,
+          tokenEnabled: Boolean(usdcTok),
+          receiveAddress: ethAddr,
+          pendingChainInitialization: ethPending,
+          webhookSecretConfigured,
+          tokenCoin: ethUsdcCoin,
+        }),
+      };
+    })(),
+    usdcSpl: (() => {
+      const solData = solDetailRes?.ok ? solDetailRes.data : null;
+      const usdcTok = solData?.tokens?.[solUsdcCoin];
+      return {
+        walletId: solData?.id || resolvedSolId || null,
+        walletLabel: solData?.label || null,
+        baseCoin: solCoin,
+        tokenCoin: solUsdcCoin,
+        tokenEnabled: Boolean(usdcTok),
+        receiveAddress: solData?.receiveAddress?.address || null,
+        pendingChainInitialization: solPending,
+        balanceString: usdcTok?.balanceString ?? '0',
+        confirmedBalanceString: usdcTok?.confirmedBalanceString ?? '0',
+        envKeyUsed: splResolved.envKeyUsed,
+        checkedAliases: splResolved.checkedAliases,
+        aliasConflict: splResolved.conflict,
+        aliasConflictMessage: splResolved.conflictMessage,
+        derivationMatchesMonitoring: !splResolved.conflict,
+      };
+    })(),
     withdrawalAuth: buildWithdrawalAuth(scopes, hasSpendPermission),
     webhooks: {
       normal: normalWebhookBase,

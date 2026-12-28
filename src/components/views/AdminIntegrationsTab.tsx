@@ -15,6 +15,7 @@ import { IntegrationId, IntegrationRecord } from '../../types';
 import { formatDateTime, formatFiat, statusLabelPt, txTypeLabelPt } from '../../lib/format';
 import { AdminSolanaPanel } from './AdminSolanaPanel';
 import { AdminBitgoPanel } from './AdminBitgoPanel';
+import { AdminMoonPayPanel } from './AdminMoonPayPanel';
 
 interface ServerServiceStatus {
   id: string;
@@ -61,7 +62,7 @@ export const AdminIntegrationsTab: React.FC = () => {
     toggleIntegrationEnabled,
   } = useApp();
 
-  const canManage = isSuperAdmin || hasPermission('manage_integrations');
+  const canManage = isSuperAdmin;
   const [categoryFilter, setCategoryFilter] = useState<'all' | 'custody' | 'blockchain' | 'payments' | 'compliance'>('all');
   const [selectedId, setSelectedId] = useState<IntegrationId>('bitgo');
   const [drafts, setDrafts] = useState<
@@ -86,6 +87,7 @@ export const AdminIntegrationsTab: React.FC = () => {
   const [serverLoading, setServerLoading] = useState(false);
 
   const loadServerServicesStatus = useCallback(async () => {
+    if (!isSuperAdmin) return;
     setServerLoading(true);
     try {
       const token = await auth.currentUser?.getIdToken();
@@ -103,11 +105,12 @@ export const AdminIntegrationsTab: React.FC = () => {
     } finally {
       setServerLoading(false);
     }
-  }, []);
+  }, [isSuperAdmin]);
 
   useEffect(() => {
+    if (!isSuperAdmin) return;
     void loadServerServicesStatus();
-  }, [loadServerServicesStatus]);
+  }, [isSuperAdmin, loadServerServicesStatus]);
 
   const serverStatusMap = useMemo(() => {
     const map = new Map<string, ServerServiceStatus>();
@@ -220,6 +223,19 @@ export const AdminIntegrationsTab: React.FC = () => {
     }
   };
 
+  if (!isSuperAdmin) {
+    return (
+      <div className="rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-8 text-center">
+        <p className="font-display text-base font-bold text-[#0A192F] dark:text-white">
+          Acesso restrito ao Master Admin
+        </p>
+        <p className="text-xs text-slate-500 mt-1">
+          Diagnósticos de integrações, variáveis de ambiente e configurações de custódia estão reservados exclusivamente ao Master Admin autorizado.
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
       <div className="rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-5 flex flex-wrap items-start justify-between gap-4">
@@ -269,6 +285,8 @@ export const AdminIntegrationsTab: React.FC = () => {
           ))}
         </div>
       )}
+
+      {isSuperAdmin && <AdminMoonPayPanel />}
 
       {/* Category Filter */}
       <div className="flex flex-wrap gap-2">

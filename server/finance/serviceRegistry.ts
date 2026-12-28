@@ -263,7 +263,9 @@ export async function buildAllServicesStatus(
       connectionState: solana.overallState === 'connected' ? 'connected' : 'pending_integration',
       credentialsConfigured: {
         BITGO_ACCESS_TOKEN: envBool('BITGO_ACCESS_TOKEN'),
+        BITGO_WALLET_ID_USDC_SPL: envBool('BITGO_WALLET_ID_USDC_SPL'),
         BITGO_WALLET_ID_USDT_SPL: envBool('BITGO_WALLET_ID_USDT_SPL'),
+        BITGO_WALLET_ID_SOL_SPL: envBool('BITGO_WALLET_ID_SOL_SPL'),
         BITGO_WEBHOOK_SECRET: envBool('BITGO_WEBHOOK_SECRET'),
       },
       lastTestedAt: solana.testedAt,
@@ -328,35 +330,41 @@ export async function buildAllServicesStatus(
     },
     {
       id: 'chain_eth',
-      title: 'Ethereum (ERC20) — ETH / tUSDT',
+      title: 'Ethereum (ERC20) — ETH / USDC / tUSDT',
       category: 'blockchain',
       provider: 'BitGo',
       environment: bitgo.environment,
-      apiState: bitgo.walletSummaries.ERC20.walletId
-        ? `hteth HTTP 200 / hteth:tusdt ativo (Hoodi Testnet)`
+      apiState: bitgo.usdcErc20?.tokenEnabled
+        ? `${bitgo.usdcErc20.baseCoin} HTTP 200 / ${bitgo.usdcErc20.tokenCoin} ativo (${bitgo.usdcErc20.activationGate.monitorMode})`
+        : bitgo.walletSummaries.ERC20.walletId
+        ? `hteth HTTP 200 / ${bitgo.walletSummaries.ERC20.tokenCoin} ativo`
         : erc20Net
-        ? `hteth HTTP ${erc20Net.nativeHttpStatus} / hteth:tusdt HTTP ${erc20Net.priorityTokenHttpStatus}`
+        ? `hteth HTTP ${erc20Net.nativeHttpStatus} / ${erc20Net.priorityTokenCoin} HTTP ${erc20Net.priorityTokenHttpStatus}`
         : 'Sem resposta',
       statusLabelPt:
-        bitgo.walletSummaries.ERC20.walletId && !bitgo.walletSummaries.ERC20.pendingChainInitialization
+        bitgo.usdcErc20?.activationGate.canAutoActivate ||
+        (bitgo.walletSummaries.ERC20.walletId && !bitgo.walletSummaries.ERC20.pendingChainInitialization)
           ? 'Ativo'
           : !erc20Net
           ? 'Não configurado'
           : 'Pendente de integração',
       connectionState:
-        bitgo.walletSummaries.ERC20.walletId && !bitgo.walletSummaries.ERC20.pendingChainInitialization
+        bitgo.usdcErc20?.activationGate.canAutoActivate ||
+        (bitgo.walletSummaries.ERC20.walletId && !bitgo.walletSummaries.ERC20.pendingChainInitialization)
           ? 'connected'
           : 'not_configured',
       credentialsConfigured: {
         BITGO_ACCESS_TOKEN: envBool('BITGO_ACCESS_TOKEN'),
+        BITGO_WALLET_ID_USDC_ERC20: envBool('BITGO_WALLET_ID_USDC_ERC20'),
         BITGO_WALLET_ID_ETH_ERC20: envBool('BITGO_WALLET_ID_ETH_ERC20'),
         BITGO_WEBHOOK_SECRET: envBool('BITGO_WEBHOOK_SECRET'),
       },
       lastTestedAt: bitgo.testedAt,
       webhookState: bitgo.webhooks.normal.secretConfigured ? 'active' : 'missing_secret',
-      errorHistory: [],
+      errorHistory: bitgo.usdcErc20?.aliasConflictMessage ? [bitgo.usdcErc20.aliasConflictMessage] : [],
       supportedFeatures: [
-        'Carteira Ethereum Hoodi Testnet (hteth) ativa com token hteth:tusdt e hteth:tusdc',
+        'Carteira Ethereum Hoodi Testnet (hteth) ativa com monitorização independente para hteth:tusdc e hteth:tusdt',
+        'Ativação automática controlada: USDC ERC20 permanece manual_verification até todas as verificações passarem',
         'Geração real de endereços EVM (0x...) validada na BitGo Testnet',
       ],
       missingRequirements: [

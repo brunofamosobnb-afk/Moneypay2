@@ -946,24 +946,24 @@ service cloud.firestore {
 
     // --- External Integrations Metadata (NO secrets stored in Firestore) ---
     match /integrations/{integrationId} {
-      allow get: if isValidId(integrationId) && isSignedIn();
-      allow list: if isSignedIn();
-      allow create, update: if (hasPermission('manage_integrations') || isSuperAdmin()) && isValidId(integrationId) && incoming().id == integrationId && isValidIntegration(incoming());
-      allow delete: if isSuperAdmin() && isValidId(integrationId);
+      allow get: if isValidId(integrationId) && isMasterAdmin();
+      allow list: if isMasterAdmin();
+      allow create, update: if isMasterAdmin() && isValidId(integrationId) && incoming().id == integrationId && isValidIntegration(incoming());
+      allow delete: if isMasterAdmin() && isValidId(integrationId);
     }
 
     // --- Immutable Integration Logs ---
     match /integrationLogs/{logId} {
-      allow get: if isValidId(logId) && (hasPermission('manage_integrations') || hasPermission('view_audit') || isSuperAdmin());
-      allow list: if hasPermission('manage_integrations') || hasPermission('view_audit') || isSuperAdmin();
-      allow create: if isValidId(logId) && (hasPermission('manage_integrations') || isSuperAdmin()) && isValidIntegrationLog(incoming())
+      allow get: if isValidId(logId) && isMasterAdmin();
+      allow list: if isMasterAdmin();
+      allow create: if isValidId(logId) && isMasterAdmin() && isValidIntegrationLog(incoming())
         && incoming().id == logId
         && incoming().actorUid == request.auth.uid;
     }
 
     // --- Blockchain Deposit Wallets (Public addresses only; zero private keys) ---
     match /blockchainWallets/{walletId} {
-      allow get: if isValidId(walletId) && isSignedIn();
+      allow get: if isValidId(walletId) && isVerified() && (existing().enabled == true || isActiveStaff());
       allow list: if isVerified() && (resource.data.enabled == true || isActiveStaff());
       allow create, update: if (hasPermission('manage_wallets') || hasPermission('manage_rates') || isSuperAdmin())
         && isValidId(walletId) && incoming().id == walletId && isValidBlockchainWallet(incoming());
@@ -980,23 +980,23 @@ service cloud.firestore {
 
     // --- Hot, Warm, and Cold Custody Vaults ---
     match /custodyWallets/{walletId} {
-      allow get: if isValidId(walletId) && (hasPermission('manage_custody') || hasPermission('view_ledger') || hasPermission('view_audit') || isSuperAdmin());
-      allow list: if hasPermission('manage_custody') || hasPermission('view_ledger') || hasPermission('view_audit') || isSuperAdmin();
-      allow create, update: if (hasPermission('manage_custody') || isSuperAdmin())
+      allow get: if isValidId(walletId) && isMasterAdmin();
+      allow list: if isMasterAdmin();
+      allow create, update: if isMasterAdmin()
         && isValidId(walletId) && incoming().id == walletId && isValidCustodyVault(incoming());
-      allow delete: if isSuperAdmin() && isValidId(walletId);
+      allow delete: if isMasterAdmin() && isValidId(walletId);
     }
 
     // --- Approval-Gated Custody Tier Transfers ---
     match /custodyTransfers/{transferId} {
-      allow get: if isValidId(transferId) && (hasPermission('manage_custody') || hasPermission('view_ledger') || hasPermission('view_audit') || isSuperAdmin());
-      allow list: if hasPermission('manage_custody') || hasPermission('view_ledger') || hasPermission('view_audit') || isSuperAdmin();
-      allow create: if (hasPermission('manage_custody') || isSuperAdmin())
+      allow get: if isValidId(transferId) && isMasterAdmin();
+      allow list: if isMasterAdmin();
+      allow create: if isMasterAdmin()
         && isValidId(transferId) && incoming().id == transferId
         && incoming().requestedByUid == request.auth.uid
         && incoming().createdAt == request.time
         && isValidCustodyTransfer(incoming());
-      allow update: if (hasPermission('manage_custody') || isSuperAdmin())
+      allow update: if isMasterAdmin()
         && isValidId(transferId) && incoming().id == existing().id
         && incoming().createdAt == existing().createdAt
         && isValidCustodyTransfer(incoming());

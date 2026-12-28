@@ -176,7 +176,7 @@ export const AdminBitgoPanel: React.FC<AdminBitgoPanelProps> = ({
   onRunTest,
   onToggleEnabled,
 }) => {
-  const { user, pushToast } = useApp();
+  const { user, isSuperAdmin, pushToast } = useApp();
   const [loading, setLoading] = useState(false);
   const [report, setReport] = useState<BitgoPrimaryReportDto | null>(null);
   const [fetchError, setFetchError] = useState('');
@@ -186,7 +186,7 @@ export const AdminBitgoPanel: React.FC<AdminBitgoPanelProps> = ({
   const realPolicyWebhookUrl = `${origin}/api/custody/webhooks/bitgo-policy`;
 
   const loadStatus = useCallback(async () => {
-    if (!user) return;
+    if (!user || !isSuperAdmin) return;
     setLoading(true);
     setFetchError('');
     try {
@@ -206,11 +206,22 @@ export const AdminBitgoPanel: React.FC<AdminBitgoPanelProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [user, integration.environment]);
+  }, [user, isSuperAdmin, integration.environment]);
 
   useEffect(() => {
+    if (!isSuperAdmin) return;
     void loadStatus();
-  }, [loadStatus]);
+  }, [isSuperAdmin, loadStatus]);
+
+  if (!isSuperAdmin) {
+    return (
+      <div className="rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-8 text-center">
+        <p className="text-sm font-semibold text-[#0A192F] dark:text-white">
+          Acesso restrito exclusivamente ao Master Admin autorizado.
+        </p>
+      </div>
+    );
+  }
 
   const handleTest = async () => {
     await onRunTest();

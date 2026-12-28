@@ -2,6 +2,7 @@ import {
   CustodyEnvironment,
 } from './types.js';
 import { markAndCheckWebhookReplay } from './security.js';
+import { resolveUnifiedBitgoWalletId } from './walletResolver.js';
 
 const BITGO_TEST_BASE_V2 = 'https://app.bitgo-test.com/api/v2';
 const BITGO_PROD_BASE_V2 = 'https://app.bitgo.com/api/v2';
@@ -433,16 +434,15 @@ export async function inspectBitgoSolanaIntegration(
   const tokenExpiresAt = sessionRes.data?.session?.expires || null;
   const withdrawalPermissionGranted = tokenScopes.includes('wallet_spend_all') || tokenScopes.includes('wallet_spend');
 
-  // 2) Resolve existing Solana wallet ID strictly from server env OR automatic read-only discovery on BitGo
-  let targetWalletId = process.env.BITGO_WALLET_ID_USDT_SPL?.trim() || '';
-  let source: 'env_pair' | 'env_base_chain' | 'auto_discovered' | 'none' = targetWalletId ? 'env_pair' : 'none';
-  if (!targetWalletId) {
-    const fallbackSolId = process.env.BITGO_WALLET_ID_SOL_SPL?.trim() || '';
-    if (fallbackSolId) {
-      targetWalletId = fallbackSolId;
-      source = 'env_base_chain';
-    }
-  }
+  // 2) Resolve existing Solana wallet ID strictly via unified resolver (matches bitgoAdapter derivation 1:1)
+  const unifiedSol = resolveUnifiedBitgoWalletId({ asset: 'USDC', networkCode: 'SPL', env: process.env });
+  let targetWalletId = unifiedSol.walletId;
+  let source: 'env_pair' | 'env_base_chain' | 'auto_discovered' | 'none' =
+    unifiedSol.source === 'env_pair'
+      ? 'env_pair'
+      : unifiedSol.source === 'env_base_chain' || unifiedSol.source === 'env_alias'
+        ? 'env_base_chain'
+        : 'none';
 
   if (!targetWalletId) {
     const listQuery = new URLSearchParams({ limit: '25', allTokens: 'true' });

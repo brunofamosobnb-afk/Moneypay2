@@ -731,7 +731,7 @@ export const AdminView: React.FC<{ onBack?: () => void }> = ({ onBack }) => {
     [auditLogs],
   );
 
-  if (!isAdmin) {
+  if (!user || !user.emailVerified || !isAdmin) {
     return (
       <div className="rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-10 text-center">
         <ShieldAlert className="w-8 h-8 mx-auto text-amber-600" />
@@ -785,12 +785,12 @@ export const AdminView: React.FC<{ onBack?: () => void }> = ({ onBack }) => {
     {
       id: 'integrations',
       label: 'Integrações',
-      allowed: isSuperAdmin || hasPermission('manage_integrations') || hasPermission('view_audit'),
+      allowed: isSuperAdmin,
     },
     {
       id: 'custody',
       label: 'Custódia & Ledger',
-      allowed: isSuperAdmin || hasPermission('manage_custody') || hasPermission('view_ledger'),
+      allowed: isSuperAdmin,
     },
     {
       id: 'refunds',

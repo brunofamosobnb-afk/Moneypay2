@@ -145,7 +145,7 @@ export const AdminWalletsTab: React.FC = () => {
   const [discoveryResult, setDiscoveryResult] = useState<DiscoveryResponseUI | null>(null);
 
   const runBitgoWalletDiscovery = async () => {
-    if (!user) return;
+    if (!user || !isSuperAdmin) return;
     setDiscoveryLoading(true);
     try {
       const token = await user.getIdToken();
@@ -174,7 +174,7 @@ export const AdminWalletsTab: React.FC = () => {
   };
 
   const runBitgoDiagnostic = async (w: BlockchainWalletRecord) => {
-    if (!user) return;
+    if (!user || !isSuperAdmin) return;
     setDiagBusyId(w.id);
     try {
       const token = await user.getIdToken();
@@ -314,15 +314,17 @@ export const AdminWalletsTab: React.FC = () => {
         </div>
         {canManage && (
           <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              disabled={discoveryLoading}
-              onClick={() => void runBitgoWalletDiscovery()}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-sky-300 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/30 text-sky-800 dark:text-sky-300 text-xs font-semibold hover:bg-sky-100 disabled:opacity-50"
-            >
-              {discoveryLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />}
-              Descobrir carteiras BitGo
-            </button>
+            {isSuperAdmin && (
+              <button
+                type="button"
+                disabled={discoveryLoading}
+                onClick={() => void runBitgoWalletDiscovery()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-sky-300 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/30 text-sky-800 dark:text-sky-300 text-xs font-semibold hover:bg-sky-100 disabled:opacity-50"
+              >
+                {discoveryLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />}
+                Descobrir carteiras BitGo
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setShowNewForm((v) => !v)}
@@ -335,8 +337,8 @@ export const AdminWalletsTab: React.FC = () => {
         )}
       </div>
 
-      {/* Automatic BitGo Sandbox Wallet Discovery Results (Read-Only) */}
-      {discoveryResult && (
+      {/* Automatic BitGo Sandbox Wallet Discovery Results (Master Admin Only) */}
+      {isSuperAdmin && discoveryResult && (
         <div className="rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 p-5 space-y-3 text-xs">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
@@ -474,7 +476,7 @@ export const AdminWalletsTab: React.FC = () => {
             </button>
           ))}
         </div>
-        {canManage && (
+        {isSuperAdmin && (
           <div className="flex items-center gap-2 text-xs">
             <span className="text-slate-500">Ambiente consulta BitGo:</span>
             <select
@@ -532,19 +534,21 @@ export const AdminWalletsTab: React.FC = () => {
 
                 {canManage && (
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      disabled={diagBusyId === w.id}
-                      onClick={() => void runBitgoDiagnostic(w)}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-sky-300 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/30 text-sky-800 dark:text-sky-300 font-semibold hover:bg-sky-100 dark:hover:bg-sky-950/60 disabled:opacity-50"
-                    >
-                      {diagBusyId === w.id ? (
-                        <Loader2 className="w-3 h-3 animate-spin" />
-                      ) : (
-                        <Activity className="w-3 h-3" />
-                      )}
-                      Consultar BitGo
-                    </button>
+                    {isSuperAdmin && (
+                      <button
+                        type="button"
+                        disabled={diagBusyId === w.id}
+                        onClick={() => void runBitgoDiagnostic(w)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-sky-300 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/30 text-sky-800 dark:text-sky-300 font-semibold hover:bg-sky-100 dark:hover:bg-sky-950/60 disabled:opacity-50"
+                      >
+                        {diagBusyId === w.id ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Activity className="w-3 h-3" />
+                        )}
+                        Consultar BitGo
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => setEditingId(isEditing ? null : w.id)}
@@ -578,7 +582,7 @@ export const AdminWalletsTab: React.FC = () => {
                 )}
               </div>
 
-              {diagResults[w.id] && (
+              {isSuperAdmin && diagResults[w.id] && (
                 <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
                   <div
                     className={`rounded-lg border p-3 flex flex-wrap items-start justify-between gap-2 ${

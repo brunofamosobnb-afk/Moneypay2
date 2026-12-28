@@ -5,15 +5,20 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   buildSignedMoonPayWidgetUrl,
+  evaluateMoonPayNetworkCompatibility,
   extractAuthorizedMoonPayWallets,
+  findMoonPayAlternativeOptions,
   normalizeMoonPayOrder,
+  parseMoonPayCurrencyCode,
   reconcileMoonPayOrders,
+  resolveMoonPayCurrencyCode,
   settleMoonPayOrder,
   validateMoonPayConfig,
   verifyMoonPaySignUrlRequest,
   verifyMoonPayWebhookSignature,
   type AuthorizedMoonPayWallets,
   type MoonPayApiClient,
+  type MoonPayCurrencyDescriptor,
   type MoonPayDbAdapter,
   type MoonPayDbDocRef,
   type MoonPayDbQuery,
@@ -181,7 +186,22 @@ const TEST_WALLETS: AuthorizedMoonPayWallets = {
   polygon: '0x1111111111111111111111111111111111111111',
   bsc: '0x2222222222222222222222222222222222222222',
   tron: 'TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE',
+  ethereum: '0x3333333333333333333333333333333333333333',
+  solana: '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU',
 };
+
+// Mirrors exact response observed from GET https://api.moonpay.com/v3/currencies (HTTP 200)
+const LIVE_MATCHED_CURRENCIES: MoonPayCurrencyDescriptor[] = [
+  { code: 'usdt_polygon', type: 'crypto', name: 'Tether', isSuspended: false, supportsLiveMode: true, supportsTestMode: false, minBuyAmount: 5.01, maxBuyAmount: 30000 },
+  { code: 'usdt_bsc', type: 'crypto', name: 'Tether', isSuspended: false, supportsLiveMode: true, supportsTestMode: false, minBuyAmount: 5.01, maxBuyAmount: 30000 },
+  { code: 'usdt_trx', type: 'crypto', name: 'Tether', isSuspended: false, supportsLiveMode: true, supportsTestMode: false, minBuyAmount: 5.01, maxBuyAmount: 30000 },
+  { code: 'usdt', type: 'crypto', name: 'Tether', isSuspended: false, supportsLiveMode: true, supportsTestMode: false, minBuyAmount: 5.01, maxBuyAmount: 30000 },
+  { code: 'usdt_sol', type: 'crypto', name: 'Tether', isSuspended: false, supportsLiveMode: true, supportsTestMode: false, minBuyAmount: 5.01, maxBuyAmount: undefined },
+  { code: 'usdc_polygon', type: 'crypto', name: 'USD Coin', isSuspended: false, supportsLiveMode: true, supportsTestMode: false, minBuyAmount: 5.01, maxBuyAmount: 30000 },
+  { code: 'usdc_polygon_bridged', type: 'crypto', name: 'USDC.e Coin (Polygon, Bridged)', isSuspended: true, supportsLiveMode: false, supportsTestMode: false, maxBuyAmount: 30000 },
+  { code: 'usdc', type: 'crypto', name: 'USD Coin', isSuspended: false, supportsLiveMode: true, supportsTestMode: true, minBuyAmount: 5.01, maxBuyAmount: 30000 },
+  { code: 'usdc_sol', type: 'crypto', name: 'USD Coin', isSuspended: false, supportsLiveMode: true, supportsTestMode: true, minBuyAmount: 5.01, maxBuyAmount: 30000 },
+];
 
 const TEST_SANDBOX_ENV = {
   VITE_MOONPAY_ENV: 'SANDBOX',
@@ -243,6 +263,8 @@ function makeDbWithUser(opts?: { quarantineEnabled?: boolean; thresholdUsd?: num
       polygon: TEST_WALLETS.polygon,
       bsc: TEST_WALLETS.bsc,
       trc20: TEST_WALLETS.tron,
+      ethereum: TEST_WALLETS.ethereum,
+      solana: TEST_WALLETS.solana,
     },
   });
   return mem;
@@ -293,6 +315,8 @@ describe('MoonPay STAGING Forensic Audit & Reimplementation Suite', () => {
     assert.equal(emptyWallets.polygon, '');
     assert.equal(emptyWallets.bsc, '');
     assert.equal(emptyWallets.tron, '');
+    assert.equal(emptyWallets.ethereum, '');
+    assert.equal(emptyWallets.solana, '');
 
     const coreSrc = fs.readFileSync(path.join(process.cwd(), 'api/_lib/moonpayCore.ts'), 'utf8');
     const serverSrc = fs.readFileSync(path.join(process.cwd(), 'server.ts'), 'utf8');
@@ -461,21 +485,54 @@ describe('MoonPay STAGING Forensic Audit & Reimplementation Suite', () => {
     assert.equal(ledgerUsdt?.debitAccount, 'provider:moonpay');
     assert.equal(ledgerUsdt?.creditAccount, 'user:uid_alice:available:USDT');
 
-    const resUsdc = await settleMoonPayOrder(ctx, {
+    const resUsdcEth = await settleMoonPayOrder(ctx, {
       order: makeOrder({
-        id: 'mp_usdc_ok',
-        currencyCode: 'usdc_bsc',
-        walletAddress: TEST_WALLETS.bsc,
+        id: 'mp_usdc_eth_ok',
+        currencyCode: 'usdc',
+        walletAddress: TEST_WALLETS.ethereum,
         quoteCurrencyAmount: 25,
+        cryptoTransactionId: '0x22223333444455556666777788889999aaaabbbbccccddddeeeeffff00001111',
       }),
       source: 'confirm_order',
       requireOwnerUid: 'uid_alice',
     });
-    assert.equal(resUsdc.ok, true);
-    assert.equal(resUsdc.credited, true);
+    assert.equal(resUsdcEth.ok, true);
+    assert.equal(resUsdcEth.credited, true);
+    assert.equal(resUsdcEth.networkCode, 'ERC20');
     assert.equal(mem.getDocData('users', 'uid_alice')?.balanceUsdc, 25);
+
+    const resUsdcSol = await settleMoonPayOrder(ctx, {
+      order: makeOrder({
+        id: 'mp_usdc_sol_ok',
+        currencyCode: 'usdc_sol',
+        walletAddress: TEST_WALLETS.solana,
+        quoteCurrencyAmount: 15,
+        cryptoTransactionId: '4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM',
+      }),
+      source: 'confirm_order',
+      requireOwnerUid: 'uid_alice',
+    });
+    assert.equal(resUsdcSol.ok, true);
+    assert.equal(resUsdcSol.credited, true);
+    assert.equal(resUsdcSol.networkCode, 'SPL');
+    assert.equal(mem.getDocData('users', 'uid_alice')?.balanceUsdc, 40);
     assert.equal(mem.getDocData('users', 'uid_alice')?.balanceUsdt, 52.4);
-    assert.equal(mem.getDocData('notifications', 'notif_mp_mp_usdc_ok_completed')?.ownerId, 'uid_alice');
+    assert.equal(mem.getDocData('notifications', 'notif_mp_mp_usdc_eth_ok_completed')?.ownerId, 'uid_alice');
+    assert.equal(mem.getDocData('notifications', 'notif_mp_mp_usdc_sol_ok_completed')?.ownerId, 'uid_alice');
+
+    // usdc_bsc does NOT exist in MoonPay's official /v3/currencies response and must be rejected
+    const resUsdcBsc = await settleMoonPayOrder(ctx, {
+      order: makeOrder({
+        id: 'mp_usdc_bsc_invalid',
+        currencyCode: 'usdc_bsc',
+        walletAddress: TEST_WALLETS.bsc,
+        quoteCurrencyAmount: 10,
+      }),
+      source: 'webhook',
+    });
+    assert.equal(resUsdcBsc.ok, false);
+    assert.equal(resUsdcBsc.credited, false);
+    assert.equal(resUsdcBsc.validationErrorCode, 'UNSUPPORTED_CURRENCY_CODE');
   });
 
   it('6. completed SEM cryptoTransactionId on-chain é bloqueado em processing (sem crédito)', async () => {
@@ -792,5 +849,153 @@ describe('MoonPay STAGING Forensic Audit & Reimplementation Suite', () => {
     assert.deepEqual(settleReport.autoSettledOrderIds, ['mp_paid_missing_001']);
     assert.equal(mem.getDocData('users', 'uid_alice')?.balanceUsdt, 60);
     assert.equal(mem.getDocData('ledgerEntries', 'moonpay_mp_paid_missing_001')?.amount, 60);
+  });
+
+  it('15. Sandbox /v3/currencies real: nenhum USDT (incluindo usdt_polygon) está habilitado em SANDBOX; usdc_bsc não existe', () => {
+    assert.equal(resolveMoonPayCurrencyCode('USDC', 'bsc'), null);
+    assert.equal(parseMoonPayCurrencyCode('usdc_bsc'), null);
+    assert.equal(resolveMoonPayCurrencyCode('USDT', 'polygon'), 'usdt_polygon');
+    assert.equal(resolveMoonPayCurrencyCode('USDC', 'ethereum'), 'usdc');
+    assert.equal(resolveMoonPayCurrencyCode('USDC', 'solana'), 'usdc_sol');
+
+    const usdtCompat = evaluateMoonPayNetworkCompatibility({
+      asset: 'USDT',
+      environment: 'SANDBOX',
+      isProduction: false,
+      currenciesOk: true,
+      currencies: LIVE_MATCHED_CURRENCIES,
+      wallets: TEST_WALLETS,
+    });
+    assert.equal(usdtCompat.supportedNetworks.length, 0);
+    assert.equal(usdtCompat.unavailableNetworks.length, 5);
+    for (const entry of usdtCompat.unavailableNetworks) {
+      assert.equal(entry.reasonCode, 'sandbox_unsupported');
+      assert.equal(entry.providerEnabled, false);
+    }
+    const poly = usdtCompat.unavailableNetworks.find((n) => n.network === 'polygon');
+    assert.equal(poly?.currencyCode, 'usdt_polygon');
+    assert.ok(poly?.reason?.includes('supportsTestMode: false'));
+
+    const alts = findMoonPayAlternativeOptions({
+      isProduction: false,
+      currenciesOk: true,
+      currencies: LIVE_MATCHED_CURRENCIES,
+      wallets: TEST_WALLETS,
+    });
+    assert.deepEqual(
+      alts.map((a) => `${a.asset}:${a.network}:${a.currencyCode}`),
+      ['USDC:ethereum:usdc', 'USDC:solana:usdc_sol'],
+    );
+  });
+
+  it('16. Sandbox USDC: apenas Ethereum (usdc) e Solana (usdc_sol) ficam ativos e geram checkout assinado válido', () => {
+    const usdcCompat = evaluateMoonPayNetworkCompatibility({
+      asset: 'USDC',
+      environment: 'SANDBOX',
+      isProduction: false,
+      currenciesOk: true,
+      currencies: LIVE_MATCHED_CURRENCIES,
+      wallets: TEST_WALLETS,
+    });
+    assert.deepEqual(
+      usdcCompat.supportedNetworks.map((n) => `${n.network}:${n.currencyCode}`),
+      ['ethereum:usdc', 'solana:usdc_sol'],
+    );
+    assert.deepEqual(
+      usdcCompat.unavailableNetworks.map((n) => `${n.network}:${n.currencyCode}:${n.reasonCode}`),
+      ['polygon:usdc_polygon:sandbox_unsupported'],
+    );
+
+    const cfg = validateMoonPayConfig(TEST_SANDBOX_ENV).config!;
+    for (const item of usdcCompat.supportedNetworks) {
+      const built = buildSignedMoonPayWidgetUrl({
+        config: cfg,
+        currencyCode: item.currencyCode,
+        baseCurrencyCode: 'EUR',
+        baseCurrencyAmount: 50,
+        walletAddress: TEST_WALLETS[item.network],
+        externalCustomerId: 'uid_alice',
+        externalTransactionId: `mp_sandbox_${item.network}`,
+      });
+      const parsed = new URL(built.url);
+      assert.equal(parsed.origin, 'https://buy-sandbox.moonpay.com');
+      assert.equal(parsed.searchParams.get('currencyCode'), item.currencyCode);
+      assert.equal(parsed.searchParams.get('walletAddress'), TEST_WALLETS[item.network]);
+      assert.equal(parsed.searchParams.get('showWalletAddressForm'), 'false');
+      assert.ok(parsed.searchParams.get('signature'));
+    }
+  });
+
+  it('17. Fail-closed: erro em /v3/currencies, carteira ausente e Base58 case-sensitive na Solana', async () => {
+    const apiDown = evaluateMoonPayNetworkCompatibility({
+      asset: 'USDC',
+      environment: 'SANDBOX',
+      isProduction: false,
+      currenciesOk: false,
+      currenciesError: 'HTTP 503',
+      wallets: TEST_WALLETS,
+    });
+    assert.equal(apiDown.supportedNetworks.length, 0);
+    assert.ok(apiDown.unavailableNetworks.every((n) => n.reasonCode === 'provider_unavailable'));
+
+    const missingEthSolWallets: AuthorizedMoonPayWallets = {
+      ...TEST_WALLETS,
+      ethereum: '',
+      solana: '',
+    };
+    const noWallets = evaluateMoonPayNetworkCompatibility({
+      asset: 'USDC',
+      environment: 'SANDBOX',
+      isProduction: false,
+      currenciesOk: true,
+      currencies: LIVE_MATCHED_CURRENCIES,
+      wallets: missingEthSolWallets,
+    });
+    assert.equal(noWallets.supportedNetworks.length, 0);
+    assert.equal(
+      noWallets.unavailableNetworks.find((n) => n.network === 'ethereum')?.reasonCode,
+      'wallet_not_configured',
+    );
+    assert.equal(
+      noWallets.unavailableNetworks.find((n) => n.network === 'solana')?.reasonCode,
+      'wallet_not_configured',
+    );
+
+    const mem = makeDbWithUser();
+    const badCaseSol = await settleMoonPayOrder(
+      {
+        db: mem.asAdapter(),
+        fieldValue: mem.fieldValue,
+        timestampFromMillis: mem.timestampFromMillis,
+        isProduction: false,
+      },
+      {
+        order: makeOrder({
+          id: 'mp_sol_bad_case',
+          currencyCode: 'usdc_sol',
+          walletAddress: TEST_WALLETS.solana.toLowerCase(),
+          quoteCurrencyAmount: 10,
+        }),
+        source: 'webhook',
+      },
+    );
+    assert.equal(badCaseSol.ok, false);
+    assert.equal(badCaseSol.validationErrorCode, 'DESTINATION_WALLET_MISMATCH');
+  });
+
+  it('18. Produção: usdt_polygon e demais redes USDT com supportsLiveMode=true permanecem habilitadas com carteira válida', () => {
+    const prodUsdt = evaluateMoonPayNetworkCompatibility({
+      asset: 'USDT',
+      environment: 'PRODUCTION',
+      isProduction: true,
+      currenciesOk: true,
+      currencies: LIVE_MATCHED_CURRENCIES,
+      wallets: TEST_WALLETS,
+    });
+    assert.equal(prodUsdt.unavailableNetworks.length, 0);
+    assert.deepEqual(
+      prodUsdt.supportedNetworks.map((n) => n.currencyCode),
+      ['usdt_polygon', 'usdt_bsc', 'usdt_trx', 'usdt', 'usdt_sol'],
+    );
   });
 });

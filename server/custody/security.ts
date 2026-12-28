@@ -127,6 +127,12 @@ export interface VerifiedFirebaseUser {
   email: string;
   emailVerified: boolean;
   projectId?: string;
+  claims?: {
+    admin?: boolean;
+    superAdmin?: boolean;
+    masterAdmin?: boolean;
+    role?: string;
+  };
 }
 
 let cachedCerts: Record<string, string> | null = null;
@@ -181,6 +187,10 @@ export async function verifyFirebaseBearerToken(
       iat?: number;
       email?: string;
       email_verified?: boolean;
+      admin?: unknown;
+      superAdmin?: unknown;
+      masterAdmin?: unknown;
+      role?: unknown;
     };
 
     const nowSec = Math.floor(Date.now() / 1000);
@@ -201,6 +211,12 @@ export async function verifyFirebaseBearerToken(
       email: payload.email || '',
       emailVerified: Boolean(payload.email_verified),
       projectId: payload.aud,
+      claims: {
+        admin: payload.admin === true,
+        superAdmin: payload.superAdmin === true,
+        masterAdmin: payload.masterAdmin === true,
+        role: typeof payload.role === 'string' ? payload.role.trim().toLowerCase().slice(0, 40) : undefined,
+      },
     };
   } catch {
     return null;

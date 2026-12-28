@@ -55,8 +55,8 @@ interface CryptoSelfTestReport {
 }
 
 export const AdminWebhookKeysPanel: React.FC = () => {
-  const { user, isSuperAdmin, hasPermission } = useApp();
-  const canManage = isSuperAdmin || hasPermission('manage_custody') || hasPermission('manage_integrations');
+  const { user, isSuperAdmin } = useApp();
+  const canManage = isSuperAdmin;
 
   const [loading, setLoading] = useState(false);
   const [status, setStatus] = useState<WebhookKeyStatusResponse | null>(null);
@@ -68,6 +68,10 @@ export const AdminWebhookKeysPanel: React.FC = () => {
   const [newRotateKeyId, setNewRotateKeyId] = useState('');
   const [confirmReplacementId, setConfirmReplacementId] = useState('');
 
+  if (!isSuperAdmin) {
+    return null;
+  }
+
   const authHeaders = async () => {
     if (!user) throw new Error('Sessão não iniciada.');
     const token = await user.getIdToken();
@@ -78,6 +82,7 @@ export const AdminWebhookKeysPanel: React.FC = () => {
   };
 
   const handleLoadStatus = async () => {
+    if (!isSuperAdmin) return;
     setLoading(true);
     setFeedback(null);
     try {

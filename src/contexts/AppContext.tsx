@@ -865,20 +865,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         // default fallback
       }
       try {
-        const intSnap = await getDocs(query(collection(db, 'integrations'), limit(30)));
-        if (active && !intSnap.empty) {
-          const remote = intSnap.docs.map((d) => d.data() as IntegrationRecord);
-          const merged = DEFAULT_INTEGRATIONS.map((def) => {
-            const match = remote.find((r) => r.id === def.id);
-            return match ? { ...def, ...match } : def;
-          });
-          setIntegrations(merged);
-        }
-      } catch {
-        // default fallback
-      }
-      try {
-        const bwSnap = await getDocs(query(collection(db, 'blockchainWallets'), limit(60)));
+        const bwSnap = await getDocs(
+          query(collection(db, 'blockchainWallets'), where('enabled', '==', true), limit(60)),
+        );
         if (active && !bwSnap.empty) {
           const remote = bwSnap.docs.map((d) => d.data() as BlockchainWalletRecord);
           const mergedMap = new Map<string, BlockchainWalletRecord>();
@@ -939,6 +928,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return;
       }
 
+      // Reset RBAC state immediately before authoritative backend validation (fail-closed on account switch).
+      setIsSuperAdmin(false);
+      setIsActiveStaff(false);
+      setStaffRole(null);
+      setStaffPermissions([]);
+
       let resolvedIsMasterAdmin = false;
       if (firebaseUser.emailVerified) {
         try {
@@ -979,36 +974,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               setStaffPermissions([]);
             }
           } else {
-            // Fallback read-only check against protected admins/{uid} (never grants Master Admin via email).
-            const adminDoc = await getDoc(doc(db, 'admins', firebaseUser.uid));
-            if (adminDoc.exists()) {
-              const data = adminDoc.data() as AdminMemberRecord & { status?: string };
-              const statusLower = String(data.status || '').toLowerCase();
-              const active =
-                data.active !== false &&
-                !['disabled', 'blocked', 'suspended', 'revoked', 'inactive'].includes(statusLower);
-              const role: StaffRole =
-                data.role === 'finance_manager' ||
-                data.role === 'support_agent' ||
-                data.role === 'auditor' ||
-                data.role === 'kyc_verifier'
-                  ? data.role
-                  : 'admin';
-              const perms = (
-                Array.isArray(data.permissions) && data.permissions.length > 0
-                  ? data.permissions
-                  : STAFF_ROLES.find((r) => r.id === role)?.defaultPermissions || []
-              ).filter((p) => p !== 'manage_staff');
-              setIsSuperAdmin(false);
-              setIsActiveStaff(active);
-              setStaffRole(active ? role : null);
-              setStaffPermissions(active ? perms : []);
-            } else {
-              setIsSuperAdmin(false);
-              setIsActiveStaff(false);
-              setStaffRole(null);
-              setStaffPermissions([]);
-            }
+            // Fail closed: backend must confirm any administrative or staff privilege.
+            setIsSuperAdmin(false);
+            setIsActiveStaff(false);
+            setStaffRole(null);
+            setStaffPermissions([]);
           }
         } catch {
           setIsSuperAdmin(false);
@@ -1016,11 +986,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setStaffRole(null);
           setStaffPermissions([]);
         }
-      } else {
-        setIsSuperAdmin(false);
-        setIsActiveStaff(false);
-        setStaffRole(null);
-        setStaffPermissions([]);
       }
       const bootstrapped = resolvedIsMasterAdmin;
 
@@ -1738,9 +1703,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const canTreasury = hasPermission('view_reports') || isSuperAdmin;
     const canAudit = hasPermission('view_audit') || isSuperAdmin;
     const canStaff = hasPermission('manage_staff') || isSuperAdmin;
-    const canIntegrations = hasPermission('manage_integrations') || hasPermission('view_audit') || isSuperAdmin;
+    const canIntegrations = isSuperAdmin;
     const canWallets = hasPermission('manage_wallets') || hasPermission('manage_deposits') || hasPermission('manage_rates') || isSuperAdmin;
-    const canCustody = hasPermission('manage_custody') || hasPermission('view_ledger') || hasPermission('view_audit') || isSuperAdmin;
+    const canCustody = isSuperAdmin;
     const canLedger = hasPermission('view_ledger') || hasPermission('view_reports') || hasPermission('view_audit') || isSuperAdmin;
 
     const [

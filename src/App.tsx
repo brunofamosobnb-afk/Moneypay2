@@ -31,7 +31,7 @@ import { ReferralsView } from './components/views/ReferralsView';
 import { NotificationsView } from './components/views/NotificationsView';
 
 function AppShell() {
-  const { authReady, user, toasts, dismissToast, t } = useApp();
+  const { authReady, user, isAdmin, toasts, dismissToast, t } = useApp();
   const [activeView, setActiveView] = useState<AppView>('overview');
   const [viewHistory, setViewHistory] = useState<AppView[]>([]);
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -40,23 +40,39 @@ function AppShell() {
     typeof window !== 'undefined' ? resolveLegalDocFromPath(window.location.pathname) : null,
   );
 
-  const navigateTo = useCallback((nextView: AppView) => {
-    setActiveView((prev) => {
-      if (prev === nextView) return prev;
-      setViewHistory((hist) => [...hist.slice(-15), prev]);
-      return nextView;
-    });
-    if (typeof window !== 'undefined') {
-      window.scrollTo({ top: 0 });
+  // Immediately kick unauthorized users out of admin view (e.g. account switch, sign-out, or revoked permissions).
+  useEffect(() => {
+    if (!user || !user.emailVerified || !isAdmin) {
+      setActiveView((prev) => (prev === 'admin' ? 'overview' : prev));
+      setViewHistory((hist) => hist.filter((v) => v !== 'admin'));
     }
-  }, []);
+  }, [user, isAdmin]);
+
+  const navigateTo = useCallback(
+    (nextView: AppView) => {
+      if (nextView === 'admin' && !isAdmin) {
+        setActiveView('overview');
+        return;
+      }
+      setActiveView((prev) => {
+        if (prev === nextView) return prev;
+        setViewHistory((hist) => [...hist.slice(-15), prev]);
+        return nextView;
+      });
+      if (typeof window !== 'undefined') {
+        window.scrollTo({ top: 0 });
+      }
+    },
+    [isAdmin],
+  );
 
   const goBack = useCallback(() => {
     setViewHistory((hist) => {
       if (hist.length > 0) {
-        const target = hist[hist.length - 1];
+        const safeHist = isAdmin ? hist : hist.filter((v) => v !== 'admin');
+        const target = safeHist[safeHist.length - 1] || 'overview';
         setActiveView(target);
-        return hist.slice(0, -1);
+        return safeHist.slice(0, -1);
       }
       setActiveView('overview');
       return [];
@@ -64,7 +80,7 @@ function AppShell() {
     if (typeof window !== 'undefined') {
       window.scrollTo({ top: 0 });
     }
-  }, []);
+  }, [isAdmin]);
 
   useEffect(() => {
     const onPopState = () => {
@@ -149,12 +165,14 @@ function AppShell() {
         </div>
       ) : (
         <DashboardLayout
-          activeView={activeView}
+          activeView={activeView === 'admin' && !isAdmin ? 'overview' : activeView}
           onSelectView={navigateTo}
           onBack={goBack}
           canGoBack={activeView !== 'overview' || viewHistory.length > 0}
         >
-          {activeView === 'overview' && <OverviewView onNavigate={navigateTo} />}
+          {(activeView === 'overview' || (activeView === 'admin' && !isAdmin)) && (
+            <OverviewView onNavigate={navigateTo} />
+          )}
           {activeView === 'pay' && <PayView onBack={goBack} />}
           {activeView === 'p2p' && <P2PMarketView onBack={goBack} />}
           {activeView === 'lifestyle' && <LifestyleView onBack={goBack} />}
@@ -170,7 +188,7 @@ function AppShell() {
           {activeView === 'security' && <AccountSecurityView onNavigate={navigateTo} onBack={goBack} />}
           {activeView === 'notifications' && <NotificationsView onNavigate={navigateTo} onBack={goBack} />}
           {activeView === 'support' && <SupportView onBack={goBack} />}
-          {activeView === 'admin' && <AdminView onBack={goBack} />}
+          {activeView === 'admin' && isAdmin && <AdminView onBack={goBack} />}
         </DashboardLayout>
       )}
 

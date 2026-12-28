@@ -41,7 +41,7 @@ type ReceiveAsset = 'USDT' | 'USDC' | 'BTC';
 type PaymentMethodType = 'card' | 'moonpay' | 'crypto' | 'bank';
 type CardEntryPreference = 'credit_debit_card' | 'apple_pay' | 'sepa_bank_transfer';
 type TransakEvmNetwork = 'polygon' | 'bsc';
-type MoonPayNetworkChoice = 'polygon' | 'bsc' | 'tron';
+type MoonPayNetworkChoice = 'polygon' | 'bsc' | 'tron' | 'ethereum' | 'solana';
 
 interface MoonPayNetworkOption {
   network: MoonPayNetworkChoice;
@@ -50,9 +50,39 @@ interface MoonPayNetworkOption {
   currencyCode: string;
   walletConfigured: boolean;
   providerEnabled: boolean;
+  supportsTestMode?: boolean;
+  supportsLiveMode?: boolean;
+  isSuspended?: boolean;
+  minBuyAmount?: number;
+  maxBuyAmount?: number;
+  reasonCode?:
+    | 'provider_unavailable'
+    | 'not_listed'
+    | 'suspended'
+    | 'sandbox_unsupported'
+    | 'live_unsupported'
+    | 'wallet_not_configured';
+  reason?: string;
+}
+
+interface MoonPayAlternativeOption {
+  asset: 'USDT' | 'USDC';
+  network: MoonPayNetworkChoice;
+  code: string;
+  label: string;
+  currencyCode: string;
+  walletConfigured: boolean;
   minBuyAmount?: number;
   maxBuyAmount?: number;
 }
+
+const MOONPAY_NET_BADGE: Record<MoonPayNetworkChoice, string> = {
+  polygon: 'POLYGON',
+  bsc: 'BEP20',
+  tron: 'TRC20',
+  ethereum: 'ERC20',
+  solana: 'SPL',
+};
 
 interface MoonPayLiveQuote {
   baseCurrencyCode: string;
@@ -210,11 +240,14 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
   const [moonpayWidgetUrl, setMoonpayWidgetUrl] = useState<string | null>(null);
   const [activeMoonPayExtId, setActiveMoonPayExtId] = useState<string | null>(null);
   const [confirmingMoonPayOrder, setConfirmingMoonPayOrder] = useState<boolean>(false);
+  const confirmingMoonPayRef = useRef<Set<string>>(new Set());
   const [moonpayError, setMoonpayError] = useState<string | null>(null);
-  const [moonpaySelectedNet, setMoonpaySelectedNet] = useState<MoonPayNetworkChoice>('polygon');
+  const [moonpaySelectedNet, setMoonpaySelectedNet] = useState<MoonPayNetworkChoice | null>(null);
   const [moonpayPaymentMethod, setMoonpayPaymentMethod] =
     useState<CardEntryPreference>('credit_debit_card');
   const [moonpayLiveNetworks, setMoonpayLiveNetworks] = useState<MoonPayNetworkOption[]>([]);
+  const [moonpayUnavailableNetworks, setMoonpayUnavailableNetworks] = useState<MoonPayNetworkOption[]>([]);
+  const [moonpayAlternativeOptions, setMoonpayAlternativeOptions] = useState<MoonPayAlternativeOption[]>([]);
   const [moonpayAvailableMethods, setMoonpayAvailableMethods] = useState<CardEntryPreference[]>([]);
   const [moonpayLiveQuote, setMoonpayLiveQuote] = useState<MoonPayLiveQuote | null>(null);
   const [moonpayLiveChecked, setMoonpayLiveChecked] = useState<boolean>(false);
@@ -871,9 +904,27 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
     }
   };
 
+  // Reset MoonPay network selection whenever the target asset changes so we never carry over an incompatible network
+  useEffect(() => {
+    setMoonpaySelectedNet(null);
+    setMoonpayLiveQuote(null);
+    setMoonpayError(null);
+  }, [receiveAsset]);
+
   // Real-time read-only MoonPay options & quote check
   useEffect(() => {
     if (!user?.uid || selectedMethod !== 'moonpay') return;
+    if (receiveAsset === 'BTC') {
+      setMoonpayLiveNetworks([]);
+      setMoonpayUnavailableNetworks([]);
+      setMoonpayAlternativeOptions([]);
+      setMoonpayLiveQuote(null);
+      setMoonpayAvailableMethods([]);
+      setMoonpayProviderError(null);
+      setMoonpayLiveChecked(true);
+      setMoonpayLiveDiag({ currenciesHttpStatus: null, quoteHttpStatus: null, liveAvailable: false });
+      return;
+    }
     let cancelled = false;
     const timer = window.setTimeout(async () => {
       try {
@@ -892,11 +943,23 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
                 ? Number((numericPay * payToUsdRate).toFixed(2))
                 : Number(numericPay.toFixed(2)),
             asset: receiveAsset,
-            network: moonpaySelectedNet,
+            ...(moonpaySelectedNet ? { network: moonpaySelectedNet } : {}),
             paymentMethod: moonpayPaymentMethod,
           }),
         });
-        if (!resp.ok || cancelled) return;
+        if (!resp.ok || cancelled) {
+          if (!cancelled) {
+            setMoonpayLiveChecked(true);
+            setMoonpayLiveNetworks([]);
+            setMoonpayUnavailableNetworks([]);
+            setMoonpayAlternativeOptions([]);
+            setMoonpayLiveQuote(null);
+            setMoonpayAvailableMethods([]);
+            setMoonpayProviderError(`Não foi possível consultar a disponibilidade MoonPay (HTTP ${resp.status}).`);
+            setMoonpayLiveDiag({ currenciesHttpStatus: resp.status, quoteHttpStatus: null, liveAvailable: false });
+          }
+          return;
+        }
         const data = (await resp.json().catch(() => null)) as {
           environment?: 'SANDBOX' | 'PRODUCTION';
           configured?: boolean;
@@ -904,6 +967,8 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
           currenciesHttpStatus?: number | null;
           quoteHttpStatus?: number | null;
           supportedNetworks?: MoonPayNetworkOption[];
+          unavailableNetworks?: MoonPayNetworkOption[];
+          alternativeOptions?: MoonPayAlternativeOption[];
           selectedNetwork?: MoonPayNetworkChoice | null;
           availablePaymentMethods?: CardEntryPreference[];
           quote?: MoonPayLiveQuote | null;
@@ -916,9 +981,15 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
         }
         setMoonpayConfigured(Boolean(data.configured));
         const nets = Array.isArray(data.supportedNetworks) ? data.supportedNetworks : [];
+        const unavail = Array.isArray(data.unavailableNetworks) ? data.unavailableNetworks : [];
+        const alts = Array.isArray(data.alternativeOptions) ? data.alternativeOptions : [];
         setMoonpayLiveNetworks(nets);
+        setMoonpayUnavailableNetworks(unavail);
+        setMoonpayAlternativeOptions(alts);
         if (data.selectedNetwork && nets.some((n) => n.network === data.selectedNetwork)) {
           setMoonpaySelectedNet(data.selectedNetwork);
+        } else {
+          setMoonpaySelectedNet(null);
         }
         setMoonpayAvailableMethods(
           Array.isArray(data.availablePaymentMethods) ? data.availablePaymentMethods : [],
@@ -933,8 +1004,12 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
       } catch {
         if (!cancelled) {
           setMoonpayLiveChecked(true);
+          setMoonpayLiveNetworks([]);
+          setMoonpayUnavailableNetworks([]);
           setMoonpayLiveQuote(null);
-          setMoonpayLiveDiag(null);
+          setMoonpayAvailableMethods([]);
+          setMoonpayProviderError('Falha de rede ao consultar disponibilidade oficial na MoonPay.');
+          setMoonpayLiveDiag({ currenciesHttpStatus: null, quoteHttpStatus: null, liveAvailable: false });
         }
       }
     }, 450);
@@ -947,6 +1022,8 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
   const verifyMoonPayOrderOnServer = useCallback(
     async (externalTransactionId: string, opts?: { closeOnSettlement?: boolean; silentPending?: boolean }) => {
       if (!externalTransactionId || !user?.uid) return;
+      if (confirmingMoonPayRef.current.has(externalTransactionId)) return;
+      confirmingMoonPayRef.current.add(externalTransactionId);
       if (!opts?.silentPending) {
         setConfirmingMoonPayOrder(true);
         setMoonpayError(null);
@@ -1028,11 +1105,34 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
           pushToast({ type: 'error', title: 'Falha na validação MoonPay', description: msg });
         }
       } finally {
+        confirmingMoonPayRef.current.delete(externalTransactionId);
         if (!opts?.silentPending) setConfirmingMoonPayOrder(false);
       }
     },
     [user, pushToast],
   );
+
+  // Origin-checked postMessage trigger + periodic read-only server verification while MoonPay modal is open.
+  // Never trusts frontend payloads to credit balances; always queries MoonPay API via /api/moonpay/confirm-order.
+  useEffect(() => {
+    if (activeModal !== 'moonpay' || !activeMoonPayExtId || !user?.uid) return;
+    const extId = activeMoonPayExtId;
+
+    const handleMoonPayMessage = (event: MessageEvent) => {
+      if (!MOONPAY_WIDGET_ORIGINS.has(event.origin)) return;
+      void verifyMoonPayOrderOnServer(extId, { closeOnSettlement: true, silentPending: true });
+    };
+
+    window.addEventListener('message', handleMoonPayMessage);
+    const pollTimer = window.setInterval(() => {
+      void verifyMoonPayOrderOnServer(extId, { closeOnSettlement: true, silentPending: true });
+    }, 12000);
+
+    return () => {
+      window.removeEventListener('message', handleMoonPayMessage);
+      window.clearInterval(pollTimer);
+    };
+  }, [activeModal, activeMoonPayExtId, user?.uid, verifyMoonPayOrderOnServer]);
 
   const startMoonPayCheckout = async () => {
     if (moonpaySessionLoading) return;
@@ -1046,6 +1146,19 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
       const msg = 'A integração MoonPay desta conta está habilitada para USDT e USDC.';
       setMoonpayError(msg);
       pushToast({ type: 'warning', title: 'Ativo não habilitado', description: msg });
+      return;
+    }
+    if (
+      !moonpayConfigured ||
+      !moonpayLiveDiag?.liveAvailable ||
+      !moonpaySelectedNet ||
+      !moonpayLiveNetworks.some((n) => n.network === moonpaySelectedNet)
+    ) {
+      const msg =
+        moonpayProviderError ||
+        `Nenhuma rede compatível confirmada para ${receiveAsset} na MoonPay (${moonpayEnv}).`;
+      setMoonpayError(msg);
+      pushToast({ type: 'warning', title: 'Rede indisponível na MoonPay', description: msg });
       return;
     }
     const fiatCurrency = payCurrency === 'AOA' ? 'USD' : payCurrency;
@@ -1530,11 +1643,11 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
                 </p>
               ) : (
                 <>
-                  <div className="space-y-1.5">
+                  <div className="space-y-2">
                     <div className="flex items-center justify-between text-[10px] text-zinc-400">
                       <span className="uppercase font-semibold tracking-wider">Rede de liquidação (MoonPay)</span>
                       <span className="font-mono text-zinc-500">
-                        {moonpaySelectedNet === 'bsc' ? 'BEP20' : moonpaySelectedNet === 'tron' ? 'TRC20' : 'POLYGON'}
+                        {moonpaySelectedNet ? MOONPAY_NET_BADGE[moonpaySelectedNet] : '—'}
                       </span>
                     </div>
                     {moonpayLiveNetworks.length > 0 ? (
@@ -1543,7 +1656,10 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
                           <button
                             key={net.network}
                             type="button"
-                            onClick={() => setMoonpaySelectedNet(net.network)}
+                            onClick={() => {
+                              setMoonpaySelectedNet(net.network);
+                              setMoonpayError(null);
+                            }}
                             className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold border transition ${
                               moonpaySelectedNet === net.network
                                 ? 'bg-white text-black border-white'
@@ -1555,11 +1671,75 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
                         ))}
                       </div>
                     ) : (
-                      <p className="text-[11px] text-zinc-400">
-                        {moonpayLiveChecked
-                          ? moonpayProviderError || 'Nenhuma rede/carteira habilitada na MoonPay neste momento.'
-                          : 'A verificar redes e disponibilidade oficial na MoonPay...'}
-                      </p>
+                      <div className="rounded-xl bg-amber-950/25 border border-amber-500/30 px-3 py-2 space-y-2">
+                        <p className="text-[11px] text-amber-200 leading-relaxed">
+                          {moonpayLiveChecked
+                            ? moonpayProviderError || `Nenhuma rede disponível para ${receiveAsset} na MoonPay (${moonpayEnv}).`
+                            : 'A verificar redes e disponibilidade oficial na API da MoonPay...'}
+                        </p>
+                        {moonpayLiveChecked &&
+                          moonpayAlternativeOptions.some((a) => a.asset !== receiveAsset) && (
+                            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                              {Array.from(
+                                new Set(
+                                  moonpayAlternativeOptions
+                                    .filter((a) => a.asset !== receiveAsset)
+                                    .map((a) => a.asset),
+                                ),
+                              ).map((altAsset) => {
+                                const matching = moonpayAlternativeOptions.filter((a) => a.asset === altAsset);
+                                const hasWallet = matching.some((a) => a.walletConfigured);
+                                return (
+                                  <button
+                                    key={altAsset}
+                                    type="button"
+                                    onClick={() => {
+                                      setReceiveAsset(altAsset);
+                                      setMoonpayError(null);
+                                    }}
+                                    className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-white/10 hover:bg-white/20 text-white border border-white/20 transition"
+                                  >
+                                    Mudar para {altAsset} ({matching.map((m) => m.code).join(' / ')})
+                                    {hasWallet ? '' : ' · requer carteira'}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                      </div>
+                    )}
+
+                    {moonpayLiveChecked && moonpayUnavailableNetworks.length > 0 && (
+                      <div className="space-y-1 pt-1">
+                        <p className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold">
+                          Redes indisponíveis em {moonpayEnv}
+                        </p>
+                        <div className="space-y-1">
+                          {moonpayUnavailableNetworks.map((net) => (
+                            <div
+                              key={`${net.network}-${net.currencyCode}`}
+                              className="flex items-start justify-between gap-2 rounded-lg bg-[#141414] border border-[#232323] px-2.5 py-1.5 text-[10px] text-zinc-500"
+                            >
+                              <span className="font-semibold text-zinc-400 shrink-0">
+                                {net.label} ({net.currencyCode})
+                              </span>
+                              <span className="text-right leading-snug">
+                                {net.reasonCode === 'sandbox_unsupported'
+                                  ? 'Não suportado no Sandbox'
+                                  : net.reasonCode === 'live_unsupported'
+                                  ? 'Não suportado em Produção'
+                                  : net.reasonCode === 'wallet_not_configured'
+                                  ? 'Sem carteira de custódia'
+                                  : net.reasonCode === 'suspended'
+                                  ? 'Suspenso pela MoonPay'
+                                  : net.reasonCode === 'not_listed'
+                                  ? 'Inexistente na MoonPay'
+                                  : 'API indisponível'}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
                     )}
                   </div>
 
@@ -1785,9 +1965,27 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
           onClick={() => {
             void handleContinue();
           }}
-          disabled={numericPay <= 0 || cardSessionLoading || moonpaySessionLoading}
+          disabled={
+            numericPay <= 0 ||
+            cardSessionLoading ||
+            moonpaySessionLoading ||
+            (selectedMethod === 'moonpay' &&
+              (receiveAsset === 'BTC' ||
+                !moonpayConfigured ||
+                !moonpayLiveDiag?.liveAvailable ||
+                !moonpaySelectedNet ||
+                !moonpayLiveNetworks.some((n) => n.network === moonpaySelectedNet)))
+          }
           className={`w-full py-4 rounded-2xl text-sm font-bold transition shadow-lg flex items-center justify-center gap-2 ${
-            numericPay > 0 && !cardSessionLoading && !moonpaySessionLoading
+            numericPay > 0 &&
+            !cardSessionLoading &&
+            !moonpaySessionLoading &&
+            (selectedMethod !== 'moonpay' ||
+              (receiveAsset !== 'BTC' &&
+                moonpayConfigured &&
+                moonpayLiveDiag?.liveAvailable &&
+                moonpaySelectedNet &&
+                moonpayLiveNetworks.some((n) => n.network === moonpaySelectedNet)))
               ? 'bg-white hover:bg-zinc-200 text-black shadow-white/10 active:scale-95'
               : 'bg-[#262626] text-[#666666] cursor-not-allowed'
           }`}

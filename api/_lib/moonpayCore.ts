@@ -2,6 +2,7 @@ import crypto from 'crypto';
 
 export const EVM_ADDRESS_RE = /^0x[a-fA-F0-9]{40}$/;
 export const TRON_ADDRESS_RE = /^T[1-9A-HJ-NP-Za-km-z]{33}$/;
+export const SOLANA_ADDRESS_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 export const VALID_MOONPAY_ORDER_ID_RE = /^[a-zA-Z0-9_-]{4,128}$/;
 
 export const MOONPAY_ALLOWED_WIDGET_ORIGINS = new Set([
@@ -13,22 +14,36 @@ export const MOONPAY_API_BASE_URL = 'https://api.moonpay.com';
 export const MOONPAY_DEFAULT_WEBHOOK_MAX_SKEW_SEC = 300; // 5 minutes anti-replay window
 
 export type AuthorizedMoonPayAsset = 'USDT' | 'USDC';
-export type AuthorizedMoonPayNetwork = 'polygon' | 'bsc' | 'tron';
+export type AuthorizedMoonPayNetwork = 'polygon' | 'bsc' | 'tron' | 'ethereum' | 'solana';
 export type AuthorizedMoonPayFiat = 'EUR' | 'USD';
 export type MoonPayPaymentMethod = 'credit_debit_card' | 'apple_pay' | 'sepa_bank_transfer';
+
+export const MOONPAY_CANDIDATE_NETWORKS: readonly AuthorizedMoonPayNetwork[] = [
+  'polygon',
+  'bsc',
+  'tron',
+  'ethereum',
+  'solana',
+];
 
 export const MOONPAY_NETWORK_DISPLAY_CODE: Record<AuthorizedMoonPayNetwork, string> = {
   polygon: 'POLYGON',
   bsc: 'BEP20',
   tron: 'TRC20',
+  ethereum: 'ERC20',
+  solana: 'SPL',
 };
 
 export const MOONPAY_NETWORK_LABEL: Record<AuthorizedMoonPayNetwork, string> = {
   polygon: 'Polygon',
   bsc: 'BNB Smart Chain (BEP20)',
   tron: 'TRON (TRC20)',
+  ethereum: 'Ethereum (ERC20)',
+  solana: 'Solana (SPL)',
 };
 
+// Verified against official MoonPay GET https://api.moonpay.com/v3/currencies.
+// Note: usdc_bsc does NOT exist in MoonPay's catalog and was intentionally removed.
 export const MOONPAY_CURRENCY_CODE_MAP: Record<
   AuthorizedMoonPayNetwork,
   Partial<Record<AuthorizedMoonPayAsset, string>>
@@ -39,10 +54,17 @@ export const MOONPAY_CURRENCY_CODE_MAP: Record<
   },
   bsc: {
     USDT: 'usdt_bsc',
-    USDC: 'usdc_bsc',
   },
   tron: {
     USDT: 'usdt_trx',
+  },
+  ethereum: {
+    USDT: 'usdt',
+    USDC: 'usdc',
+  },
+  solana: {
+    USDT: 'usdt_sol',
+    USDC: 'usdc_sol',
   },
 };
 
@@ -53,8 +75,11 @@ const REVERSE_MOONPAY_CURRENCY_MAP: Record<
   usdt_polygon: { asset: 'USDT', network: 'polygon' },
   usdt_bsc: { asset: 'USDT', network: 'bsc' },
   usdt_trx: { asset: 'USDT', network: 'tron' },
+  usdt: { asset: 'USDT', network: 'ethereum' },
+  usdt_sol: { asset: 'USDT', network: 'solana' },
   usdc_polygon: { asset: 'USDC', network: 'polygon' },
-  usdc_bsc: { asset: 'USDC', network: 'bsc' },
+  usdc: { asset: 'USDC', network: 'ethereum' },
+  usdc_sol: { asset: 'USDC', network: 'solana' },
 };
 
 export const MOONPAY_ALLOWED_PAYMENT_METHODS: readonly MoonPayPaymentMethod[] = [
@@ -88,6 +113,8 @@ export interface AuthorizedMoonPayWallets {
   polygon: string;
   bsc: string;
   tron: string;
+  ethereum: string;
+  solana: string;
 }
 
 export interface MoonPayEnvConfig {
@@ -368,6 +395,8 @@ export function normalizeMoonPayNetwork(raw: unknown): AuthorizedMoonPayNetwork 
   if (s === 'polygon' || s === 'matic' || s === 'polygon_mainnet') return 'polygon';
   if (s === 'bsc' || s === 'bep20' || s === 'binance_smart_chain' || s === 'bnb') return 'bsc';
   if (s === 'tron' || s === 'trx' || s === 'trc20') return 'tron';
+  if (s === 'ethereum' || s === 'erc20' || s === 'eth' || s === 'ethereum_mainnet') return 'ethereum';
+  if (s === 'solana' || s === 'sol' || s === 'spl' || s === 'solana_mainnet') return 'solana';
   return null;
 }
 
@@ -469,7 +498,259 @@ export function extractAuthorizedMoonPayWallets(
     TRON_ADDRESS_RE,
   );
 
-  return { polygon, bsc, tron };
+  const ethereum = pickValidAddress(
+    [
+      cleanEnvValue(env.MOONPAY_WALLET_USDC_ETH),
+      cleanEnvValue(env.MOONPAY_WALLET_USDT_ETH),
+      cleanEnvValue(env.MOONPAY_WALLET_ETH),
+      netMap.ethereum,
+      netMap.ETHEREUM,
+      netMap.erc20,
+      netMap.ERC20,
+      netMap.eth,
+      netMap.ETH,
+      walletsDoc?.erc20Address,
+      walletsDoc?.ethereumAddress,
+      walletsDoc?.ethAddress,
+      cryptoMap.ERC20,
+      cryptoMap.ETH,
+      cryptoMap.Ethereum,
+    ],
+    EVM_ADDRESS_RE,
+  );
+
+  const solana = pickValidAddress(
+    [
+      cleanEnvValue(env.MOONPAY_WALLET_USDC_SOL),
+      cleanEnvValue(env.MOONPAY_WALLET_USDT_SOL),
+      cleanEnvValue(env.MOONPAY_WALLET_SOL),
+      netMap.solana,
+      netMap.SOLANA,
+      netMap.spl,
+      netMap.SPL,
+      netMap.sol,
+      netMap.SOL,
+      walletsDoc?.solanaAddress,
+      walletsDoc?.solAddress,
+      cryptoMap.SPL,
+      cryptoMap.SOL,
+      cryptoMap.Solana,
+    ],
+    SOLANA_ADDRESS_RE,
+  );
+
+  return { polygon, bsc, tron, ethereum, solana };
+}
+
+export type MoonPayUnavailableReasonCode =
+  | 'provider_unavailable'
+  | 'not_listed'
+  | 'suspended'
+  | 'sandbox_unsupported'
+  | 'live_unsupported'
+  | 'wallet_not_configured';
+
+export interface MoonPayNetworkCompatibilityEntry {
+  network: AuthorizedMoonPayNetwork;
+  code: string;
+  label: string;
+  currencyCode: string;
+  walletConfigured: boolean;
+  providerEnabled: boolean;
+  supportsTestMode?: boolean;
+  supportsLiveMode?: boolean;
+  isSuspended?: boolean;
+  minBuyAmount?: number;
+  maxBuyAmount?: number;
+  reasonCode?: MoonPayUnavailableReasonCode;
+  reason?: string;
+}
+
+export interface MoonPayAlternativeOption {
+  asset: AuthorizedMoonPayAsset;
+  network: AuthorizedMoonPayNetwork;
+  code: string;
+  label: string;
+  currencyCode: string;
+  walletConfigured: boolean;
+  minBuyAmount?: number;
+  maxBuyAmount?: number;
+}
+
+/**
+ * Evaluates each candidate network strictly against MoonPay's live /v3/currencies response
+ * and explicitly configured custody wallets. Fails closed if the currencies API call failed.
+ */
+export function evaluateMoonPayNetworkCompatibility(params: {
+  asset: AuthorizedMoonPayAsset;
+  environment: 'SANDBOX' | 'PRODUCTION';
+  isProduction: boolean;
+  currenciesOk: boolean;
+  currencies?: MoonPayCurrencyDescriptor[];
+  currenciesError?: string;
+  wallets: AuthorizedMoonPayWallets;
+}): {
+  supportedNetworks: MoonPayNetworkCompatibilityEntry[];
+  unavailableNetworks: MoonPayNetworkCompatibilityEntry[];
+} {
+  const supportedNetworks: MoonPayNetworkCompatibilityEntry[] = [];
+  const unavailableNetworks: MoonPayNetworkCompatibilityEntry[] = [];
+
+  for (const net of MOONPAY_CANDIDATE_NETWORKS) {
+    const currencyCode = resolveMoonPayCurrencyCode(params.asset, net);
+    if (!currencyCode) continue;
+
+    const code = MOONPAY_NETWORK_DISPLAY_CODE[net];
+    const label = MOONPAY_NETWORK_LABEL[net];
+    const walletConfigured = Boolean(params.wallets[net]);
+
+    if (!params.currenciesOk || !Array.isArray(params.currencies)) {
+      unavailableNetworks.push({
+        network: net,
+        code,
+        label,
+        currencyCode,
+        walletConfigured,
+        providerEnabled: false,
+        reasonCode: 'provider_unavailable',
+        reason:
+          params.currenciesError ||
+          'Não foi possível confirmar a disponibilidade oficial na API /v3/currencies da MoonPay.',
+      });
+      continue;
+    }
+
+    const descriptor = params.currencies.find((c) => c.code === currencyCode);
+    if (!descriptor) {
+      unavailableNetworks.push({
+        network: net,
+        code,
+        label,
+        currencyCode,
+        walletConfigured,
+        providerEnabled: false,
+        reasonCode: 'not_listed',
+        reason: `O identificador ${currencyCode} não existe no catálogo oficial /v3/currencies da MoonPay.`,
+      });
+      continue;
+    }
+
+    if (descriptor.isSuspended) {
+      unavailableNetworks.push({
+        network: net,
+        code,
+        label,
+        currencyCode,
+        walletConfigured,
+        providerEnabled: false,
+        supportsTestMode: descriptor.supportsTestMode,
+        supportsLiveMode: descriptor.supportsLiveMode,
+        isSuspended: true,
+        minBuyAmount: descriptor.minBuyAmount,
+        maxBuyAmount: descriptor.maxBuyAmount,
+        reasonCode: 'suspended',
+        reason: `O ativo ${params.asset} (${label} · ${currencyCode}) está suspenso pela MoonPay.`,
+      });
+      continue;
+    }
+
+    const envSupported = params.isProduction
+      ? descriptor.supportsLiveMode
+      : descriptor.supportsTestMode;
+
+    if (!envSupported) {
+      unavailableNetworks.push({
+        network: net,
+        code,
+        label,
+        currencyCode,
+        walletConfigured,
+        providerEnabled: false,
+        supportsTestMode: descriptor.supportsTestMode,
+        supportsLiveMode: descriptor.supportsLiveMode,
+        isSuspended: false,
+        minBuyAmount: descriptor.minBuyAmount,
+        maxBuyAmount: descriptor.maxBuyAmount,
+        reasonCode: params.isProduction ? 'live_unsupported' : 'sandbox_unsupported',
+        reason: params.isProduction
+          ? `O ativo ${params.asset} (${label} · ${currencyCode}) não está habilitado em PRODUÇÃO pela MoonPay (supportsLiveMode: false).`
+          : `O ativo ${params.asset} (${label} · ${currencyCode}) não é suportado pela MoonPay no ambiente SANDBOX (supportsTestMode: false).`,
+      });
+      continue;
+    }
+
+    if (!walletConfigured) {
+      unavailableNetworks.push({
+        network: net,
+        code,
+        label,
+        currencyCode,
+        walletConfigured: false,
+        providerEnabled: true,
+        supportsTestMode: descriptor.supportsTestMode,
+        supportsLiveMode: descriptor.supportsLiveMode,
+        isSuspended: false,
+        minBuyAmount: descriptor.minBuyAmount,
+        maxBuyAmount: descriptor.maxBuyAmount,
+        reasonCode: 'wallet_not_configured',
+        reason: `Suportado pela MoonPay em ${params.environment}, mas sem carteira de custódia configurada para ${label}.`,
+      });
+      continue;
+    }
+
+    supportedNetworks.push({
+      network: net,
+      code,
+      label,
+      currencyCode,
+      walletConfigured: true,
+      providerEnabled: true,
+      supportsTestMode: descriptor.supportsTestMode,
+      supportsLiveMode: descriptor.supportsLiveMode,
+      isSuspended: false,
+      minBuyAmount: descriptor.minBuyAmount,
+      maxBuyAmount: descriptor.maxBuyAmount,
+    });
+  }
+
+  return { supportedNetworks, unavailableNetworks };
+}
+
+/**
+ * Lists all MONEY PAY asset/network pairs actually enabled by MoonPay in the active environment.
+ */
+export function findMoonPayAlternativeOptions(params: {
+  isProduction: boolean;
+  currenciesOk: boolean;
+  currencies?: MoonPayCurrencyDescriptor[];
+  wallets: AuthorizedMoonPayWallets;
+}): MoonPayAlternativeOption[] {
+  if (!params.currenciesOk || !Array.isArray(params.currencies)) return [];
+  const out: MoonPayAlternativeOption[] = [];
+  const assets: readonly AuthorizedMoonPayAsset[] = ['USDT', 'USDC'];
+  for (const asset of assets) {
+    for (const net of MOONPAY_CANDIDATE_NETWORKS) {
+      const currencyCode = resolveMoonPayCurrencyCode(asset, net);
+      if (!currencyCode) continue;
+      const descriptor = params.currencies.find((c) => c.code === currencyCode);
+      if (!descriptor || descriptor.isSuspended) continue;
+      const envSupported = params.isProduction
+        ? descriptor.supportsLiveMode
+        : descriptor.supportsTestMode;
+      if (!envSupported) continue;
+      out.push({
+        asset,
+        network: net,
+        code: MOONPAY_NETWORK_DISPLAY_CODE[net],
+        label: MOONPAY_NETWORK_LABEL[net],
+        currencyCode,
+        walletConfigured: Boolean(params.wallets[net]),
+        minBuyAmount: descriptor.minBuyAmount,
+        maxBuyAmount: descriptor.maxBuyAmount,
+      });
+    }
+  }
+  return out;
 }
 
 export function resolveMoonPayWalletFields(asset: AuthorizedMoonPayAsset): {
@@ -866,7 +1147,7 @@ export function validateMoonPayOrderIntegrity(params: {
   }
 
   const matches =
-    network === 'tron'
+    network === 'tron' || network === 'solana'
       ? params.order.walletAddress.trim() === expectedWallet.trim()
       : params.order.walletAddress.trim().toLowerCase() === expectedWallet.trim().toLowerCase();
 
@@ -1529,6 +1810,16 @@ export async function settleMoonPayOrder(
   const completedNotifRef = db.collection('notifications').doc(completedNotifId);
   const reviewNotifRef = db.collection('notifications').doc(reviewNotifId);
   const failedNotifRef = db.collection('notifications').doc(failedNotifId);
+  const normalizedTxidForLock = order.cryptoTransactionId.trim();
+  const normalizedCurrencyForLock = order.currencyCode.toLowerCase().trim();
+  const isSolanaOrder = normalizedCurrencyForLock.endsWith('_sol');
+  const txidLockId = normalizedTxidForLock
+    ? `mp_txid_${crypto
+        .createHash('sha256')
+        .update(`${normalizedCurrencyForLock}:${isSolanaOrder ? normalizedTxidForLock : normalizedTxidForLock.toLowerCase()}`)
+        .digest('hex')}`
+    : '';
+  const txidLockRef = txidLockId ? db.collection('moonpayTxidLocks').doc(txidLockId) : null;
 
   await db.runTransaction(async (t) => {
     const [
@@ -1541,6 +1832,7 @@ export async function settleMoonPayOrder(
       completedNotifSnap,
       reviewNotifSnap,
       failedNotifSnap,
+      txidLockSnap,
     ] = await Promise.all([
       t.get(orderRef),
       t.get(txRef),
@@ -1551,6 +1843,7 @@ export async function settleMoonPayOrder(
       t.get(completedNotifRef),
       t.get(reviewNotifRef),
       t.get(failedNotifRef),
+      txidLockRef ? t.get(txidLockRef) : Promise.resolve(null),
     ]);
 
     const prevOrder = existingOrderSnap.exists ? existingOrderSnap.data() : undefined;
@@ -1651,6 +1944,26 @@ export async function settleMoonPayOrder(
     }
 
     const { asset, network, networkCode } = integrity;
+
+    if (txidLockSnap && txidLockSnap.exists) {
+      const claimedBy = String(txidLockSnap.data()?.orderId || '');
+      if (claimedBy && claimedBy !== orderId) {
+        validationCode = 'DUPLICATE_ONCHAIN_TXID';
+        validationError = `O comprovativo on-chain (${order.cryptoTransactionId}) já foi creditado numa outra ordem (${claimedBy}).`;
+        resultingStatus = 'failed';
+        t.set(db.collection('auditLogs').doc(), {
+          action: 'MOONPAY_DUPLICATE_TXID_BLOCKED',
+          targetUserId: ownerUid,
+          transactionId: txDocId,
+          orderId,
+          reason: validationError,
+          performedBy: `SYSTEM_${source.toUpperCase()}`,
+          createdAt: fieldValue.serverTimestamp(),
+        });
+        return;
+      }
+    }
+
     const { availField, reservedField } = resolveMoonPayWalletFields(asset);
     const fees = feesSnap.exists ? feesSnap.data() : {};
     const userData = userSnap.exists ? userSnap.data() : undefined;
@@ -1723,6 +2036,17 @@ export async function settleMoonPayOrder(
         fraudReason: 'AUTO_CARD_QUARANTINE',
         quarantineReleaseAt: releaseAt,
       });
+
+      if (txidLockRef) {
+        t.set(txidLockRef, {
+          orderId,
+          ownerId: ownerUid,
+          asset,
+          network,
+          txid: order.cryptoTransactionId,
+          createdAt: fieldValue.serverTimestamp(),
+        });
+      }
 
       t.set(orderRef, {
         id: orderId,
@@ -1831,6 +2155,17 @@ export async function settleMoonPayOrder(
         status: 'completed',
         quarantined: false,
       });
+
+      if (txidLockRef) {
+        t.set(txidLockRef, {
+          orderId,
+          ownerId: ownerUid,
+          asset,
+          network,
+          txid: order.cryptoTransactionId,
+          createdAt: fieldValue.serverTimestamp(),
+        });
+      }
 
       t.set(orderRef, {
         id: orderId,
@@ -2125,5 +2460,729 @@ export async function reconcileMoonPayOrders(params: {
     autoSettledOrderIds,
     divergences,
     errors,
+  };
+}
+
+export interface MoonPayEnvChecklistItem {
+  name: string;
+  scope: 'client_and_server' | 'server_only';
+  required: boolean;
+  configured: boolean;
+  validFormat: boolean;
+  whereToConfigure: string;
+  purpose: string;
+  issue?: string;
+}
+
+export interface MoonPayWalletDiagnosticItem {
+  network: AuthorizedMoonPayNetwork;
+  code: string;
+  label: string;
+  envVarName: string;
+  configured: boolean;
+  validFormat: boolean;
+  maskedAddress: string | null;
+  source: 'env' | 'firestore' | 'none';
+  sandboxSupportedAssets: string[];
+  custodyNote: string;
+}
+
+export interface MoonPayHmacSelfTestResult {
+  urlSigningOk: boolean;
+  webhookSignatureOk: boolean;
+  webhookReplayRejectedOk: boolean;
+  testedAt: string;
+}
+
+export interface MoonPayAdminDiagnosticsReport {
+  ok: true;
+  generatedAt: string;
+  environment: 'SANDBOX' | 'PRODUCTION';
+  productionBlockedWarning: boolean;
+  operationalReady: boolean;
+  statusLabelPt: 'Pronto para teste real em Sandbox' | 'Configuração incompleta' | 'Atenção: modo Produção ativo' | 'API MoonPay indisponível';
+  realSandboxTestConfirmed: false;
+  realSandboxTestNote: string;
+  configValidation: {
+    ok: boolean;
+    code?: MoonPayConfigValidationResult['code'];
+    error?: string;
+  };
+  envChecklist: MoonPayEnvChecklistItem[];
+  wallets: MoonPayWalletDiagnosticItem[];
+  custodyCompatibility: Array<{
+    asset: AuthorizedMoonPayAsset;
+    network: AuthorizedMoonPayNetwork;
+    code: string;
+    moonpayCode: string;
+    sandboxEnabledByMoonPay: boolean;
+    liveEnabledByMoonPay: boolean;
+    custodyMatrixMapped: boolean;
+    bitgoAddressGenerationSupported: boolean;
+    bitgoMonitoringStatus: string;
+    walletConfigured: boolean;
+    readyForSandboxTest: boolean;
+  }>;
+  currencyAudit: {
+    checkedLive: boolean;
+    httpStatus: number;
+    error: string | null;
+    items: Array<{
+      asset: AuthorizedMoonPayAsset;
+      network: AuthorizedMoonPayNetwork;
+      code: string;
+      currencyCode: string;
+      listed: boolean;
+      isSuspended: boolean;
+      supportsTestMode: boolean;
+      supportsLiveMode: boolean;
+      minBuyAmount: number | null;
+      maxBuyAmount: number | null;
+    }>;
+  };
+  webhookInfo: {
+    endpointPath: string;
+    suggestedUrl: string | null;
+    signatureHeader: string;
+    antiReplayWindowSec: number;
+    events: string[];
+    secretConfigured: boolean;
+  };
+  hmacSelfTest: MoonPayHmacSelfTestResult;
+  operationalSections: {
+    bitgoDerivation: {
+      state: 'ready' | 'conflict' | 'not_configured';
+      labelPt: string;
+      sameWalletAsMonitoring: boolean;
+      erc20AliasUsed: string | null;
+      splAliasUsed: string | null;
+      conflicts: string[];
+      detail: string;
+    };
+    depositMonitoring: {
+      state: 'active' | 'awaiting_webhook' | 'manual_verification' | 'not_configured';
+      labelPt: string;
+      webhookSecretConfigured: boolean;
+      erc20IndependentOfUsdt: true;
+      erc20Mode: 'custody_webhook' | 'manual_verification';
+      splMode: 'custody_webhook' | 'manual_verification';
+      detail: string;
+    };
+    usdcErc20Wallet: {
+      state: 'ready' | 'manual_verification' | 'mismatch' | 'not_configured';
+      labelPt: string;
+      tokenCoin: string;
+      tokenEnabled: boolean;
+      walletConfigured: boolean;
+      maskedAddress: string | null;
+      custodyOwnershipStatus: 'verified_custody' | 'mismatch' | 'external_unverified' | 'not_configured';
+      custodyOwnershipDetail: string;
+      monitorMode: 'custody_webhook' | 'manual_verification';
+      canAutoActivate: boolean;
+      blockers: string[];
+    };
+    usdcSplWallet: {
+      state: 'ready' | 'awaiting_provider' | 'mismatch' | 'not_configured';
+      labelPt: string;
+      tokenCoin: string;
+      tokenEnabled: boolean;
+      walletConfigured: boolean;
+      maskedAddress: string | null;
+      custodyOwnershipStatus: 'verified_custody' | 'mismatch' | 'external_unverified' | 'not_configured';
+      custodyOwnershipDetail: string;
+      aliasConsistent: boolean;
+      blockers: string[];
+    };
+    moonpayWebhooks: {
+      state: 'ready' | 'missing_secret';
+      labelPt: string;
+      endpointPath: string;
+      signatureHeader: string;
+      antiReplayWindowSec: number;
+      hmacSelfTestPassed: boolean;
+      detail: string;
+    };
+    reconciliation: {
+      state: 'ready' | 'incomplete';
+      labelPt: string;
+      endpointPath: string;
+      firebaseAdminConfigured: boolean;
+      moonpayApiConfigured: boolean;
+      duplicateTxidLockActive: true;
+      onchainProofRequired: true;
+      detail: string;
+    };
+  };
+  missingRequirements: string[];
+  nextActions: string[];
+}
+
+function maskAddressSafe(addr: string): string | null {
+  const trimmed = addr.trim();
+  if (!trimmed || trimmed.length < 12) return null;
+  return `${trimmed.slice(0, 6)}...${trimmed.slice(-4)}`;
+}
+
+function runEphemeralHmacSelfTest(): MoonPayHmacSelfTestResult {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const ephemeralCfg: MoonPayEnvConfig = {
+    environment: 'SANDBOX',
+    isProduction: false,
+    apiKey: 'pk_test_selftest_ephemeral',
+    secretKey: 'sk_test_selftest_ephemeral',
+    webhookKey: 'wk_test_selftest_ephemeral',
+    widgetBaseUrl: 'https://buy-sandbox.moonpay.com',
+  };
+  const built = buildSignedMoonPayWidgetUrl({
+    config: ephemeralCfg,
+    currencyCode: 'usdc',
+    baseCurrencyCode: 'EUR',
+    baseCurrencyAmount: 50,
+    walletAddress: '0x0000000000000000000000000000000000000001',
+    externalCustomerId: 'selftest_uid',
+    externalTransactionId: 'selftest_tx',
+  });
+  const unsigned = built.url.split('&signature=')[0];
+  const urlVerify = verifyMoonPaySignUrlRequest({
+    rawUrl: unsigned,
+    config: ephemeralCfg,
+    callerUid: 'selftest_uid',
+  });
+  const rawBody = JSON.stringify({ type: 'transaction_updated', data: { id: 'selftest_ord' } });
+  const sigHex = crypto
+    .createHmac('sha256', ephemeralCfg.webhookKey)
+    .update(`${nowSec}.${rawBody}`, 'utf8')
+    .digest('hex');
+  const webhookOk = verifyMoonPayWebhookSignature({
+    signatureHeader: `t=${nowSec},s=${sigHex}`,
+    rawBody,
+    webhookKey: ephemeralCfg.webhookKey,
+    nowSec,
+  }).ok;
+  const oldTs = nowSec - (MOONPAY_DEFAULT_WEBHOOK_MAX_SKEW_SEC + 60);
+  const oldSigHex = crypto
+    .createHmac('sha256', ephemeralCfg.webhookKey)
+    .update(`${oldTs}.${rawBody}`, 'utf8')
+    .digest('hex');
+  const replayRejected = !verifyMoonPayWebhookSignature({
+    signatureHeader: `t=${oldTs},s=${oldSigHex}`,
+    rawBody,
+    webhookKey: ephemeralCfg.webhookKey,
+    nowSec,
+  }).ok;
+
+  return {
+    urlSigningOk: Boolean(urlVerify.ok && urlVerify.signature === built.signature),
+    webhookSignatureOk: webhookOk,
+    webhookReplayRejectedOk: replayRejected,
+    testedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Generates a sanitized Master Admin diagnostic report for MoonPay Sandbox readiness.
+ * Never exposes secret values, never invents credentials/wallets, and never declares
+ * a real Sandbox payment confirmed without a real provider transaction.
+ */
+export function buildMoonPayAdminDiagnostics(params: {
+  env: Record<string, string | undefined>;
+  walletsDoc?: Record<string, any>;
+  currenciesRes: {
+    ok: boolean;
+    status: number;
+    data?: MoonPayCurrencyDescriptor[];
+    error?: string;
+  };
+  appUrl?: string;
+  operationalSectionsOverride?: MoonPayAdminDiagnosticsReport['operationalSections'];
+}): MoonPayAdminDiagnosticsReport {
+  const { env, walletsDoc, currenciesRes } = params;
+  const generatedAt = new Date().toISOString();
+  const rawEnv = cleanEnvValue(env.VITE_MOONPAY_ENV).toUpperCase();
+  const isProduction = rawEnv === 'PRODUCTION';
+  const environment: 'SANDBOX' | 'PRODUCTION' = isProduction ? 'PRODUCTION' : 'SANDBOX';
+  const cfgValidation = validateMoonPayConfig(env);
+
+  const apiKeyRaw = cleanEnvValue(env.VITE_MOONPAY_API_KEY);
+  const secretKeyRaw = cleanEnvValue(env.MOONPAY_SECRET_KEY);
+  const webhookKeyRaw = cleanEnvValue(env.MOONPAY_WEBHOOK_KEY);
+  const firebaseSaRaw = String(env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim();
+  const envWallets = extractAuthorizedMoonPayWallets(undefined, env);
+  const combinedWallets = extractAuthorizedMoonPayWallets(walletsDoc, env);
+
+  const apiKeyValid =
+    Boolean(apiKeyRaw) &&
+    (isProduction ? apiKeyRaw.startsWith('pk_live_') : apiKeyRaw.startsWith('pk_test_'));
+  const secretKeyValid =
+    Boolean(secretKeyRaw) &&
+    (isProduction ? secretKeyRaw.startsWith('sk_live_') : secretKeyRaw.startsWith('sk_test_'));
+  const webhookKeyValid = Boolean(webhookKeyRaw);
+
+  let firebaseSaValid = false;
+  if (firebaseSaRaw) {
+    try {
+      const parsed = JSON.parse(firebaseSaRaw);
+      firebaseSaValid = Boolean(parsed?.project_id && parsed?.client_email && parsed?.private_key);
+    } catch {
+      firebaseSaValid = false;
+    }
+  }
+
+  const envChecklist: MoonPayEnvChecklistItem[] = [
+    {
+      name: 'VITE_MOONPAY_ENV',
+      scope: 'client_and_server',
+      required: true,
+      configured: Boolean(rawEnv),
+      validFormat: !rawEnv || rawEnv === 'SANDBOX' || rawEnv === 'PRODUCTION',
+      whereToConfigure: 'Secrets do servidor e variáveis de ambiente do build (Vercel / AI Studio)',
+      purpose: 'Define o ambiente ativo. Manter estritamente SANDBOX durante os testes.',
+      ...(isProduction
+        ? { issue: 'Ambiente está definido como PRODUCTION. Voltar a SANDBOX para testes.' }
+        : !rawEnv
+        ? { issue: 'Não definido explicitamente (assume SANDBOX por padrão).' }
+        : {}),
+    },
+    {
+      name: 'VITE_MOONPAY_API_KEY',
+      scope: 'client_and_server',
+      required: true,
+      configured: Boolean(apiKeyRaw),
+      validFormat: apiKeyValid,
+      whereToConfigure: 'Secrets / variáveis de ambiente (prefixo pk_test_... em Sandbox)',
+      purpose: 'Chave pública usada no checkout MoonPay e nas consultas oficiais /v3/currencies e /buy_quote.',
+      ...(apiKeyRaw && !apiKeyValid
+        ? { issue: `Prefixo incompatível com ${environment} (esperado ${isProduction ? 'pk_live_' : 'pk_test_'}).` }
+        : !apiKeyRaw
+        ? { issue: 'Em falta.' }
+        : {}),
+    },
+    {
+      name: 'MOONPAY_SECRET_KEY',
+      scope: 'server_only',
+      required: true,
+      configured: Boolean(secretKeyRaw),
+      validFormat: secretKeyValid,
+      whereToConfigure: 'Apenas Secrets do servidor (NUNCA prefixo VITE_)',
+      purpose: 'Assina URLs do widget (HMAC-SHA256 Base64) e autentica consultas GET /v1/transactions na MoonPay.',
+      ...(secretKeyRaw && !secretKeyValid
+        ? { issue: `Prefixo incompatível com ${environment} (esperado ${isProduction ? 'sk_live_' : 'sk_test_'}).` }
+        : !secretKeyRaw
+        ? { issue: 'Em falta.' }
+        : {}),
+    },
+    {
+      name: 'MOONPAY_WEBHOOK_KEY',
+      scope: 'server_only',
+      required: true,
+      configured: Boolean(webhookKeyRaw),
+      validFormat: webhookKeyValid,
+      whereToConfigure: 'Apenas Secrets do servidor (obtida no painel MoonPay → Developers → Webhooks)',
+      purpose: 'Valida o cabeçalho Moonpay-Signature-V2 (HMAC-SHA256 + janela anti-replay de 300s).',
+      ...(!webhookKeyRaw ? { issue: 'Em falta.' } : {}),
+    },
+    {
+      name: 'MOONPAY_WALLET_USDC_ETH',
+      scope: 'server_only',
+      required: true,
+      configured: Boolean(combinedWallets.ethereum),
+      validFormat: Boolean(combinedWallets.ethereum && EVM_ADDRESS_RE.test(combinedWallets.ethereum)),
+      whereToConfigure: 'Secrets do servidor ou platformSettings/wallets (erc20Address)',
+      purpose: 'Carteira de custódia Ethereum (ERC20) de destino para compras USDC (usdc) no Sandbox.',
+      ...(cleanEnvValue(env.MOONPAY_WALLET_USDC_ETH) && !EVM_ADDRESS_RE.test(cleanEnvValue(env.MOONPAY_WALLET_USDC_ETH))
+        ? { issue: 'Endereço inválido (esperado 0x + 40 caracteres hexadecimais).' }
+        : !combinedWallets.ethereum
+        ? { issue: 'Em falta.' }
+        : {}),
+    },
+    {
+      name: 'MOONPAY_WALLET_USDC_SOL',
+      scope: 'server_only',
+      required: true,
+      configured: Boolean(combinedWallets.solana),
+      validFormat: Boolean(combinedWallets.solana && SOLANA_ADDRESS_RE.test(combinedWallets.solana)),
+      whereToConfigure: 'Secrets do servidor ou platformSettings/wallets (solanaAddress)',
+      purpose: 'Carteira de custódia Solana (SPL) de destino para compras USDC (usdc_sol) no Sandbox.',
+      ...(cleanEnvValue(env.MOONPAY_WALLET_USDC_SOL) && !SOLANA_ADDRESS_RE.test(cleanEnvValue(env.MOONPAY_WALLET_USDC_SOL))
+        ? { issue: 'Endereço Solana Base58 inválido.' }
+        : !combinedWallets.solana
+        ? { issue: 'Em falta.' }
+        : {}),
+    },
+    {
+      name: 'FIREBASE_SERVICE_ACCOUNT_JSON',
+      scope: 'server_only',
+      required: true,
+      configured: Boolean(firebaseSaRaw),
+      validFormat: firebaseSaValid,
+      whereToConfigure: 'Apenas Secrets do servidor (JSON de conta de serviço Firebase Admin)',
+      purpose: 'Necessário para webhooks, confirmação e reconciliação gravarem transações, ledger e saldos atomicamente.',
+      ...(firebaseSaRaw && !firebaseSaValid
+        ? { issue: 'JSON inválido ou incompleto (project_id/client_email/private_key).' }
+        : !firebaseSaRaw
+        ? { issue: 'Em falta.' }
+        : {}),
+    },
+    {
+      name: 'BITGO_ACCESS_TOKEN',
+      scope: 'server_only',
+      required: false,
+      configured: Boolean(cleanEnvValue(env.BITGO_ACCESS_TOKEN)),
+      validFormat: Boolean(cleanEnvValue(env.BITGO_ACCESS_TOKEN)),
+      whereToConfigure: 'Apenas Secrets do servidor (opcional se usar carteiras externas validadas)',
+      purpose: 'Permite à BitGo derivar e monitorizar endereços nativos/SPL/ERC20 na custódia interna.',
+    },
+    {
+      name: 'BITGO_WALLET_ID_ETH_ERC20',
+      scope: 'server_only',
+      required: false,
+      configured: Boolean(cleanEnvValue(env.BITGO_WALLET_ID_ETH_ERC20) || cleanEnvValue(env.BITGO_WALLET_ID_USDC_ERC20)),
+      validFormat: Boolean(cleanEnvValue(env.BITGO_WALLET_ID_ETH_ERC20) || cleanEnvValue(env.BITGO_WALLET_ID_USDC_ERC20)),
+      whereToConfigure: 'Apenas Secrets do servidor',
+      purpose: 'ID da carteira BitGo parent (hteth/eth) para derivação de endereços USDC ERC20.',
+    },
+    {
+      name: 'BITGO_WALLET_ID_USDT_SPL',
+      scope: 'server_only',
+      required: false,
+      configured: Boolean(cleanEnvValue(env.BITGO_WALLET_ID_USDT_SPL) || cleanEnvValue(env.BITGO_WALLET_ID_SOL_SPL) || cleanEnvValue(env.BITGO_WALLET_ID_USDC_SPL)),
+      validFormat: Boolean(cleanEnvValue(env.BITGO_WALLET_ID_USDT_SPL) || cleanEnvValue(env.BITGO_WALLET_ID_SOL_SPL) || cleanEnvValue(env.BITGO_WALLET_ID_USDC_SPL)),
+      whereToConfigure: 'Apenas Secrets do servidor (nota: adapter usa BITGO_WALLET_ID_USDC_SPL / BITGO_WALLET_ID_SOL_SPL; painel Solana usa BITGO_WALLET_ID_USDT_SPL)',
+      purpose: 'ID da carteira BitGo parent (tsol/sol) para derivação e monitorização de USDC SPL.',
+    },
+  ];
+
+  const walletSpecs: Array<{
+    network: AuthorizedMoonPayNetwork;
+    envVarName: string;
+    sandboxSupportedAssets: string[];
+    custodyNote: string;
+  }> = [
+    {
+      network: 'ethereum',
+      envVarName: 'MOONPAY_WALLET_USDC_ETH',
+      sandboxSupportedAssets: ['USDC (usdc)'],
+      custodyNote: 'Mapeada na matriz BitGo (hteth:tusdc / erc20:usdc); rede usdc_erc20 em manual_verification por padrão.',
+    },
+    {
+      network: 'solana',
+      envVarName: 'MOONPAY_WALLET_USDC_SOL',
+      sandboxSupportedAssets: ['USDC (usdc_sol)'],
+      custodyNote: 'Mapeada na matriz BitGo (tsol:usdc / sol:usdc) e monitorizada no módulo Solana com Base58 case-sensitive.',
+    },
+    {
+      network: 'polygon',
+      envVarName: 'MOONPAY_WALLET_USDT_POLYGON',
+      sandboxSupportedAssets: [],
+      custodyNote: 'usdt_polygon e usdc_polygon não são suportados no Sandbox da MoonPay (supportsTestMode: false).',
+    },
+    {
+      network: 'bsc',
+      envVarName: 'MOONPAY_WALLET_USDT_BSC',
+      sandboxSupportedAssets: [],
+      custodyNote: 'usdt_bsc não é suportado no Sandbox da MoonPay; usdc_bsc não existe no catálogo oficial.',
+    },
+    {
+      network: 'tron',
+      envVarName: 'MOONPAY_WALLET_USDT_TRX',
+      sandboxSupportedAssets: [],
+      custodyNote: 'usdt_trx não é suportado no Sandbox da MoonPay (supportsTestMode: false).',
+    },
+  ];
+
+  const wallets: MoonPayWalletDiagnosticItem[] = walletSpecs.map((spec) => {
+    const combinedAddr = combinedWallets[spec.network];
+    const fromEnv = Boolean(envWallets[spec.network]);
+    const source: 'env' | 'firestore' | 'none' = fromEnv ? 'env' : combinedAddr ? 'firestore' : 'none';
+    const validFormat = Boolean(
+      combinedAddr &&
+        (spec.network === 'tron'
+          ? TRON_ADDRESS_RE.test(combinedAddr)
+          : spec.network === 'solana'
+          ? SOLANA_ADDRESS_RE.test(combinedAddr)
+          : EVM_ADDRESS_RE.test(combinedAddr)),
+    );
+    return {
+      network: spec.network,
+      code: MOONPAY_NETWORK_DISPLAY_CODE[spec.network],
+      label: MOONPAY_NETWORK_LABEL[spec.network],
+      envVarName: spec.envVarName,
+      configured: Boolean(combinedAddr),
+      validFormat,
+      maskedAddress: maskAddressSafe(combinedAddr),
+      source,
+      sandboxSupportedAssets: spec.sandboxSupportedAssets,
+      custodyNote: spec.custodyNote,
+    };
+  });
+
+  const auditPairs: Array<{ asset: AuthorizedMoonPayAsset; network: AuthorizedMoonPayNetwork; code: string }> = [
+    { asset: 'USDC', network: 'ethereum', code: 'ERC20' },
+    { asset: 'USDC', network: 'solana', code: 'SPL' },
+    { asset: 'USDT', network: 'polygon', code: 'POLYGON' },
+    { asset: 'USDT', network: 'bsc', code: 'BEP20' },
+    { asset: 'USDT', network: 'tron', code: 'TRC20' },
+    { asset: 'USDT', network: 'ethereum', code: 'ERC20' },
+    { asset: 'USDT', network: 'solana', code: 'SPL' },
+    { asset: 'USDC', network: 'polygon', code: 'POLYGON' },
+  ];
+
+  const currencyItems = auditPairs
+    .map((p) => {
+      const currencyCode = resolveMoonPayCurrencyCode(p.asset, p.network);
+      if (!currencyCode) return null;
+      const desc = currenciesRes.ok ? currenciesRes.data?.find((c) => c.code === currencyCode) : undefined;
+      return {
+        asset: p.asset,
+        network: p.network,
+        code: p.code,
+        currencyCode,
+        listed: Boolean(desc),
+        isSuspended: Boolean(desc?.isSuspended),
+        supportsTestMode: Boolean(desc?.supportsTestMode),
+        supportsLiveMode: Boolean(desc?.supportsLiveMode),
+        minBuyAmount: typeof desc?.minBuyAmount === 'number' ? desc.minBuyAmount : null,
+        maxBuyAmount: typeof desc?.maxBuyAmount === 'number' ? desc.maxBuyAmount : null,
+      };
+    })
+    .filter((item): item is NonNullable<typeof item> => Boolean(item));
+
+  const custodyCompatibility = [
+    {
+      asset: 'USDC' as const,
+      network: 'ethereum' as const,
+      code: 'ERC20',
+      moonpayCode: 'usdc',
+      sandboxEnabledByMoonPay: Boolean(currencyItems.find((c) => c.currencyCode === 'usdc')?.supportsTestMode && !currencyItems.find((c) => c.currencyCode === 'usdc')?.isSuspended),
+      liveEnabledByMoonPay: Boolean(currencyItems.find((c) => c.currencyCode === 'usdc')?.supportsLiveMode && !currencyItems.find((c) => c.currencyCode === 'usdc')?.isSuspended),
+      custodyMatrixMapped: true,
+      bitgoAddressGenerationSupported: true,
+      bitgoMonitoringStatus: 'Matriz interna mapeada (hteth:tusdc / erc20:usdc), mas painel BitGo ERC20 prioriza USDT e usdc_erc20 inicia em manual_verification.',
+      walletConfigured: Boolean(combinedWallets.ethereum),
+      readyForSandboxTest: Boolean(
+        currenciesRes.ok &&
+          currencyItems.find((c) => c.currencyCode === 'usdc')?.supportsTestMode &&
+          !currencyItems.find((c) => c.currencyCode === 'usdc')?.isSuspended &&
+          combinedWallets.ethereum,
+      ),
+    },
+    {
+      asset: 'USDC' as const,
+      network: 'solana' as const,
+      code: 'SPL',
+      moonpayCode: 'usdc_sol',
+      sandboxEnabledByMoonPay: Boolean(currencyItems.find((c) => c.currencyCode === 'usdc_sol')?.supportsTestMode && !currencyItems.find((c) => c.currencyCode === 'usdc_sol')?.isSuspended),
+      liveEnabledByMoonPay: Boolean(currencyItems.find((c) => c.currencyCode === 'usdc_sol')?.supportsLiveMode && !currencyItems.find((c) => c.currencyCode === 'usdc_sol')?.isSuspended),
+      custodyMatrixMapped: true,
+      bitgoAddressGenerationSupported: true,
+      bitgoMonitoringStatus: 'Mapeada (tsol:usdc / sol:usdc) e avaliada em bitgoSolana.ts com validação Base58 case-sensitive.',
+      walletConfigured: Boolean(combinedWallets.solana),
+      readyForSandboxTest: Boolean(
+        currenciesRes.ok &&
+          currencyItems.find((c) => c.currencyCode === 'usdc_sol')?.supportsTestMode &&
+          !currencyItems.find((c) => c.currencyCode === 'usdc_sol')?.isSuspended &&
+          combinedWallets.solana,
+      ),
+    },
+  ];
+
+  const missingRequirements: string[] = [];
+  if (isProduction) {
+    missingRequirements.push('VITE_MOONPAY_ENV está em PRODUCTION — manter SANDBOX antes de concluir os testes.');
+  }
+  if (!cfgValidation.ok) {
+    missingRequirements.push(cfgValidation.error || 'Credenciais principais da MoonPay inválidas ou ausentes.');
+  }
+  if (!webhookKeyValid) {
+    missingRequirements.push('MOONPAY_WEBHOOK_KEY ausente no servidor (obrigatória para validar webhooks Moonpay-Signature-V2).');
+  }
+  if (!firebaseSaValid) {
+    missingRequirements.push('FIREBASE_SERVICE_ACCOUNT_JSON ausente ou inválido no servidor (obrigatório para liquidação atómica e ledger).');
+  }
+  if (!combinedWallets.ethereum) {
+    missingRequirements.push('Carteira USDC ERC20 ausente (configurar MOONPAY_WALLET_USDC_ETH ou platformSettings/wallets.erc20Address).');
+  }
+  if (!combinedWallets.solana) {
+    missingRequirements.push('Carteira USDC SPL ausente (configurar MOONPAY_WALLET_USDC_SOL ou platformSettings/wallets.solanaAddress).');
+  }
+  if (!currenciesRes.ok) {
+    missingRequirements.push(`Falha ao consultar API pública /v3/currencies da MoonPay (HTTP ${currenciesRes.status}).`);
+  }
+
+  const cleanAppUrl = cleanEnvValue(params.appUrl || env.APP_URL).replace(/\/+$/, '');
+  const suggestedUrl =
+    cleanAppUrl && /^https:\/\//i.test(cleanAppUrl) ? `${cleanAppUrl}/api/webhooks/moonpay` : null;
+
+  const operationalReady = Boolean(
+    !isProduction &&
+      cfgValidation.ok &&
+      webhookKeyValid &&
+      firebaseSaValid &&
+      currenciesRes.ok &&
+      (combinedWallets.ethereum || combinedWallets.solana),
+  );
+
+  const statusLabelPt: MoonPayAdminDiagnosticsReport['statusLabelPt'] = isProduction
+    ? 'Atenção: modo Produção ativo'
+    : !currenciesRes.ok
+    ? 'API MoonPay indisponível'
+    : operationalReady
+    ? 'Pronto para teste real em Sandbox'
+    : 'Configuração incompleta';
+
+  const nextActions: string[] = [];
+  if (!apiKeyValid || !secretKeyValid || !webhookKeyValid) {
+    nextActions.push('Obter pk_test_..., sk_test_... e wk_test_... no painel MoonPay Sandbox e configurá-las nos Secrets do servidor.');
+  }
+  if (!firebaseSaValid) {
+    nextActions.push('Configurar FIREBASE_SERVICE_ACCOUNT_JSON nos Secrets do servidor para habilitar webhooks e reconciliação atómica.');
+  }
+  if (!combinedWallets.ethereum || !combinedWallets.solana) {
+    nextActions.push('Configurar MOONPAY_WALLET_USDC_ETH (0x...) e MOONPAY_WALLET_USDC_SOL (Base58) com carteiras reais de teste/custódia.');
+  }
+  if (suggestedUrl) {
+    nextActions.push(`Registar o webhook ${suggestedUrl} no painel MoonPay Sandbox para transaction_created, transaction_updated e transaction_failed.`);
+  } else {
+    nextActions.push('Registar https://<seu-dominio>/api/webhooks/moonpay no painel MoonPay Sandbox para transaction_created, transaction_updated e transaction_failed.');
+  }
+  nextActions.push('Executar uma ordem real de teste no Sandbox (USDC ERC20 ou USDC SPL) e confirmar entrega on-chain (cryptoTransactionId) + entrada única no ledger.');
+
+  const hmacSelfTest = runEphemeralHmacSelfTest();
+  const bitgoTokenSet = Boolean(cleanEnvValue(env.BITGO_ACCESS_TOKEN));
+  const bitgoWebhookSet = Boolean(cleanEnvValue(env.BITGO_WEBHOOK_SECRET));
+  const defaultOperationalSections: MoonPayAdminDiagnosticsReport['operationalSections'] = {
+    bitgoDerivation: {
+      state: bitgoTokenSet ? 'ready' : 'not_configured',
+      labelPt: bitgoTokenSet ? 'BitGo configurado' : 'Não configurado',
+      sameWalletAsMonitoring: true,
+      erc20AliasUsed: cleanEnvValue(env.BITGO_WALLET_ID_USDC_ERC20)
+        ? 'BITGO_WALLET_ID_USDC_ERC20'
+        : cleanEnvValue(env.BITGO_WALLET_ID_ETH_ERC20)
+        ? 'BITGO_WALLET_ID_ETH_ERC20'
+        : cleanEnvValue(env.BITGO_WALLET_ID_USDT_ERC20)
+        ? 'BITGO_WALLET_ID_USDT_ERC20'
+        : null,
+      splAliasUsed: cleanEnvValue(env.BITGO_WALLET_ID_USDC_SPL)
+        ? 'BITGO_WALLET_ID_USDC_SPL'
+        : cleanEnvValue(env.BITGO_WALLET_ID_USDT_SPL)
+        ? 'BITGO_WALLET_ID_USDT_SPL'
+        : cleanEnvValue(env.BITGO_WALLET_ID_SOL_SPL)
+        ? 'BITGO_WALLET_ID_SOL_SPL'
+        : null,
+      conflicts: [],
+      detail: bitgoTokenSet
+        ? 'Derivação e monitorização partilham o mesmo resolvedor unificado de carteiras.'
+        : 'BITGO_ACCESS_TOKEN ausente no servidor; derivação BitGo ainda não validada.',
+    },
+    depositMonitoring: {
+      state: !bitgoTokenSet ? 'not_configured' : bitgoWebhookSet ? 'active' : 'manual_verification',
+      labelPt: !bitgoTokenSet ? 'Não configurado' : bitgoWebhookSet ? 'Webhook configurado' : 'Verificação manual',
+      webhookSecretConfigured: bitgoWebhookSet,
+      erc20IndependentOfUsdt: true,
+      erc20Mode: 'manual_verification',
+      splMode: bitgoWebhookSet ? 'custody_webhook' : 'manual_verification',
+      detail: bitgoWebhookSet
+        ? 'Segredo de webhook BitGo presente. Monitorização USDC ERC20 independente de USDT.'
+        : 'BITGO_WEBHOOK_SECRET ausente; USDC ERC20 permanece em manual_verification.',
+    },
+    usdcErc20Wallet: {
+      state: !combinedWallets.ethereum ? 'not_configured' : 'manual_verification',
+      labelPt: !combinedWallets.ethereum ? 'Não configurada' : 'Verificação manual',
+      tokenCoin: isProduction ? 'erc20:usdc' : 'hteth:tusdc',
+      tokenEnabled: false,
+      walletConfigured: Boolean(combinedWallets.ethereum),
+      maskedAddress: maskAddressSafe(combinedWallets.ethereum),
+      custodyOwnershipStatus: combinedWallets.ethereum ? 'external_unverified' : 'not_configured',
+      custodyOwnershipDetail: combinedWallets.ethereum
+        ? 'Endereço configurado; aguarda consulta BitGo no servidor para confirmar propriedade na custódia interna.'
+        : 'Configure MOONPAY_WALLET_USDC_ETH ou platformSettings/wallets.erc20Address.',
+      monitorMode: 'manual_verification',
+      canAutoActivate: false,
+      blockers: [
+        ...(!combinedWallets.ethereum ? ['Carteira USDC ERC20 ausente.'] : []),
+        ...(!bitgoTokenSet ? ['BITGO_ACCESS_TOKEN ausente.'] : []),
+        ...(!bitgoWebhookSet ? ['BITGO_WEBHOOK_SECRET ausente.'] : []),
+      ],
+    },
+    usdcSplWallet: {
+      state: !combinedWallets.solana ? 'not_configured' : 'awaiting_provider',
+      labelPt: !combinedWallets.solana ? 'Não configurada' : 'Aguarda validação BitGo',
+      tokenCoin: isProduction ? 'sol:usdc' : 'tsol:usdc',
+      tokenEnabled: false,
+      walletConfigured: Boolean(combinedWallets.solana),
+      maskedAddress: maskAddressSafe(combinedWallets.solana),
+      custodyOwnershipStatus: combinedWallets.solana ? 'external_unverified' : 'not_configured',
+      custodyOwnershipDetail: combinedWallets.solana
+        ? 'Endereço Solana Base58 configurado; aguarda consulta BitGo no servidor para confirmar propriedade na custódia interna.'
+        : 'Configure MOONPAY_WALLET_USDC_SOL ou platformSettings/wallets.solanaAddress.',
+      aliasConsistent: true,
+      blockers: [
+        ...(!combinedWallets.solana ? ['Carteira USDC SPL ausente.'] : []),
+        ...(!bitgoTokenSet ? ['BITGO_ACCESS_TOKEN ausente.'] : []),
+      ],
+    },
+    moonpayWebhooks: {
+      state: webhookKeyValid ? 'ready' : 'missing_secret',
+      labelPt: webhookKeyValid ? 'Pronto (chave presente)' : 'Chave em falta',
+      endpointPath: '/api/webhooks/moonpay',
+      signatureHeader: 'Moonpay-Signature-V2',
+      antiReplayWindowSec: MOONPAY_DEFAULT_WEBHOOK_MAX_SKEW_SEC,
+      hmacSelfTestPassed:
+        hmacSelfTest.urlSigningOk && hmacSelfTest.webhookSignatureOk && hmacSelfTest.webhookReplayRejectedOk,
+      detail: webhookKeyValid
+        ? 'MOONPAY_WEBHOOK_KEY configurada com validação HMAC-SHA256 e anti-replay 300s.'
+        : 'Configure MOONPAY_WEBHOOK_KEY nos Secrets do servidor.',
+    },
+    reconciliation: {
+      state: firebaseSaValid && cfgValidation.ok ? 'ready' : 'incomplete',
+      labelPt: firebaseSaValid && cfgValidation.ok ? 'Pronta para execução' : 'Incompleta',
+      endpointPath: '/api/moonpay/reconcile',
+      firebaseAdminConfigured: firebaseSaValid,
+      moonpayApiConfigured: cfgValidation.ok,
+      duplicateTxidLockActive: true,
+      onchainProofRequired: true,
+      detail:
+        firebaseSaValid && cfgValidation.ok
+          ? 'Reconciliação exige prova on-chain (cryptoTransactionId), trava moonpayTxidLocks e ledger atómico.'
+          : 'Requer FIREBASE_SERVICE_ACCOUNT_JSON e credenciais MoonPay válidas no servidor.',
+    },
+  };
+
+  return {
+    ok: true,
+    generatedAt,
+    environment,
+    productionBlockedWarning: isProduction,
+    operationalReady,
+    statusLabelPt,
+    realSandboxTestConfirmed: false,
+    realSandboxTestNote:
+      'A integração só deve ser declarada operacional após uma ordem real concluída no MoonPay Sandbox com confirmação on-chain (cryptoTransactionId) e registo atómico no ledger.',
+    configValidation: {
+      ok: cfgValidation.ok,
+      code: cfgValidation.code,
+      error: cfgValidation.error,
+    },
+    envChecklist,
+    wallets,
+    custodyCompatibility,
+    currencyAudit: {
+      checkedLive: currenciesRes.ok,
+      httpStatus: currenciesRes.status,
+      error: currenciesRes.ok ? null : currenciesRes.error || 'Erro ao consultar /v3/currencies.',
+      items: currencyItems,
+    },
+    webhookInfo: {
+      endpointPath: '/api/webhooks/moonpay',
+      suggestedUrl,
+      signatureHeader: 'Moonpay-Signature-V2',
+      antiReplayWindowSec: MOONPAY_DEFAULT_WEBHOOK_MAX_SKEW_SEC,
+      events: ['transaction_created', 'transaction_updated', 'transaction_failed'],
+      secretConfigured: webhookKeyValid,
+    },
+    hmacSelfTest,
+    operationalSections: params.operationalSectionsOverride || defaultOperationalSections,
+    missingRequirements,
+    nextActions,
   };
 }

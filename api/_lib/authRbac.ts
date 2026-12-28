@@ -94,6 +94,12 @@ export interface VerifiedTokenIdentity {
   email: string;
   emailVerified: boolean;
   projectId: string;
+  claims?: {
+    admin?: boolean;
+    superAdmin?: boolean;
+    masterAdmin?: boolean;
+    role?: string;
+  };
 }
 
 export interface ProtectedMemberRecord {
@@ -114,6 +120,11 @@ export interface AuthPrincipal {
   effectiveRole: StaffRole | 'customer';
   permissions: AdminPermission[];
   source: 'master_uid' | 'admins' | 'staffMembers' | 'none';
+  customClaimsSummary?: {
+    hasAdminClaim: boolean;
+    hasMasterAdminClaim: boolean;
+    roleClaim: string | null;
+  };
 }
 
 export interface FirebaseTargets {
@@ -239,6 +250,12 @@ export function evaluateAdminAccess(params: {
 }): AuthPrincipal {
   const { identity, adminDoc, staffDoc, env = process.env } = params;
 
+  const customClaimsSummary = {
+    hasAdminClaim: Boolean(identity.claims?.admin),
+    hasMasterAdminClaim: Boolean(identity.claims?.masterAdmin || identity.claims?.superAdmin),
+    roleClaim: identity.claims?.role || null,
+  };
+
   if (isMasterAdminUidMatch(identity.uid, identity.emailVerified, env)) {
     return {
       uid: identity.uid,
@@ -250,6 +267,7 @@ export function evaluateAdminAccess(params: {
       effectiveRole: 'master_admin',
       permissions: [...ALL_ADMIN_PERMISSIONS],
       source: 'master_uid',
+      customClaimsSummary,
     };
   }
 
@@ -265,6 +283,7 @@ export function evaluateAdminAccess(params: {
       effectiveRole: 'customer',
       permissions: [],
       source: 'none',
+      customClaimsSummary,
     };
   }
 
@@ -294,6 +313,7 @@ export function evaluateAdminAccess(params: {
       effectiveRole: cappedRole,
       permissions,
       source: candidate.source,
+      customClaimsSummary,
     };
   }
 
@@ -307,6 +327,7 @@ export function evaluateAdminAccess(params: {
     effectiveRole: 'customer',
     permissions: [],
     source: 'none',
+    customClaimsSummary,
   };
 }
 
@@ -476,6 +497,7 @@ export async function verifyFirebaseRequestToken(
     email: verified.email || '',
     emailVerified: Boolean(verified.emailVerified),
     projectId: verified.projectId || t.defaultProjectId,
+    claims: verified.claims,
   };
 }
 

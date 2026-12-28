@@ -10,6 +10,7 @@ import {
   WalletDiagnosticResult,
 } from './types.js';
 import { validateAllowedHttpsUrl, verifyHmacSha256Hex } from './security.js';
+import { resolveUnifiedBitgoWalletId } from './walletResolver.js';
 
 const BITGO_PROD_URL = 'https://app.bitgo.com/api/v2';
 const BITGO_SANDBOX_URL = 'https://app.bitgo-test.com/api/v2';
@@ -121,30 +122,30 @@ function getBitgoCoinInfo(pair: SupportedAssetNetworkPair, env: CustodyEnvironme
 function resolveBitgoWalletId(
   pair: SupportedAssetNetworkPair,
   explicitWalletId?: string,
-): { walletId: string; source: 'request_param' | 'env_pair' | 'env_base_chain' | 'none'; envKeyChecked: string } {
-  const pairEnvKey = `BITGO_WALLET_ID_${pair.asset}_${pair.networkCode}`;
-  if (explicitWalletId?.trim()) {
-    return { walletId: explicitWalletId.trim(), source: 'request_param', envKeyChecked: pairEnvKey };
-  }
-  const fromPair = process.env[pairEnvKey]?.trim();
-  if (fromPair) {
-    return { walletId: fromPair, source: 'env_pair', envKeyChecked: pairEnvKey };
-  }
-  const fallbackMap: Record<string, string> = {
-    BTC: 'BITGO_WALLET_ID_BTC',
-    ERC20: 'BITGO_WALLET_ID_ETH_ERC20',
-    BEP20: 'BITGO_WALLET_ID_BSC_BEP20',
-    SPL: 'BITGO_WALLET_ID_SOL_SPL',
-    TRC20: 'BITGO_WALLET_ID_TRX_TRC20',
+): {
+  walletId: string;
+  source: 'request_param' | 'env_pair' | 'env_base_chain' | 'none';
+  envKeyChecked: string;
+  conflict: boolean;
+  conflictMessage: string | null;
+} {
+  const unified = resolveUnifiedBitgoWalletId({
+    asset: pair.asset,
+    networkCode: pair.networkCode,
+    explicitWalletId,
+    env: process.env,
+  });
+  const mappedSource: 'request_param' | 'env_pair' | 'env_base_chain' | 'none' =
+    unified.source === 'env_alias' ? 'env_base_chain' : unified.source;
+  return {
+    walletId: unified.walletId,
+    source: mappedSource,
+    envKeyChecked: unified.envKeyUsed && unified.envKeyUsed !== unified.primaryEnvKey
+      ? `${unified.primaryEnvKey} (alias: ${unified.envKeyUsed})`
+      : unified.primaryEnvKey,
+    conflict: unified.conflict,
+    conflictMessage: unified.conflictMessage,
   };
-  const fallbackKey = fallbackMap[pair.networkCode];
-  if (fallbackKey) {
-    const fromBase = process.env[fallbackKey]?.trim();
-    if (fromBase) {
-      return { walletId: fromBase, source: 'env_base_chain', envKeyChecked: `${pairEnvKey} (fallback: ${fallbackKey})` };
-    }
-  }
-  return { walletId: '', source: 'none', envKeyChecked: pairEnvKey };
 }
 
 async function discoverFirstActiveWalletId(baseUrl: string, coin: string, token: string): Promise<string> {
@@ -445,6 +446,18 @@ export const bitgoAdapter: CustodyProviderAdapter = {
       };
     }
 
+    if (resolved.conflict && resolved.conflictMessage) {
+      return {
+        ok: false,
+        provider: 'bitgo',
+        environment: env,
+        asset: pair.asset,
+        networkCode: pair.networkCode,
+        code: 'provider_error',
+        error: resolved.conflictMessage,
+      };
+    }
+
     let effectiveWalletId = resolved.walletId;
     if (!effectiveWalletId) {
       effectiveWalletId = await discoverFirstActiveWalletId(endpoint.baseUrl, addressCoin, token);
@@ -479,8 +492,8 @@ export const bitgoAdapter: CustodyProviderAdapter = {
         );
 
       let res = await postAddress(effectiveWalletId);
-      // If configured EVM wallet ID belongs to a companion chain (e.g. tbsc ID passed to hteth), auto-resolve the active coin wallet
-      if (res.status === 404 && (addressCoin === 'hteth' || addressCoin === 'tbsc')) {
+      // Only auto-resolve when NO explicit wallet ID was configured (never silently substitute a configured wallet!)
+      if (res.status === 404 && !resolved.walletId && (addressCoin === 'hteth' || addressCoin === 'tbsc')) {
         const discovered = await discoverFirstActiveWalletId(endpoint.baseUrl, addressCoin, token);
         if (discovered && discovered !== effectiveWalletId) {
           effectiveWalletId = discovered;

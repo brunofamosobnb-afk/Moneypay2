@@ -763,8 +763,8 @@ export const AdminCustodyTab: React.FC = () => {
         </div>
       </section>
 
-      {/* 5. BitGo Test Webhook Signing Keys (Ed25519 / JWKS / Policy Webhooks) */}
-      <AdminWebhookKeysPanel />
+      {/* 5. BitGo Test Webhook Signing Keys (Master Admin only) */}
+      {isSuperAdmin && <AdminWebhookKeysPanel />}
     </div>
   );
 };
