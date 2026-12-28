@@ -1638,9 +1638,21 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
           {selectedMethod === 'moonpay' && (
             <div className="px-4 py-3.5 bg-[#101010] border-t border-[#1F1F1F] space-y-3">
               {receiveAsset === 'BTC' ? (
-                <p className="text-[11px] text-amber-300">
-                  A MoonPay nesta plataforma está configurada para compras de USDT e USDC. Selecione USDT ou USDC para continuar.
-                </p>
+                <div className="rounded-xl bg-amber-950/25 border border-amber-500/30 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-[11px] text-amber-200">
+                    A MoonPay nesta plataforma está configurada para compras de USDT e USDC.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReceiveAsset('USDC');
+                      setMoonpayError(null);
+                    }}
+                    className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-white/10 hover:bg-white/20 text-white border border-white/20 transition shrink-0"
+                  >
+                    Mudar para USDC
+                  </button>
+                </div>
               ) : (
                 <>
                   <div className="space-y-2">

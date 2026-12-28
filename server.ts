@@ -15,6 +15,7 @@ import { discoverBitgoWallets } from './server/custody/bitgoAdapter.js';
 import {
   evaluateBitgoSolanaDepositEvent,
   inspectBitgoSolanaIntegration,
+  verifyBitgoSolanaWalletAddressOwnership,
 } from './server/custody/bitgoSolana.js';
 import {
   evaluateBitgoTronDepositEvent,
@@ -4098,6 +4099,33 @@ async function fetchPlatformWalletsForMoonPay(
   return extractAuthorizedMoonPayWallets(rawDoc, process.env);
 }
 
+// GET /api/custody/solana/verify-address - Strictly read-only Master Admin verification of a BitGo Solana wallet/address/USDC SPL binding
+app.get('/api/custody/solana/verify-address', requireMasterAdmin, async (req: Request, res: Response) => {
+  try {
+    const walletId = String(req.query.walletId || '').trim();
+    const address = String(req.query.address || '').trim();
+    const envRaw = String(req.query.env || 'sandbox').trim().toLowerCase();
+    const env = envRaw === 'production' ? 'production' : 'sandbox';
+    if (!walletId || !address) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Informe os parâmetros walletId e address.',
+      });
+    }
+    const result = await verifyBitgoSolanaWalletAddressOwnership({
+      walletId,
+      address,
+      env,
+    });
+    return res.status(200).json(result);
+  } catch (err) {
+    return res.status(500).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Erro interno ao verificar endereço Solana na BitGo.',
+    });
+  }
+});
+
 // GET /api/moonpay/admin/diagnostics - Master Admin-only sanitized readiness report for MoonPay Sandbox
 app.get('/api/moonpay/admin/diagnostics', requireMasterAdmin, async (req: Request, res: Response) => {
   try {
@@ -4184,11 +4212,13 @@ app.get('/api/moonpay/admin/diagnostics', requireMasterAdmin, async (req: Reques
       network: 'ethereum',
       moonpayAddress: authWallets.ethereum,
       bitgoReceiveAddress: bitgoReport?.usdcErc20?.receiveAddress || null,
+      knownDerivedAddresses: bitgoReport?.usdcErc20?.knownAddresses || [],
     });
     const splOwnership = verifyMoonPayAddressCustodyOwnership({
       network: 'solana',
       moonpayAddress: authWallets.solana,
       bitgoReceiveAddress: bitgoReport?.usdcSpl?.receiveAddress || null,
+      knownDerivedAddresses: bitgoReport?.usdcSpl?.knownAddresses || [],
     });
 
     const derivationConflicts = [
@@ -4346,6 +4376,39 @@ app.get('/api/moonpay/admin/diagnostics', requireMasterAdmin, async (req: Reques
       },
     };
 
+    const probeEndpoint = async (label: string, url: string, method: 'HEAD' | 'GET' = 'GET') => {
+      const started = Date.now();
+      try {
+        let resp = await fetch(url, { method, signal: AbortSignal.timeout(5000) });
+        if (method === 'HEAD' && resp.status === 405) {
+          resp = await fetch(url, { method: 'GET', signal: AbortSignal.timeout(5000) });
+        }
+        return {
+          service: label,
+          url,
+          reachable: resp.status > 0 && resp.status < 500,
+          httpStatus: resp.status,
+          latencyMs: Date.now() - started,
+          error: resp.status >= 500 ? `HTTP ${resp.status}` : null,
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Erro de rede';
+        return {
+          service: label,
+          url,
+          reachable: false,
+          httpStatus: 0,
+          latencyMs: Date.now() - started,
+          error: msg.replace(/pk_(test|live)_[A-Za-z0-9_-]+/g, '[redacted]').slice(0, 120),
+        };
+      }
+    };
+
+    const [checkoutProbe, bitgoPingProbe] = await Promise.all([
+      probeEndpoint('MoonPay Checkout Sandbox', 'https://buy-sandbox.moonpay.com', 'HEAD'),
+      probeEndpoint('BitGo Testnet API (ping)', 'https://app.bitgo-test.com/api/v2/ping', 'GET'),
+    ]);
+
     const report = buildMoonPayAdminDiagnostics({
       env: process.env,
       walletsDoc,
@@ -4359,7 +4422,21 @@ app.get('/api/moonpay/admin/diagnostics', requireMasterAdmin, async (req: Reques
       report.hmacSelfTest.webhookSignatureOk &&
       report.hmacSelfTest.webhookReplayRejectedOk;
 
-    res.status(200).json(report);
+    res.status(200).json({
+      ...report,
+      connectivity: [
+        {
+          service: 'MoonPay API (/v3/currencies)',
+          url: 'https://api.moonpay.com/v3/currencies',
+          reachable: currenciesRes.ok,
+          httpStatus: currenciesRes.status,
+          latencyMs: null,
+          error: currenciesRes.ok ? null : currenciesRes.error || null,
+        },
+        checkoutProbe,
+        bitgoPingProbe,
+      ],
+    });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Erro interno ao gerar diagnóstico MoonPay.';
     console.error('[MOONPAY_ADMIN_DIAGNOSTICS] Erro inesperado:', message);

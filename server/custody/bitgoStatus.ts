@@ -12,6 +12,31 @@ const BITGO_TEST_ORIGIN = 'https://app.bitgo-test.com';
 const BITGO_PROD_ORIGIN = 'https://app.bitgo.com';
 const FETCH_TIMEOUT_MS = 10_000;
 const TRON_ADDRESS_RE = /^T[1-9A-HJ-NP-Za-km-z]{33}$/;
+const EVM_ADDRESS_RE = /^0x[a-fA-F0-9]{40}$/;
+const SOLANA_BASE58_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+
+function extractUniqueValidAddresses(
+  rootAddr: string | null | undefined,
+  addressesPayload: { addresses?: Array<{ address?: string }> } | null | undefined,
+  regex: RegExp,
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const push = (raw: unknown) => {
+    const val = String(raw || '').trim();
+    if (!val || !regex.test(val)) return;
+    if (seen.has(val)) return;
+    seen.add(val);
+    out.push(val);
+  };
+  push(rootAddr);
+  if (Array.isArray(addressesPayload?.addresses)) {
+    for (const entry of addressesPayload!.addresses!) {
+      push(entry?.address);
+    }
+  }
+  return out;
+}
 
 export interface BitgoEnvCheckItem {
   name: string;
@@ -172,6 +197,7 @@ export interface BitgoPrimaryIntegrationReport {
     tokenCoin: string;
     tokenEnabled: boolean;
     receiveAddress: string | null;
+    knownAddresses?: string[];
     addressValid: boolean;
     pendingChainInitialization: boolean;
     balanceString: string;
@@ -191,6 +217,7 @@ export interface BitgoPrimaryIntegrationReport {
     tokenCoin: string;
     tokenEnabled: boolean;
     receiveAddress: string | null;
+    knownAddresses?: string[];
     pendingChainInitialization: boolean;
     balanceString: string;
     confirmedBalanceString: string;
@@ -357,7 +384,7 @@ function buildEnvVars(): BitgoEnvCheckItem[] {
       name: 'BITGO_WALLET_ID_USDT_SPL',
       required: false,
       configured: Boolean(process.env.BITGO_WALLET_ID_USDT_SPL?.trim()),
-      purpose: 'Fixa o Wallet ID da carteira Solana Testnet (USDT SPL) existente.',
+      purpose: 'Fixa o Wallet ID da carteira Solana Testnet existente (partilhado via alias com BITGO_WALLET_ID_USDC_SPL e BITGO_WALLET_ID_SOL_SPL).',
     },
     {
       name: 'BITGO_WALLET_ID_BTC',
@@ -551,6 +578,7 @@ export async function inspectBitgoPrimaryIntegration(
           tokenCoin,
           tokenEnabled: false,
           receiveAddress: null,
+          knownAddresses: [],
           addressValid: false,
           pendingChainInitialization: false,
           balanceString: '0',
@@ -582,6 +610,7 @@ export async function inspectBitgoPrimaryIntegration(
           tokenCoin: isProd ? 'sol:usdc' : 'tsol:usdc',
           tokenEnabled: false,
           receiveAddress: null,
+          knownAddresses: [],
           pendingChainInitialization: false,
           balanceString: '0',
           confirmedBalanceString: '0',
@@ -756,18 +785,24 @@ export async function inspectBitgoPrimaryIntegration(
   const matchedBsc = rawWallets.find((w) => !w.deleted && String(w.coin || '').toLowerCase() === bscCoin);
   const resolvedBscId = bscEnvId || matchedBsc?.id || '';
 
-  const [trxDetailRes, solDetailRes, btcDetailRes, ethDetailRes, bscDetailRes] = await Promise.all([
+  const [trxDetailRes, solDetailRes, solAddressesRes, btcDetailRes, ethDetailRes, ethAddressesRes, bscDetailRes] = await Promise.all([
     resolvedTrxId
       ? getJson<RawWallet>(`${runtime.baseUrl}/${trxCoin}/wallet/${encodeURIComponent(resolvedTrxId)}?allTokens=true`, token)
       : Promise.resolve(null),
     resolvedSolId
       ? getJson<RawWallet>(`${runtime.baseUrl}/${solCoin}/wallet/${encodeURIComponent(resolvedSolId)}?allTokens=true`, token)
       : Promise.resolve(null),
+    resolvedSolId
+      ? getJson<{ addresses?: Array<{ address?: string }> }>(`${runtime.baseUrl}/${solCoin}/wallet/${encodeURIComponent(resolvedSolId)}/addresses?limit=200`, token)
+      : Promise.resolve(null),
     resolvedBtcId
       ? getJson<RawWallet>(`${runtime.baseUrl}/${btcCoin}/wallet/${encodeURIComponent(resolvedBtcId)}`, token)
       : Promise.resolve(null),
     resolvedEthId
       ? getJson<RawWallet>(`${runtime.baseUrl}/${ethCoin}/wallet/${encodeURIComponent(resolvedEthId)}?allTokens=true`, token)
+      : Promise.resolve(null),
+    resolvedEthId
+      ? getJson<{ addresses?: Array<{ address?: string }> }>(`${runtime.baseUrl}/${ethCoin}/wallet/${encodeURIComponent(resolvedEthId)}/addresses?limit=200`, token)
       : Promise.resolve(null),
     resolvedBscId
       ? getJson<RawWallet>(`${runtime.baseUrl}/${bscCoin}/wallet/${encodeURIComponent(resolvedBscId)}?allTokens=true`, token)
@@ -1108,6 +1143,11 @@ export async function inspectBitgoPrimaryIntegration(
       const usdcTok = ethData?.tokens?.[ethUsdcCoin];
       const ethAddr = ethData?.receiveAddress?.address || null;
       const derivationMatches = !ethResolved.conflict && !ethEnvIdMismatch;
+      const ethKnownAddresses = extractUniqueValidAddresses(
+        ethAddr,
+        ethAddressesRes?.ok ? ethAddressesRes.data : null,
+        EVM_ADDRESS_RE,
+      );
       return {
         walletId: ethData?.id || resolvedEthId || null,
         walletLabel: ethData?.label || null,
@@ -1115,7 +1155,8 @@ export async function inspectBitgoPrimaryIntegration(
         tokenCoin: ethUsdcCoin,
         tokenEnabled: Boolean(usdcTok),
         receiveAddress: ethAddr,
-        addressValid: Boolean(ethAddr && /^0x[a-fA-F0-9]{40}$/.test(ethAddr)),
+        knownAddresses: ethKnownAddresses,
+        addressValid: Boolean(ethAddr && EVM_ADDRESS_RE.test(ethAddr)),
         pendingChainInitialization: ethPending,
         balanceString: usdcTok?.balanceString ?? '0',
         confirmedBalanceString: usdcTok?.confirmedBalanceString ?? '0',
@@ -1140,13 +1181,20 @@ export async function inspectBitgoPrimaryIntegration(
     usdcSpl: (() => {
       const solData = solDetailRes?.ok ? solDetailRes.data : null;
       const usdcTok = solData?.tokens?.[solUsdcCoin];
+      const solAddr = solData?.receiveAddress?.address || null;
+      const solKnownAddresses = extractUniqueValidAddresses(
+        solAddr,
+        solAddressesRes?.ok ? solAddressesRes.data : null,
+        SOLANA_BASE58_RE,
+      );
       return {
         walletId: solData?.id || resolvedSolId || null,
         walletLabel: solData?.label || null,
         baseCoin: solCoin,
         tokenCoin: solUsdcCoin,
         tokenEnabled: Boolean(usdcTok),
-        receiveAddress: solData?.receiveAddress?.address || null,
+        receiveAddress: solAddr,
+        knownAddresses: solKnownAddresses,
         pendingChainInitialization: solPending,
         balanceString: usdcTok?.balanceString ?? '0',
         confirmedBalanceString: usdcTok?.confirmedBalanceString ?? '0',

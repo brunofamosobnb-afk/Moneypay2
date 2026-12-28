@@ -11,7 +11,15 @@ import {
 } from '../server/custody/walletResolver.js';
 import { bitgoAdapter } from '../server/custody/bitgoAdapter.js';
 import { inspectBitgoPrimaryIntegration } from '../server/custody/bitgoStatus.js';
+import {
+  evaluateBitgoSolanaDepositEvent,
+  verifyBitgoSolanaWalletAddressOwnership,
+} from '../server/custody/bitgoSolana.js';
 import { findCustodyPair } from '../server/custody/index.js';
+
+const TARGET_SOL_WALLET_ID = '6b28ee23a662620d0efc435e65c61a71';
+const TARGET_SOL_DERIVED_ADDR = '5cLxDSSdX5ZrDWUdaMU51TicXDoxc52ZKPPchSxcScdW';
+const TARGET_SOL_ROOT_ADDR = '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin';
 
 const TEST_PROJECT_ID = 'waking-veld-qm2sj';
 const MASTER_UID = 'Vj5xUuL5HAftgPilEI4sDsJpOgg1';
@@ -465,6 +473,11 @@ describe('BitGo Custody Compatibility & Controlled MoonPay Sandbox Activation Su
       assert.equal(sec.moonpayWebhooks.hmacSelfTestPassed, true);
       assert.equal(sec.reconciliation.state, 'ready');
       assert.equal(sec.reconciliation.duplicateTxidLockActive, true);
+      assert.equal(Array.isArray(body.connectivity), true);
+      assert.equal(body.connectivity.length, 3);
+      assert.equal(body.connectivity[0].reachable, true);
+      assert.equal(body.connectivity[1].service, 'MoonPay Checkout Sandbox');
+      assert.equal(body.connectivity[2].service, 'BitGo Testnet API (ping)');
 
       // Zero secret leakage
       assert.equal(raw.includes('sk_test_NEVER_LEAK_E2E_111'), false);
@@ -482,6 +495,381 @@ describe('BitGo Custody Compatibility & Controlled MoonPay Sandbox Activation Su
       assert.equal(conflictBody.operationalSections.bitgoDerivation.state, 'conflict');
       assert.equal(conflictBody.operationalSections.bitgoDerivation.sameWalletAsMonitoring, false);
       assert.equal(conflictBody.operationalSections.usdcSplWallet.aliasConsistent, false);
+    } finally {
+      globalThis.fetch = origFetch;
+      for (const [k, v] of Object.entries(backup)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
+
+  it('7. Carteira Solana Testnet 6b28ee23... + endereço derivado 5cLxDSSd... valida tsol:usdc, case-sensitivity e aliases', async () => {
+    // Derived address differs from root receiveAddress -> MUST verify via knownDerivedAddresses
+    const derivedOk = verifyMoonPayAddressCustodyOwnership({
+      network: 'solana',
+      moonpayAddress: TARGET_SOL_DERIVED_ADDR,
+      bitgoReceiveAddress: TARGET_SOL_ROOT_ADDR,
+      knownDerivedAddresses: [TARGET_SOL_DERIVED_ADDR],
+    });
+    assert.equal(derivedOk.status, 'verified_custody');
+    assert.equal(derivedOk.matchesInternalCustody, true);
+
+    // Lowercased Solana Base58 address MUST fail as mismatch
+    const lowerFail = verifyMoonPayAddressCustodyOwnership({
+      network: 'solana',
+      moonpayAddress: TARGET_SOL_DERIVED_ADDR.toLowerCase(),
+      bitgoReceiveAddress: TARGET_SOL_ROOT_ADDR,
+      knownDerivedAddresses: [TARGET_SOL_DERIVED_ADDR],
+    });
+    assert.equal(lowerFail.status, 'mismatch');
+    assert.equal(lowerFail.matchesInternalCustody, false);
+
+    // Aliases BITGO_WALLET_ID_USDC_SPL / USDT_SPL / SOL_SPL aligned to target wallet ID
+    const aligned = resolveUnifiedBitgoWalletId({
+      asset: 'USDC',
+      networkCode: 'SPL',
+      env: {
+        BITGO_WALLET_ID_USDC_SPL: TARGET_SOL_WALLET_ID,
+        BITGO_WALLET_ID_USDT_SPL: TARGET_SOL_WALLET_ID,
+        BITGO_WALLET_ID_SOL_SPL: TARGET_SOL_WALLET_ID,
+      },
+    });
+    assert.equal(aligned.walletId, TARGET_SOL_WALLET_ID);
+    assert.equal(aligned.conflict, false);
+
+    // Diverging any single alias triggers conflict
+    const diverged = resolveUnifiedBitgoWalletId({
+      asset: 'USDC',
+      networkCode: 'SPL',
+      env: {
+        BITGO_WALLET_ID_USDC_SPL: TARGET_SOL_WALLET_ID,
+        BITGO_WALLET_ID_USDT_SPL: TARGET_SOL_WALLET_ID,
+        BITGO_WALLET_ID_SOL_SPL: TEST_OTHER_WALLET_ID,
+      },
+    });
+    assert.equal(diverged.conflict, true);
+
+    // MOONPAY_WALLET_USDC_SOL binding accepts usdc_sol and rejects usdc (ERC20) or missing owner
+    const mpOk = identifyMoonPayUsdcDeposit({
+      currencyCode: 'usdc_sol',
+      walletAddress: TARGET_SOL_DERIVED_ADDR,
+      externalCustomerId: 'uid_mp_sol_1',
+      authorizedWallets: { solana: TARGET_SOL_DERIVED_ADDR },
+    });
+    assert.equal(mpOk.ok, true);
+    assert.equal(mpOk.networkCode, 'SPL');
+    assert.equal(mpOk.normalizedAddress, TARGET_SOL_DERIVED_ADDR);
+
+    const mpCrossNet = identifyMoonPayUsdcDeposit({
+      currencyCode: 'usdc',
+      walletAddress: TARGET_SOL_DERIVED_ADDR,
+      externalCustomerId: 'uid_mp_sol_1',
+      authorizedWallets: { ethereum: TEST_ETH_ADDR, solana: TARGET_SOL_DERIVED_ADDR },
+    });
+    assert.equal(mpCrossNet.ok, false);
+    assert.equal(mpCrossNet.errorCode, 'INVALID_ADDRESS');
+
+    // Deposit monitor recognizes tsol:usdc sent to derived address (case-sensitive)
+    const evtOk = evaluateBitgoSolanaDepositEvent({
+      payload: {
+        coin: 'tsol:usdc',
+        transfer: 'tr_sol_derived_001',
+        hash: '5SigDerivedOk1111111111111111111111111111111',
+        state: 'confirmed',
+        destinationAddress: TARGET_SOL_DERIVED_ADDR,
+      },
+      expectedDestinationAddresses: [TARGET_SOL_ROOT_ADDR, TARGET_SOL_DERIVED_ADDR],
+      skipReplayMutation: true,
+    });
+    assert.equal(evtOk.accepted, true);
+    assert.equal(evtOk.asset, 'USDC');
+    assert.equal(evtOk.destinationValid, true);
+    assert.equal(evtOk.creditAllowed, true);
+
+    const evtBadCase = evaluateBitgoSolanaDepositEvent({
+      payload: {
+        coin: 'tsol:usdc',
+        transfer: 'tr_sol_derived_002',
+        hash: '5SigDerivedBad111111111111111111111111111111',
+        state: 'confirmed',
+        destinationAddress: TARGET_SOL_DERIVED_ADDR.toLowerCase(),
+      },
+      expectedDestinationAddresses: [TARGET_SOL_ROOT_ADDR, TARGET_SOL_DERIVED_ADDR],
+      skipReplayMutation: true,
+    });
+    assert.equal(evtBadCase.destinationValid, false);
+    assert.equal(evtBadCase.creditAllowed, false);
+  });
+
+  it('8. verifyBitgoSolanaWalletAddressOwnership nunca inventa resposta sem BITGO_ACCESS_TOKEN e não assume USDT == USDC', async () => {
+    // Without BITGO_ACCESS_TOKEN -> honest unverified response
+    const noToken = await verifyBitgoSolanaWalletAddressOwnership({
+      walletId: TARGET_SOL_WALLET_ID,
+      address: TARGET_SOL_DERIVED_ADDR,
+      env: 'sandbox',
+      envMap: {
+        BITGO_WALLET_ID_USDC_SPL: TARGET_SOL_WALLET_ID,
+        BITGO_WALLET_ID_USDT_SPL: TARGET_SOL_WALLET_ID,
+        BITGO_WALLET_ID_SOL_SPL: TARGET_SOL_WALLET_ID,
+        MOONPAY_WALLET_USDC_SOL: TARGET_SOL_DERIVED_ADDR,
+      },
+    });
+    assert.equal(noToken.bitgoQueried, false);
+    assert.equal(noToken.addressBelongsToWallet, null);
+    assert.equal(noToken.supportsUsdcSpl, null);
+    assert.equal(noToken.canReceiveUsdcSpl, false);
+    assert.equal(noToken.aliasResolution.conflict, false);
+    assert.equal(noToken.aliasResolution.matchesTargetWalletId, true);
+    assert.equal(noToken.moonpayWalletMatch, true);
+
+    // Mock BitGo wallet having tsol:usdt ONLY (NO tsol:usdc) + derived address in /addresses
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes(`/tsol/wallet/${TARGET_SOL_WALLET_ID}?allTokens=true`)) {
+        return new Response(
+          JSON.stringify({
+            id: TARGET_SOL_WALLET_ID,
+            label: 'MONEY PAY Solana Testnet (USDT SPL)',
+            coin: 'tsol',
+            pendingChainInitialization: false,
+            receiveAddress: { address: TARGET_SOL_ROOT_ADDR },
+            tokens: { 'tsol:usdt': { balanceString: '0', confirmedBalanceString: '0' } },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes(`/tsol/wallet/${TARGET_SOL_WALLET_ID}/address/${TARGET_SOL_DERIVED_ADDR}`)) {
+        return new Response(JSON.stringify({ address: TARGET_SOL_DERIVED_ADDR, wallet: TARGET_SOL_WALLET_ID }), { status: 200 });
+      }
+      if (url.includes(`/tsol/wallet/${TARGET_SOL_WALLET_ID}/addresses`)) {
+        return new Response(JSON.stringify({ addresses: [{ address: TARGET_SOL_DERIVED_ADDR }] }), { status: 200 });
+      }
+      if (url.includes(`/tsol/wallet/${TARGET_SOL_WALLET_ID}/webhooks`)) {
+        return new Response(JSON.stringify({ webhooks: [] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    }) as typeof fetch;
+
+    try {
+      const usdtOnly = await verifyBitgoSolanaWalletAddressOwnership({
+        walletId: TARGET_SOL_WALLET_ID,
+        address: TARGET_SOL_DERIVED_ADDR,
+        env: 'sandbox',
+        envMap: {
+          BITGO_ACCESS_TOKEN: 'btgo_dummy_check_only',
+          BITGO_WEBHOOK_SECRET: 'btgo_wh_dummy',
+          BITGO_WALLET_ID_USDC_SPL: TARGET_SOL_WALLET_ID,
+          BITGO_WALLET_ID_USDT_SPL: TARGET_SOL_WALLET_ID,
+          BITGO_WALLET_ID_SOL_SPL: TARGET_SOL_WALLET_ID,
+          MOONPAY_WALLET_USDC_SOL: TARGET_SOL_DERIVED_ADDR,
+        },
+      });
+      assert.equal(usdtOnly.bitgoQueried, true);
+      assert.equal(usdtOnly.addressBelongsToWallet, true);
+      assert.equal(usdtOnly.supportsUsdtSpl, true);
+      assert.equal(usdtOnly.supportsUsdcSpl, false);
+      assert.equal(usdtOnly.canReceiveUsdcSpl, false);
+      assert.ok(usdtOnly.blockers.some((b) => b.includes('tsol:usdc')));
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+
+    // Now simulate wallet WITH tsol:usdc enabled + webhook registered -> canReceiveUsdcSpl = true
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes(`/tsol/wallet/${TARGET_SOL_WALLET_ID}?allTokens=true`)) {
+        return new Response(
+          JSON.stringify({
+            id: TARGET_SOL_WALLET_ID,
+            label: 'MONEY PAY Solana Testnet (USDT SPL)',
+            coin: 'tsol',
+            pendingChainInitialization: false,
+            receiveAddress: { address: TARGET_SOL_ROOT_ADDR },
+            tokens: {
+              'tsol:usdt': { balanceString: '0', confirmedBalanceString: '0' },
+              'tsol:usdc': { balanceString: '0', confirmedBalanceString: '0' },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes(`/tsol/wallet/${TARGET_SOL_WALLET_ID}/address/${TARGET_SOL_DERIVED_ADDR}`)) {
+        return new Response(JSON.stringify({ address: TARGET_SOL_DERIVED_ADDR, wallet: TARGET_SOL_WALLET_ID }), { status: 200 });
+      }
+      if (url.includes(`/tsol/wallet/${TARGET_SOL_WALLET_ID}/addresses`)) {
+        return new Response(JSON.stringify({ addresses: [{ address: TARGET_SOL_DERIVED_ADDR }] }), { status: 200 });
+      }
+      if (url.includes(`/tsol/wallet/${TARGET_SOL_WALLET_ID}/webhooks`)) {
+        return new Response(JSON.stringify({ webhooks: [{ id: 'wh_1' }] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    }) as typeof fetch;
+
+    try {
+      const fullOk = await verifyBitgoSolanaWalletAddressOwnership({
+        walletId: TARGET_SOL_WALLET_ID,
+        address: TARGET_SOL_DERIVED_ADDR,
+        env: 'sandbox',
+        envMap: {
+          BITGO_ACCESS_TOKEN: 'btgo_dummy_check_only',
+          BITGO_WEBHOOK_SECRET: 'btgo_wh_dummy',
+          BITGO_WALLET_ID_USDC_SPL: TARGET_SOL_WALLET_ID,
+          BITGO_WALLET_ID_USDT_SPL: TARGET_SOL_WALLET_ID,
+          BITGO_WALLET_ID_SOL_SPL: TARGET_SOL_WALLET_ID,
+          MOONPAY_WALLET_USDC_SOL: TARGET_SOL_DERIVED_ADDR,
+        },
+      });
+      assert.equal(fullOk.ok, true);
+      assert.equal(fullOk.addressBelongsToWallet, true);
+      assert.equal(fullOk.addressMatchSource, 'address_lookup');
+      assert.equal(fullOk.supportsUsdcSpl, true);
+      assert.equal(fullOk.canReceiveUsdcSpl, true);
+      assert.equal(fullOk.monitoringReady, true);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('9. HTTP E2E diagnostics reconhece endereço derivado via /addresses e /api/custody/solana/verify-address impõe RBAC Master Admin', async () => {
+    const masterJwt = createJwt(MASTER_UID, 'brunofamosobnb@gmail.com');
+    const clientJwt = createJwt('uid_normal_client', 'client@usemoneypay.site');
+    const origFetch = globalThis.fetch;
+    const backup: Record<string, string | undefined> = {};
+    const vars: Record<string, string> = {
+      VITE_MOONPAY_ENV: 'SANDBOX',
+      VITE_MOONPAY_API_KEY: 'pk_test_derived_01',
+      MOONPAY_SECRET_KEY: 'sk_test_NEVER_LEAK_DERIVED_111',
+      MOONPAY_WEBHOOK_KEY: 'wk_test_NEVER_LEAK_DERIVED_222',
+      MOONPAY_WALLET_USDC_ETH: TEST_ETH_ADDR,
+      MOONPAY_WALLET_USDC_SOL: TARGET_SOL_DERIVED_ADDR,
+      BITGO_ACCESS_TOKEN: 'btgo_NEVER_LEAK_DERIVED_333',
+      BITGO_ENTERPRISE_ID: 'ent_e2e_derived',
+      BITGO_WEBHOOK_SECRET: 'btgo_wh_NEVER_LEAK_DERIVED_444',
+      BITGO_WALLET_ID_USDC_ERC20: TEST_ETH_WALLET_ID,
+      BITGO_WALLET_ID_USDC_SPL: TARGET_SOL_WALLET_ID,
+      BITGO_WALLET_ID_USDT_SPL: TARGET_SOL_WALLET_ID,
+      BITGO_WALLET_ID_SOL_SPL: TARGET_SOL_WALLET_ID,
+    };
+    for (const [k, v] of Object.entries(vars)) {
+      backup[k] = process.env[k];
+      process.env[k] = v;
+    }
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.startsWith(baseUrl)) return origFetch(input, init);
+      if (url.includes('securetoken@system.gserviceaccount.com')) {
+        return new Response(JSON.stringify({ [KID]: PUBLIC_PEM }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', 'cache-control': 'max-age=60' },
+        });
+      }
+      if (url.includes('firestore.googleapis.com')) {
+        return new Response(JSON.stringify({ error: { code: 404 } }), { status: 404 });
+      }
+      if (url.startsWith('https://api.moonpay.com/v3/currencies')) {
+        return new Response(JSON.stringify(MOONPAY_CATALOG), { status: 200 });
+      }
+      if (url.includes('/user/session')) {
+        return new Response(JSON.stringify({ session: { scope: ['wallet_view_all'] } }), { status: 200 });
+      }
+      if (url.includes('/enterprise/ent_e2e_derived')) {
+        return new Response(JSON.stringify({ id: 'ent_e2e_derived', name: 'MP Derived' }), { status: 200 });
+      }
+      if (url.includes('/wallets?')) {
+        return new Response(
+          JSON.stringify({
+            wallets: [
+              { id: TEST_ETH_WALLET_ID, coin: 'hteth', label: 'ETH', deleted: false },
+              { id: TARGET_SOL_WALLET_ID, coin: 'tsol', label: 'MONEY PAY Solana Testnet (USDT SPL)', deleted: false },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes(`/hteth/wallet/${TEST_ETH_WALLET_ID}/addresses`)) {
+        return new Response(JSON.stringify({ addresses: [{ address: TEST_ETH_ADDR }] }), { status: 200 });
+      }
+      if (url.includes(`/hteth/wallet/${TEST_ETH_WALLET_ID}`)) {
+        return new Response(
+          JSON.stringify({
+            id: TEST_ETH_WALLET_ID,
+            coin: 'hteth',
+            pendingChainInitialization: false,
+            receiveAddress: { address: TEST_ETH_ADDR },
+            tokens: { 'hteth:tusdc': { balanceString: '0', confirmedBalanceString: '0', spendableBalanceString: '0' } },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes(`/tsol/wallet/${TARGET_SOL_WALLET_ID}/address/${TARGET_SOL_DERIVED_ADDR}`)) {
+        return new Response(JSON.stringify({ address: TARGET_SOL_DERIVED_ADDR, wallet: TARGET_SOL_WALLET_ID }), { status: 200 });
+      }
+      if (url.includes(`/tsol/wallet/${TARGET_SOL_WALLET_ID}/addresses`)) {
+        return new Response(JSON.stringify({ addresses: [{ address: TARGET_SOL_DERIVED_ADDR }] }), { status: 200 });
+      }
+      if (url.includes(`/tsol/wallet/${TARGET_SOL_WALLET_ID}/webhooks`)) {
+        return new Response(JSON.stringify({ webhooks: [{ id: 'wh_sol_1' }] }), { status: 200 });
+      }
+      if (url.includes(`/tsol/wallet/${TARGET_SOL_WALLET_ID}`)) {
+        return new Response(
+          JSON.stringify({
+            id: TARGET_SOL_WALLET_ID,
+            coin: 'tsol',
+            label: 'MONEY PAY Solana Testnet (USDT SPL)',
+            pendingChainInitialization: false,
+            // Root address is DIFFERENT from MOONPAY_WALLET_USDC_SOL!
+            receiveAddress: { address: TARGET_SOL_ROOT_ADDR },
+            tokens: {
+              'tsol:usdt': { balanceString: '0', confirmedBalanceString: '0' },
+              'tsol:usdc': { balanceString: '0', confirmedBalanceString: '0' },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ wallets: [] }), { status: 200 });
+    }) as typeof fetch;
+
+    try {
+      // RBAC checks on new verify-address endpoint
+      assert.equal(
+        (await fetch(`${baseUrl}/api/custody/solana/verify-address?walletId=${TARGET_SOL_WALLET_ID}&address=${TARGET_SOL_DERIVED_ADDR}`)).status,
+        401,
+      );
+      assert.equal(
+        (
+          await fetch(`${baseUrl}/api/custody/solana/verify-address?walletId=${TARGET_SOL_WALLET_ID}&address=${TARGET_SOL_DERIVED_ADDR}`, {
+            headers: { Authorization: `Bearer ${clientJwt}` },
+          })
+        ).status,
+        403,
+      );
+
+      // Master Admin read-only verify-address succeeds
+      const verifyRes = await fetch(
+        `${baseUrl}/api/custody/solana/verify-address?walletId=${TARGET_SOL_WALLET_ID}&address=${TARGET_SOL_DERIVED_ADDR}`,
+        { headers: { Authorization: `Bearer ${masterJwt}` } },
+      );
+      assert.equal(verifyRes.status, 200);
+      const verifyBody = await verifyRes.json();
+      assert.equal(verifyBody.ok, true);
+      assert.equal(verifyBody.addressBelongsToWallet, true);
+      assert.equal(verifyBody.supportsUsdcSpl, true);
+      assert.equal(verifyBody.canReceiveUsdcSpl, true);
+      assert.equal(JSON.stringify(verifyBody).includes('btgo_NEVER_LEAK_DERIVED_333'), false);
+
+      // Diagnostics recognizes DERIVED Solana address (differs from root receiveAddress!)
+      const diagRes = await fetch(`${baseUrl}/api/moonpay/admin/diagnostics`, {
+        headers: { Authorization: `Bearer ${masterJwt}` },
+      });
+      assert.equal(diagRes.status, 200);
+      const diagBody = await diagRes.json();
+      assert.equal(diagBody.operationalSections.usdcSplWallet.custodyOwnershipStatus, 'verified_custody');
+      assert.equal(diagBody.operationalSections.usdcSplWallet.state, 'ready');
+      assert.equal(diagBody.operationalSections.usdcSplWallet.aliasConsistent, true);
     } finally {
       globalThis.fetch = origFetch;
       for (const [k, v] of Object.entries(backup)) {

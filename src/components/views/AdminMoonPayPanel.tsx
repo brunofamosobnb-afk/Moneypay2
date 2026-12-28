@@ -162,6 +162,14 @@ interface MoonPayAdminDiagnosticsDto {
       detail: string;
     };
   };
+  connectivity?: Array<{
+    service: string;
+    url: string;
+    reachable: boolean;
+    httpStatus: number;
+    latencyMs: number | null;
+    error: string | null;
+  }>;
   missingRequirements: string[];
   nextActions: string[];
 }
@@ -436,6 +444,43 @@ export const AdminMoonPayPanel: React.FC = () => {
                   <p className="text-[9px] font-mono text-slate-500">{card.meta}</p>
                 </div>
               ))}
+            </div>
+          )}
+
+          {/* Live Public Connectivity Probes */}
+          {report.connectivity && report.connectivity.length > 0 && (
+            <div className="space-y-2">
+              <h4 className="text-xs font-bold text-[#0A192F] dark:text-white">
+                Diagnóstico de conectividade (sem envio de segredos)
+              </h4>
+              <div className="grid sm:grid-cols-3 gap-2.5 text-[10px]">
+                {report.connectivity.map((probe) => (
+                  <div
+                    key={probe.service}
+                    className="rounded-lg bg-slate-50 dark:bg-[#07111F] border border-slate-200 dark:border-slate-800 px-3 py-2 flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-semibold text-[#0A192F] dark:text-white truncate">{probe.service}</p>
+                      <p className="font-mono text-slate-500 truncate">{probe.url}</p>
+                      {probe.error && <p className="text-red-600 dark:text-red-400 truncate">{probe.error}</p>}
+                    </div>
+                    <div className="text-right shrink-0">
+                      <span
+                        className={`inline-block px-1.5 py-0.5 rounded font-bold ${
+                          probe.reachable
+                            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                            : 'bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300'
+                        }`}
+                      >
+                        {probe.httpStatus > 0 ? `HTTP ${probe.httpStatus}` : 'Erro'}
+                      </span>
+                      {probe.latencyMs != null && (
+                        <p className="font-mono text-slate-400 mt-0.5">{probe.latencyMs} ms</p>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 

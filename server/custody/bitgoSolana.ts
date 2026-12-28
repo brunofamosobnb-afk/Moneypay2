@@ -826,6 +826,7 @@ export interface EvaluatedSolanaDeposit {
 export function evaluateBitgoSolanaDepositEvent(params: {
   payload: Record<string, unknown>;
   expectedDestinationAddress?: string;
+  expectedDestinationAddresses?: string[];
   skipReplayMutation?: boolean;
 }): EvaluatedSolanaDeposit {
   const p = params.payload || {};
@@ -859,9 +860,14 @@ export function evaluateBitgoSolanaDepositEvent(params: {
   }
 
   const formatValid = SOLANA_BASE58_RE.test(destinationAddress);
+  const expectedPool = [
+    ...(params.expectedDestinationAddress ? [params.expectedDestinationAddress.trim()] : []),
+    ...(Array.isArray(params.expectedDestinationAddresses)
+      ? params.expectedDestinationAddresses.map((a) => String(a || '').trim()).filter(Boolean)
+      : []),
+  ];
   const matchesExpected =
-    !params.expectedDestinationAddress ||
-    destinationAddress === params.expectedDestinationAddress.trim();
+    expectedPool.length === 0 || expectedPool.includes(destinationAddress);
   const destinationValid = formatValid && matchesExpected;
 
   // BitGo Solana confirmation uses explicit finalized/confirmed state — NOT 32 EVM blocks
@@ -977,5 +983,355 @@ export function evaluateBitgoSolanaDepositEvent(params: {
     reason: isConfirmedByBitgo
       ? `Depósito ${asset} (SPL) confirmado pela BitGo (state: ${bitgoState}). Pronto para crédito atómico.`
       : `Depósito ${asset} (SPL) detetado (state: ${bitgoState}), a aguardar confirmação final da BitGo antes de creditar saldo.`,
+  };
+}
+
+export interface BitgoSolanaAddressVerificationResult {
+  ok: boolean;
+  environment: CustodyEnvironment;
+  networkCoin: 'sol' | 'tsol';
+  usdcTokenCoin: 'sol:usdc' | 'tsol:usdc';
+  usdtTokenCoin: 'sol:usdt' | 'tsol:usdt';
+  walletId: string;
+  walletIdValidFormat: boolean;
+  address: string;
+  addressValidBase58: boolean;
+  bitgoQueried: boolean;
+  walletFound: boolean;
+  walletLabel: string | null;
+  walletCoin: string | null;
+  pendingChainInitialization: boolean | null;
+  receiveAddress: string | null;
+  addressBelongsToWallet: boolean | null;
+  addressMatchSource: 'receive_address' | 'address_lookup' | 'addresses_list' | 'not_found' | 'not_queried';
+  supportsSol: boolean | null;
+  supportsUsdcSpl: boolean | null;
+  supportsUsdtSpl: boolean | null;
+  canReceiveUsdcSpl: boolean;
+  monitoringReady: boolean;
+  walletWebhooksCount: number | null;
+  webhookSecretConfigured: boolean;
+  knownAddressesCount: number;
+  aliasResolution: {
+    resolvedWalletId: string;
+    envKeyUsed: string | null;
+    checkedAliases: string[];
+    conflict: boolean;
+    conflictMessage: string | null;
+    matchesTargetWalletId: boolean;
+  };
+  moonpayWalletMatch: boolean | null;
+  blockers: string[];
+  testedAt: string;
+  message: string;
+}
+
+const BITGO_WALLET_ID_HEX_RE = /^[0-9a-f]{24,36}$/i;
+
+/**
+ * Strictly read-only verification against the BitGo API to confirm:
+ * 1) Target Solana address belongs to the specified BitGo wallet (root or derived).
+ * 2) Wallet explicitly has the target USDC SPL token (tsol:usdc / sol:usdc) enabled.
+ * 3) Address can receive USDC SPL (never assumes USDT SPL implies USDC SPL).
+ * 4) Alias consistency across BITGO_WALLET_ID_USDC_SPL / USDT_SPL / SOL_SPL and MOONPAY_WALLET_USDC_SOL.
+ *
+ * Never creates wallets, never alters funds, never exposes credentials.
+ */
+export async function verifyBitgoSolanaWalletAddressOwnership(params: {
+  walletId: string;
+  address: string;
+  env?: CustodyEnvironment;
+  envMap?: Record<string, string | undefined>;
+}): Promise<BitgoSolanaAddressVerificationResult> {
+  const testedAt = new Date().toISOString();
+  const envMap = params.envMap || process.env;
+  const requestedEnv: CustodyEnvironment = params.env || 'sandbox';
+  const runtime = resolveBitgoRuntime(requestedEnv);
+  const env = runtime.effectiveEnv;
+  const networkCoin: 'sol' | 'tsol' = env === 'production' ? 'sol' : 'tsol';
+  const usdcTokenCoin: 'sol:usdc' | 'tsol:usdc' = env === 'production' ? 'sol:usdc' : 'tsol:usdc';
+  const usdtTokenCoin: 'sol:usdt' | 'tsol:usdt' = env === 'production' ? 'sol:usdt' : 'tsol:usdt';
+
+  const walletId = String(params.walletId || '').trim();
+  const address = String(params.address || '').trim();
+  const walletIdValidFormat = BITGO_WALLET_ID_HEX_RE.test(walletId);
+  const addressValidBase58 = SOLANA_BASE58_RE.test(address);
+
+  const alias = resolveUnifiedBitgoWalletId({
+    asset: 'USDC',
+    networkCode: 'SPL',
+    env: envMap,
+  });
+  const matchesTargetWalletId = !alias.walletId || alias.walletId === walletId;
+  const moonpaySolAddr = String(envMap.MOONPAY_WALLET_USDC_SOL || '').trim();
+  const moonpayWalletMatch = moonpaySolAddr ? moonpaySolAddr === address : null;
+  const webhookSecretConfigured = Boolean(String(envMap.BITGO_WEBHOOK_SECRET || '').trim());
+  const token = String(envMap.BITGO_ACCESS_TOKEN || '').trim();
+
+  const blockers: string[] = [];
+  if (!walletIdValidFormat) blockers.push('Wallet ID BitGo com formato inválido.');
+  if (!addressValidBase58) blockers.push('Endereço Solana inválido (esperado Base58 case-sensitive, 32–44 caracteres).');
+  if (alias.conflict && alias.conflictMessage) blockers.push(alias.conflictMessage);
+  if (!matchesTargetWalletId) {
+    blockers.push(`Alias configurado em ${alias.envKeyUsed || alias.primaryEnvKey} aponta para outra carteira (${alias.walletId}) diferente do alvo informado.`);
+  }
+  if (moonpayWalletMatch === false) {
+    blockers.push('MOONPAY_WALLET_USDC_SOL diverge do endereço Solana verificado (comparação Base58 case-sensitive).');
+  }
+
+  if (!token) {
+    blockers.push('BITGO_ACCESS_TOKEN ausente no servidor — não foi possível consultar a API privada BitGo para validar posse real do endereço.');
+    return {
+      ok: false,
+      environment: env,
+      networkCoin,
+      usdcTokenCoin,
+      usdtTokenCoin,
+      walletId,
+      walletIdValidFormat,
+      address,
+      addressValidBase58,
+      bitgoQueried: false,
+      walletFound: false,
+      walletLabel: null,
+      walletCoin: null,
+      pendingChainInitialization: null,
+      receiveAddress: null,
+      addressBelongsToWallet: null,
+      addressMatchSource: 'not_queried',
+      supportsSol: null,
+      supportsUsdcSpl: null,
+      supportsUsdtSpl: null,
+      canReceiveUsdcSpl: false,
+      monitoringReady: false,
+      walletWebhooksCount: null,
+      webhookSecretConfigured,
+      knownAddressesCount: 0,
+      aliasResolution: {
+        resolvedWalletId: alias.walletId,
+        envKeyUsed: alias.envKeyUsed,
+        checkedAliases: alias.checkedAliases,
+        conflict: alias.conflict,
+        conflictMessage: alias.conflictMessage,
+        matchesTargetWalletId,
+      },
+      moonpayWalletMatch,
+      blockers,
+      testedAt,
+      message: 'Verificação live na API BitGo não executada: BITGO_ACCESS_TOKEN ausente neste ambiente.',
+    };
+  }
+
+  if (!walletIdValidFormat || !addressValidBase58) {
+    return {
+      ok: false,
+      environment: env,
+      networkCoin,
+      usdcTokenCoin,
+      usdtTokenCoin,
+      walletId,
+      walletIdValidFormat,
+      address,
+      addressValidBase58,
+      bitgoQueried: false,
+      walletFound: false,
+      walletLabel: null,
+      walletCoin: null,
+      pendingChainInitialization: null,
+      receiveAddress: null,
+      addressBelongsToWallet: false,
+      addressMatchSource: 'not_queried',
+      supportsSol: null,
+      supportsUsdcSpl: null,
+      supportsUsdtSpl: null,
+      canReceiveUsdcSpl: false,
+      monitoringReady: false,
+      walletWebhooksCount: null,
+      webhookSecretConfigured,
+      knownAddressesCount: 0,
+      aliasResolution: {
+        resolvedWalletId: alias.walletId,
+        envKeyUsed: alias.envKeyUsed,
+        checkedAliases: alias.checkedAliases,
+        conflict: alias.conflict,
+        conflictMessage: alias.conflictMessage,
+        matchesTargetWalletId,
+      },
+      moonpayWalletMatch,
+      blockers,
+      testedAt,
+      message: blockers[0] || 'Parâmetros de carteira ou endereço inválidos.',
+    };
+  }
+
+  const [walletRes, addrLookupRes, addressesListRes, webhooksRes] = await Promise.all([
+    fetchJsonWithTimeout<BitgoWalletPayload>(
+      `${runtime.baseUrl}/${networkCoin}/wallet/${encodeURIComponent(walletId)}?allTokens=true`,
+      token,
+    ),
+    fetchJsonWithTimeout<{ address?: string; wallet?: string }>(
+      `${runtime.baseUrl}/${networkCoin}/wallet/${encodeURIComponent(walletId)}/address/${encodeURIComponent(address)}`,
+      token,
+    ),
+    fetchJsonWithTimeout<{ addresses?: Array<{ address?: string }> }>(
+      `${runtime.baseUrl}/${networkCoin}/wallet/${encodeURIComponent(walletId)}/addresses?limit=200`,
+      token,
+    ),
+    fetchJsonWithTimeout<{ webhooks?: Array<Record<string, unknown>> }>(
+      `${runtime.baseUrl}/${networkCoin}/wallet/${encodeURIComponent(walletId)}/webhooks`,
+      token,
+    ),
+  ]);
+
+  if (!walletRes.ok || !walletRes.data?.id) {
+    blockers.push(
+      `Não foi possível consultar a carteira ${walletId} na BitGo (${networkCoin}, HTTP ${walletRes.status || 'rede'}).`,
+    );
+    return {
+      ok: false,
+      environment: env,
+      networkCoin,
+      usdcTokenCoin,
+      usdtTokenCoin,
+      walletId,
+      walletIdValidFormat,
+      address,
+      addressValidBase58,
+      bitgoQueried: true,
+      walletFound: false,
+      walletLabel: null,
+      walletCoin: null,
+      pendingChainInitialization: null,
+      receiveAddress: null,
+      addressBelongsToWallet: null,
+      addressMatchSource: 'not_queried',
+      supportsSol: null,
+      supportsUsdcSpl: null,
+      supportsUsdtSpl: null,
+      canReceiveUsdcSpl: false,
+      monitoringReady: false,
+      walletWebhooksCount: null,
+      webhookSecretConfigured,
+      knownAddressesCount: 0,
+      aliasResolution: {
+        resolvedWalletId: alias.walletId,
+        envKeyUsed: alias.envKeyUsed,
+        checkedAliases: alias.checkedAliases,
+        conflict: alias.conflict,
+        conflictMessage: alias.conflictMessage,
+        matchesTargetWalletId,
+      },
+      moonpayWalletMatch,
+      blockers,
+      testedAt,
+      message: blockers[blockers.length - 1],
+    };
+  }
+
+  const w = walletRes.data;
+  const walletCoin = String(w.coin || '').trim().toLowerCase() || null;
+  const receiveAddress = w.receiveAddress?.address ? String(w.receiveAddress.address).trim() : null;
+  const pendingChainInitialization = Boolean(w.pendingChainInitialization);
+  const tokens = w.tokens || {};
+
+  const supportsSol = walletCoin === networkCoin;
+  const supportsUsdcSpl = Boolean(tokens[usdcTokenCoin]);
+  const supportsUsdtSpl = Boolean(tokens[usdtTokenCoin]);
+
+  const listAddresses = Array.isArray(addressesListRes.data?.addresses)
+    ? addressesListRes.data!.addresses!.map((a) => String(a?.address || '').trim()).filter((a) => SOLANA_BASE58_RE.test(a))
+    : [];
+  const uniqueKnown = new Set<string>([
+    ...(receiveAddress && SOLANA_BASE58_RE.test(receiveAddress) ? [receiveAddress] : []),
+    ...listAddresses,
+  ]);
+
+  let addressMatchSource: BitgoSolanaAddressVerificationResult['addressMatchSource'] = 'not_found';
+  if (receiveAddress && receiveAddress === address) {
+    addressMatchSource = 'receive_address';
+  } else if (
+    addrLookupRes.ok &&
+    addrLookupRes.data?.address === address &&
+    (!addrLookupRes.data?.wallet || addrLookupRes.data.wallet === w.id)
+  ) {
+    addressMatchSource = 'address_lookup';
+    uniqueKnown.add(address);
+  } else if (listAddresses.includes(address)) {
+    addressMatchSource = 'addresses_list';
+  }
+
+  const addressBelongsToWallet = addressMatchSource !== 'not_found';
+  const walletWebhooksCount = webhooksRes.ok && Array.isArray(webhooksRes.data?.webhooks)
+    ? webhooksRes.data!.webhooks!.length
+    : null;
+  const monitoringReady =
+    webhookSecretConfigured &&
+    Boolean(walletWebhooksCount && walletWebhooksCount > 0) &&
+    !alias.conflict &&
+    matchesTargetWalletId;
+
+  if (!supportsSol) {
+    blockers.push(`A carteira ${walletId} tem coin="${walletCoin}" em vez de "${networkCoin}".`);
+  }
+  if (!addressBelongsToWallet) {
+    blockers.push(`O endereço ${address} NÃO foi encontrado como receiveAddress nem em endereços derivados da carteira ${walletId} na BitGo.`);
+  }
+  if (!supportsUsdcSpl) {
+    blockers.push(`A carteira ${walletId} NÃO possui o token ${usdcTokenCoin} habilitado (suporte a ${usdtTokenCoin} não garante suporte a USDC SPL).`);
+  }
+  if (pendingChainInitialization) {
+    blockers.push('Carteira aguarda inicialização on-chain na BitGo (pendingChainInitialization).');
+  }
+  if (!webhookSecretConfigured) {
+    blockers.push('BITGO_WEBHOOK_SECRET ausente no servidor para monitorização automática de depósitos.');
+  }
+  if (walletWebhooksCount === 0) {
+    blockers.push(`Nenhum webhook registado na carteira BitGo ${walletId} (${networkCoin}).`);
+  }
+
+  const canReceiveUsdcSpl = Boolean(
+    supportsSol && addressBelongsToWallet && supportsUsdcSpl && !alias.conflict && matchesTargetWalletId,
+  );
+
+  return {
+    ok: canReceiveUsdcSpl && blockers.length === 0,
+    environment: env,
+    networkCoin,
+    usdcTokenCoin,
+    usdtTokenCoin,
+    walletId: w.id || walletId,
+    walletIdValidFormat,
+    address,
+    addressValidBase58,
+    bitgoQueried: true,
+    walletFound: true,
+    walletLabel: w.label || null,
+    walletCoin,
+    pendingChainInitialization,
+    receiveAddress,
+    addressBelongsToWallet,
+    addressMatchSource,
+    supportsSol,
+    supportsUsdcSpl,
+    supportsUsdtSpl,
+    canReceiveUsdcSpl,
+    monitoringReady,
+    walletWebhooksCount,
+    webhookSecretConfigured,
+    knownAddressesCount: uniqueKnown.size,
+    aliasResolution: {
+      resolvedWalletId: alias.walletId,
+      envKeyUsed: alias.envKeyUsed,
+      checkedAliases: alias.checkedAliases,
+      conflict: alias.conflict,
+      conflictMessage: alias.conflictMessage,
+      matchesTargetWalletId,
+    },
+    moonpayWalletMatch,
+    blockers,
+    testedAt,
+    message: canReceiveUsdcSpl
+      ? `Endereço confirmado na carteira BitGo ${w.id} (${addressMatchSource}) com suporte a ${usdcTokenCoin}.`
+      : blockers[0] || `Endereço ou token ${usdcTokenCoin} não confirmado na carteira BitGo ${walletId}.`,
   };
 }
