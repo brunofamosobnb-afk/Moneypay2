@@ -2133,6 +2133,9 @@ app.post('/api/transak/options', requireFirebaseAuth, async (req: Request, res: 
 
     const cleanEnvVal = (v?: string) => (v || '').replace(/^['"]|['"]$/g, '').trim();
     const apiKey = cleanEnvVal(process.env.VITE_TRANSAK_API_KEY);
+    const apiSecretConfigured = Boolean(cleanEnvVal(process.env.TRANSAK_API_SECRET));
+    const apiKeyConfigured = Boolean(apiKey);
+    const credentialsConfigured = apiKeyConfigured && apiSecretConfigured;
     const transakEnv = resolveTransakRuntimeEnv(process.env);
     if (!transakEnv.ok) {
       res.status(500).json({
@@ -2140,6 +2143,11 @@ app.post('/api/transak/options', requireFirebaseAuth, async (req: Request, res: 
         code: transakEnv.code,
         error: transakEnv.error,
         environment: transakEnv.environment,
+        environmentSource: transakEnv.source,
+        envMismatch: transakEnv.envMismatch,
+        apiKeyConfigured,
+        apiSecretConfigured,
+        credentialsConfigured,
       });
       return;
     }
@@ -2164,6 +2172,12 @@ app.post('/api/transak/options', requireFirebaseAuth, async (req: Request, res: 
       ok: true,
       requestId,
       environment,
+      environmentSource: transakEnv.source,
+      apiBaseUrl: transakEnv.apiBaseUrl,
+      widgetBaseUrl: transakEnv.widgetBaseUrl,
+      apiKeyConfigured,
+      apiSecretConfigured,
+      credentialsConfigured,
       fiatCurrency: normalizedFiat,
       fiatPreserved: rawFiat !== 'AOA',
       cryptoCurrency: cryptoUpper,
@@ -2175,7 +2189,9 @@ app.post('/api/transak/options', requireFirebaseAuth, async (req: Request, res: 
     };
 
     if (!apiKey) {
-      const missingKeyMsg = 'Chave Transak ausente no servidor — disponibilidade real não confirmada.';
+      const missingKeyMsg = isProd
+        ? 'Credencial LIVE VITE_TRANSAK_API_KEY ausente no servidor — checkout de produção bloqueado até configuração completa.'
+        : 'Chave Transak ausente no servidor — disponibilidade real não confirmada.';
       res.status(200).json({
         ...baseResponse,
         liveAvailable: false,
@@ -2678,6 +2694,10 @@ app.post('/api/transak/create-session', requireFirebaseAuth, async (req: Request
     const gatewayBaseUrl = transakEnv.gatewayBaseUrl;
 
     if (!apiKey || !apiSecret) {
+      const missingVars = [
+        !apiKey ? 'VITE_TRANSAK_API_KEY' : null,
+        !apiSecret ? 'TRANSAK_API_SECRET' : null,
+      ].filter(Boolean);
       console.error('[TRANSAK_CREATE_SESSION] Credenciais ausentes no servidor:', {
         requestId,
         environment,
@@ -2685,7 +2705,10 @@ app.post('/api/transak/create-session', requireFirebaseAuth, async (req: Request
         hasApiSecret: Boolean(apiSecret),
       });
       res.status(500).json({
-        error: 'Credenciais Transak não configuradas no servidor.',
+        code: 'MISSING_CREDENTIALS',
+        environment,
+        environmentSource: transakEnv.source,
+        error: `Credenciais Transak (${environment}) não configuradas no servidor: ${missingVars.join(', ')}.`,
         requestId,
       });
       return;
@@ -2947,8 +2970,36 @@ app.post('/api/transak/create-session', requireFirebaseAuth, async (req: Request
       return;
     }
 
+    const expectedWidgetOrigin = isProd
+      ? 'https://global.transak.com'
+      : 'https://global-stg.transak.com';
+    let actualWidgetOrigin = '';
+    try {
+      actualWidgetOrigin = new URL(attempt.url).origin;
+    } catch {
+      actualWidgetOrigin = '';
+    }
+    if (actualWidgetOrigin !== expectedWidgetOrigin) {
+      console.error('[TRANSAK_CREATE_SESSION] Origem do widgetUrl diverge do ambiente configurado:', {
+        requestId,
+        environment,
+        expectedWidgetOrigin,
+        actualWidgetOrigin: actualWidgetOrigin || 'INVALID',
+      });
+      res.status(502).json({
+        code: 'WIDGET_ORIGIN_ENV_MISMATCH',
+        environment,
+        error: `Segurança: a URL devolvida pela Transak não corresponde ao ambiente ${environment}. Verifique se as credenciais configuradas pertencem a ${environment}.`,
+        requestId,
+      });
+      return;
+    }
+
     res.status(200).json({
       requestId,
+      environment,
+      environmentSource: transakEnv.source,
+      widgetBaseUrl: expectedWidgetOrigin,
       widgetUrl: attempt.url,
       ...(attempt.sessionId ? { sessionId: attempt.sessionId } : {}),
       partnerCustomerId: cleanUid,

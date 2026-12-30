@@ -320,4 +320,53 @@ test('Master Admin integrations UI removes hardcoded sandbox query and server ro
   assert.equal(serverSrc.includes('resolveMoonPayRuntimeEnv(process.env)'), true);
   assert.equal(serverSrc.includes('resolveBitgoWebhookOrigin('), true);
   assert.equal(serverSrc.includes('fetchBitgoJwks('), true);
+  assert.equal(serverSrc.includes('WIDGET_ORIGIN_ENV_MISMATCH'), true);
+  assert.equal(serverSrc.includes('environmentSource: transakEnv.source'), true);
+  assert.equal(serverSrc.includes('credentialsConfigured'), true);
+});
+
+test('DepositView syncs Transak environment from backend, displays PRODUCTION badge, and blocks conflicts or missing LIVE credentials', () => {
+  const depositPath = path.resolve(process.cwd(), 'src/components/views/DepositView.tsx');
+  const depositSrc = fs.readFileSync(depositPath, 'utf8');
+
+  assert.equal(
+    depositSrc.includes('const transakEnv ='),
+    false,
+    'DepositView must not keep transakEnv as a hardcoded build-time constant',
+  );
+  assert.equal(
+    depositSrc.includes("useState<'STAGING' | 'PRODUCTION'>("),
+    true,
+    'DepositView must hold transakEnv in reactive state synced from backend',
+  );
+  assert.equal(
+    depositSrc.includes('setTransakEnv(data.environment)'),
+    true,
+    'DepositView must sync transakEnv from /api/transak/options',
+  );
+  assert.equal(
+    depositSrc.includes('setTransakEnv(payload.environment)'),
+    true,
+    'DepositView must sync transakEnv from /api/transak/create-session',
+  );
+  assert.equal(
+    depositSrc.includes('setTransakSessionEnv(effectiveEnv)'),
+    true,
+    'DepositView modal badge must use the session environment returned by the backend',
+  );
+  assert.equal(
+    depositSrc.includes('WIDGET_ORIGIN_ENV_MISMATCH') || depositSrc.includes('actualOrigin !== expectedOrigin'),
+    true,
+    'DepositView must reject widget URLs whose origin mismatches the resolved environment',
+  );
+  assert.equal(
+    depositSrc.includes('PRODUCTION') && depositSrc.includes('STAGING') && depositSrc.includes('ERRO ENV'),
+    true,
+    'DepositView must render PRODUCTION, STAGING, or ERRO ENV badges accurately',
+  );
+  assert.equal(
+    depositSrc.includes("transakEnv === 'PRODUCTION' && transakCredentialsReady === false"),
+    true,
+    'DepositView must block PRODUCTION checkout when LIVE credentials are missing on the server',
+  );
 });

@@ -225,10 +225,16 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
   } | null>(null);
   const [showMoreMethodDetails, setShowMoreMethodDetails] = useState<boolean>(false);
   const confirmingOrdersRef = useRef<Set<string>>(new Set());
-  const transakEnv =
+  const [transakEnv, setTransakEnv] = useState<'STAGING' | 'PRODUCTION'>(
     String(import.meta.env.VITE_TRANSAK_ENV || 'STAGING').toUpperCase() === 'PRODUCTION'
       ? 'PRODUCTION'
-      : 'STAGING';
+      : 'STAGING',
+  );
+  const [transakEnvSource, setTransakEnvSource] = useState<string>('frontend_build');
+  const [transakEnvConflict, setTransakEnvConflict] = useState<string | null>(null);
+  const [transakCredentialsReady, setTransakCredentialsReady] = useState<boolean | null>(null);
+  const [transakSessionEnv, setTransakSessionEnv] = useState<'STAGING' | 'PRODUCTION' | null>(null);
+  const [transakEnvSynced, setTransakEnvSynced] = useState<boolean>(false);
 
   // MoonPay independent checkout state
   const [moonpayEnv, setMoonpayEnv] = useState<'SANDBOX' | 'PRODUCTION'>(
@@ -730,8 +736,13 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
             paymentMethod: preferredCardMethod,
           }),
         });
-        if (!resp.ok || cancelled) return;
         const data = (await resp.json().catch(() => null)) as {
+          ok?: boolean;
+          code?: string;
+          error?: string;
+          environment?: 'STAGING' | 'PRODUCTION';
+          environmentSource?: string;
+          credentialsConfigured?: boolean;
           liveAvailable?: boolean;
           paymentOptions?: TransakLiveOption[] | null;
           quote?: TransakLiveQuote | null;
@@ -746,7 +757,36 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
           providerError?: string | null;
           reason?: string;
         } | null;
-        if (!data || cancelled) return;
+        if (cancelled) return;
+        if (!resp.ok) {
+          setTransakLiveChecked(true);
+          setTransakLiveOptions(null);
+          setTransakLiveQuote(null);
+          if (data?.code === 'ENV_CONFLICT' || data?.code === 'INVALID_ENV') {
+            setTransakEnvConflict(
+              data.error ||
+                'Conflito de ambiente Transak entre servidor e frontend. Alinhe TRANSAK_ENV e VITE_TRANSAK_ENV.',
+            );
+            setTransakCredentialsReady(false);
+            setTransakEnvSynced(true);
+          }
+          if (data?.providerError || data?.error) {
+            setTransakLiveReason(data.providerError || data.error || null);
+          }
+          return;
+        }
+        if (!data) return;
+        setTransakEnvConflict(null);
+        setTransakEnvSynced(true);
+        if (data.environment === 'PRODUCTION' || data.environment === 'STAGING') {
+          setTransakEnv(data.environment);
+        }
+        if (typeof data.environmentSource === 'string' && data.environmentSource) {
+          setTransakEnvSource(data.environmentSource);
+        }
+        if (typeof data.credentialsConfigured === 'boolean') {
+          setTransakCredentialsReady(data.credentialsConfigured);
+        }
         setTransakLiveChecked(true);
         setTransakLiveOptions(Array.isArray(data.paymentOptions) ? data.paymentOptions : null);
         setTransakLiveQuote(data.quote || null);
@@ -828,6 +868,28 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
     const check = validateCardPreconditions();
     if (!check || !user?.uid) return;
 
+    if (transakEnvConflict) {
+      setCardError(transakEnvConflict);
+      pushToast({
+        type: 'error',
+        title: 'Conflito de ambiente Transak',
+        description: transakEnvConflict,
+      });
+      return;
+    }
+
+    if (transakEnv === 'PRODUCTION' && transakCredentialsReady === false) {
+      const msg =
+        'Checkout Transak em PRODUCTION bloqueado: credenciais LIVE (VITE_TRANSAK_API_KEY / TRANSAK_API_SECRET) ausentes no servidor.';
+      setCardError(msg);
+      pushToast({
+        type: 'error',
+        title: 'Configuração LIVE pendente',
+        description: msg,
+      });
+      return;
+    }
+
     setCardError(null);
     setCardSessionLoading(true);
 
@@ -866,9 +928,28 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
       });
 
       const payload = (await response.json().catch(() => ({}))) as {
+        code?: string;
+        environment?: 'STAGING' | 'PRODUCTION';
+        environmentSource?: string;
         widgetUrl?: string;
         error?: unknown;
       };
+
+      if (payload?.environment === 'PRODUCTION' || payload?.environment === 'STAGING') {
+        setTransakEnv(payload.environment);
+        setTransakEnvSynced(true);
+      }
+      if (typeof payload?.environmentSource === 'string' && payload.environmentSource) {
+        setTransakEnvSource(payload.environmentSource);
+      }
+      if (payload?.code === 'ENV_CONFLICT' || payload?.code === 'INVALID_ENV') {
+        setTransakEnvConflict(
+          toSafeErrorString(
+            payload?.error,
+            'Conflito crítico de ambiente Transak entre frontend e backend.',
+          ),
+        );
+      }
 
       if (!response.ok || !payload?.widgetUrl) {
         throw new Error(
@@ -884,8 +965,24 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
         throw new Error('A API não devolveu uma URL segura válida para o checkout Transak.');
       }
 
+      const effectiveEnv: 'STAGING' | 'PRODUCTION' =
+        payload.environment === 'PRODUCTION' || payload.environment === 'STAGING'
+          ? payload.environment
+          : transakEnv;
+      const expectedOrigin =
+        effectiveEnv === 'PRODUCTION'
+          ? 'https://global.transak.com'
+          : 'https://global-stg.transak.com';
+      const actualOrigin = new URL(safeUrl).origin;
+      if (actualOrigin !== expectedOrigin) {
+        throw new Error(
+          `Segurança: URL de checkout (${actualOrigin}) incompatível com o ambiente ${effectiveEnv}.`,
+        );
+      }
+
       confirmingOrdersRef.current.clear();
       setActiveTransakOrderId(null);
+      setTransakSessionEnv(effectiveEnv);
       setTransakWidgetUrl(safeUrl);
       setActiveModal('card');
     } catch (err) {
@@ -1503,6 +1600,48 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
 
           {selectedMethod === 'card' && (
             <div className="px-4 py-3.5 bg-[#101010] border-t border-[#1F1F1F] space-y-3">
+              {/* Estado real do ambiente Transak sincronizado com o backend */}
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                <span className="uppercase font-semibold tracking-wider text-zinc-400">
+                  Ambiente Transak
+                </span>
+                {transakEnvConflict ? (
+                  <span className="px-1.5 py-0.5 rounded font-mono font-bold uppercase bg-red-500/15 text-red-400 border border-red-500/30">
+                    ERRO / CONFLITO
+                  </span>
+                ) : !transakEnvSynced ? (
+                  <span className="px-1.5 py-0.5 rounded font-mono font-semibold uppercase bg-zinc-800 text-zinc-300 border border-zinc-700">
+                    A verificar servidor...
+                  </span>
+                ) : transakEnv === 'PRODUCTION' ? (
+                  <span className="px-1.5 py-0.5 rounded font-mono font-bold uppercase bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                    PRODUCTION
+                  </span>
+                ) : (
+                  <span className="px-1.5 py-0.5 rounded font-mono font-bold uppercase bg-amber-500/15 text-amber-400 border border-amber-500/30">
+                    STAGING
+                  </span>
+                )}
+              </div>
+
+              {transakEnvConflict && (
+                <div className="rounded-xl bg-red-950/35 border border-red-500/35 px-3 py-2 text-[11px] text-red-200 flex items-start gap-2">
+                  <AlertCircle className="w-3.5 h-3.5 text-red-400 shrink-0 mt-0.5" />
+                  <span>{transakEnvConflict}</span>
+                </div>
+              )}
+
+              {!transakEnvConflict && transakEnv === 'PRODUCTION' && transakCredentialsReady === false && (
+                <div className="rounded-xl bg-amber-950/35 border border-amber-500/35 px-3 py-2 text-[11px] text-amber-200 flex items-start gap-2">
+                  <AlertCircle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                  <span>
+                    Checkout <strong>PRODUCTION</strong> bloqueado: credenciais LIVE (
+                    <span className="font-mono">VITE_TRANSAK_API_KEY</span> /{' '}
+                    <span className="font-mono">TRANSAK_API_SECRET</span>) ainda não estão configuradas no servidor.
+                  </span>
+                </div>
+              )}
+
               {/* Seleção de rede suportada pela Transak (TRON/TRC20 não é enviado para checkout EVM) */}
               {receiveAsset !== 'BTC' && (
                 <div className="space-y-1.5">
@@ -1891,7 +2030,7 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
           {showMoreMethodDetails && (
             <div className="rounded-2xl bg-[#121212] border border-[#242424] p-4 text-left text-[11px] text-zinc-400 space-y-2">
               <p className="font-semibold text-white">Compatibilidade real de redes e métodos</p>
-              <p>• <strong>Transak ({transakEnv}):</strong> preserva {payCurrency === 'AOA' ? 'USD (AOA não suportado)' : payCurrency} → {receiveAsset}. Redes configuradas: {configuredTransakEvmNetworks.map((n) => (n === 'bsc' ? 'BNB Smart Chain (BEP20)' : 'Polygon')).join(', ')}{receiveAsset === 'BTC' ? ' / Bitcoin Mainnet' : ''}.</p>
+              <p>• <strong>Transak ({transakEnvSynced ? transakEnv : `${transakEnv} · pendente`}{transakEnvSynced ? ` · fonte: ${transakEnvSource}` : ''}{transakCredentialsReady === false ? ' · credenciais pendentes' : transakCredentialsReady === true ? ' · credenciais OK' : ''}):</strong> preserva {payCurrency === 'AOA' ? 'USD (AOA não suportado)' : payCurrency} → {receiveAsset}. Redes configuradas: {configuredTransakEvmNetworks.map((n) => (n === 'bsc' ? 'BNB Smart Chain (BEP20)' : 'Polygon')).join(', ')}{receiveAsset === 'BTC' ? ' / Bitcoin Mainnet' : ''}.</p>
               <p>• <strong>TRON (TRC20):</strong> disponível exclusivamente em «Cripto Multi-Rede» (não suportado no checkout EVM da Transak).</p>
               <p>• <strong>SEPA &amp; Apple Pay na Transak:</strong> exibidos automaticamente apenas quando confirmados ativos para {payCurrency === 'AOA' ? 'USD' : payCurrency} na conta Transak.</p>
               {transakLiveDiag && (
@@ -1981,6 +2120,9 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
             numericPay <= 0 ||
             cardSessionLoading ||
             moonpaySessionLoading ||
+            (selectedMethod === 'card' &&
+              (Boolean(transakEnvConflict) ||
+                (transakEnv === 'PRODUCTION' && transakCredentialsReady === false))) ||
             (selectedMethod === 'moonpay' &&
               (receiveAsset === 'BTC' ||
                 !moonpayConfigured ||
@@ -1992,6 +2134,9 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
             numericPay > 0 &&
             !cardSessionLoading &&
             !moonpaySessionLoading &&
+            (selectedMethod !== 'card' ||
+              (!transakEnvConflict &&
+                !(transakEnv === 'PRODUCTION' && transakCredentialsReady === false))) &&
             (selectedMethod !== 'moonpay' ||
               (receiveAsset !== 'BTC' &&
                 moonpayConfigured &&
@@ -2044,7 +2189,15 @@ export const DepositView: React.FC<DepositViewProps> = ({ onNavigate, onBack }) 
               <span className="font-display font-bold text-sm text-white truncate">
                 Checkout Transak
               </span>
-              {transakEnv === 'STAGING' && (
+              {transakEnvConflict ? (
+                <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase bg-red-500/15 text-red-400 border border-red-500/30 shrink-0">
+                  ERRO ENV
+                </span>
+              ) : (transakSessionEnv || transakEnv) === 'PRODUCTION' ? (
+                <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 shrink-0">
+                  PRODUCTION
+                </span>
+              ) : (
                 <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase bg-amber-500/15 text-amber-400 border border-amber-500/30 shrink-0">
                   STAGING
                 </span>
