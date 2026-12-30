@@ -2,16 +2,48 @@ import crypto from 'crypto';
 import { markAndCheckWebhookReplay } from './security.js';
 
 const BITGO_TEST_ORIGIN = 'https://app.bitgo-test.com';
+const BITGO_PROD_ORIGIN = 'https://app.bitgo.com';
 const BITGO_TEST_JWKS_URL = `${BITGO_TEST_ORIGIN}/.well-known/jwks.json`;
+const BITGO_PROD_JWKS_URL = `${BITGO_PROD_ORIGIN}/.well-known/jwks.json`;
 const BITGO_ALLOWED_TEST_ISSUERS = new Set([
   'https://app.bitgo-test.com',
   'app.bitgo-test.com',
   'https://app.bitgo-test.com/',
   'bitgo-test',
 ]);
+const BITGO_ALLOWED_PROD_ISSUERS = new Set([
+  'https://app.bitgo.com',
+  'app.bitgo.com',
+  'https://app.bitgo.com/',
+  'bitgo',
+]);
+
+export type BitgoWebhookEnvironment = 'sandbox' | 'production';
+
+export function resolveBitgoWebhookOrigin(env: BitgoWebhookEnvironment = 'sandbox'): {
+  environment: BitgoWebhookEnvironment;
+  origin: string;
+  jwksUrl: string;
+  allowedIssuers: Set<string>;
+} {
+  if (env === 'production') {
+    return {
+      environment: 'production',
+      origin: BITGO_PROD_ORIGIN,
+      jwksUrl: BITGO_PROD_JWKS_URL,
+      allowedIssuers: BITGO_ALLOWED_PROD_ISSUERS,
+    };
+  }
+  return {
+    environment: 'sandbox',
+    origin: BITGO_TEST_ORIGIN,
+    jwksUrl: BITGO_TEST_JWKS_URL,
+    allowedIssuers: BITGO_ALLOWED_TEST_ISSUERS,
+  };
+}
 
 export const DEFAULT_WEBHOOK_KEY_ID = 'money-pay-webhook-v1';
-export const DEFAULT_WEBHOOK_KEY_NAME = 'MONEY PAY Test Webhook Key';
+export const DEFAULT_WEBHOOK_KEY_NAME = 'MONEY PAY Webhook Key';
 const FETCH_TIMEOUT_MS = 10_000;
 
 export interface Ed25519Jwk {
@@ -52,8 +84,11 @@ interface StoredKeyPair {
 let activeKeyPair: StoredKeyPair | null = null;
 const rotatedKeysArchive = new Map<string, StoredKeyPair>();
 
-// Cached official BitGo Test JWKS
-let cachedBitgoJwks: { doc: BitgoJwksDocument; fetchedAt: number; expiresAt: number } | null = null;
+// Cached official BitGo JWKS strictly isolated per environment (sandbox vs production)
+const cachedBitgoJwksByEnv = new Map<
+  BitgoWebhookEnvironment,
+  { doc: BitgoJwksDocument; fetchedAt: number; expiresAt: number }
+>();
 
 function base64UrlEncode(buf: Buffer | string): string {
   const b = typeof buf === 'string' ? Buffer.from(buf, 'utf8') : buf;
@@ -213,6 +248,83 @@ export function getPublicWebhookKeySummary() {
 }
 
 /**
+ * Fetches official BitGo JWKS strictly isolated by environment:
+ * - sandbox:    https://app.bitgo-test.com/.well-known/jwks.json
+ * - production: https://app.bitgo.com/.well-known/jwks.json
+ */
+export async function fetchBitgoJwks(
+  env: BitgoWebhookEnvironment = 'sandbox',
+  forceRefresh = false,
+): Promise<{
+  ok: boolean;
+  environment: BitgoWebhookEnvironment;
+  url: string;
+  doc: BitgoJwksDocument | null;
+  fetchedAt?: string;
+  error?: string;
+}> {
+  const { jwksUrl } = resolveBitgoWebhookOrigin(env);
+  const label = env === 'production' ? 'BitGo Production' : 'BitGo Test';
+  const now = Date.now();
+  const cached = cachedBitgoJwksByEnv.get(env);
+  if (!forceRefresh && cached && now < cached.expiresAt) {
+    return {
+      ok: true,
+      environment: env,
+      url: jwksUrl,
+      doc: cached.doc,
+      fetchedAt: new Date(cached.fetchedAt).toISOString(),
+    };
+  }
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  try {
+    const res = await fetch(jwksUrl, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      return {
+        ok: false,
+        environment: env,
+        url: jwksUrl,
+        doc: null,
+        error: `Falha ao obter JWKS oficial ${label} (HTTP ${res.status}).`,
+      };
+    }
+    const doc = (await res.json()) as BitgoJwksDocument;
+    if (!Array.isArray(doc?.keys) || doc.keys.length === 0) {
+      return {
+        ok: false,
+        environment: env,
+        url: jwksUrl,
+        doc: null,
+        error: `JWKS oficial ${label} devolveu lista de chaves vazia.`,
+      };
+    }
+    cachedBitgoJwksByEnv.set(env, { doc, fetchedAt: now, expiresAt: now + 60 * 60 * 1000 });
+    return {
+      ok: true,
+      environment: env,
+      url: jwksUrl,
+      doc,
+      fetchedAt: new Date(now).toISOString(),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      environment: env,
+      url: jwksUrl,
+      doc: null,
+      error: err instanceof Error ? err.message : `Erro de rede ao obter JWKS ${label}.`,
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+/**
  * Fetches official BitGo Test JWKS (https://app.bitgo-test.com/.well-known/jwks.json).
  */
 export async function fetchBitgoTestJwks(forceRefresh = false): Promise<{
@@ -222,94 +334,85 @@ export async function fetchBitgoTestJwks(forceRefresh = false): Promise<{
   fetchedAt?: string;
   error?: string;
 }> {
-  const now = Date.now();
-  if (!forceRefresh && cachedBitgoJwks && now < cachedBitgoJwks.expiresAt) {
-    return {
-      ok: true,
-      url: BITGO_TEST_JWKS_URL,
-      doc: cachedBitgoJwks.doc,
-      fetchedAt: new Date(cachedBitgoJwks.fetchedAt).toISOString(),
-    };
-  }
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-  try {
-    const res = await fetch(BITGO_TEST_JWKS_URL, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-      signal: controller.signal,
-    });
-    if (!res.ok) {
-      return {
-        ok: false,
-        url: BITGO_TEST_JWKS_URL,
-        doc: null,
-        error: `Falha ao obter JWKS oficial BitGo Test (HTTP ${res.status}).`,
-      };
-    }
-    const doc = (await res.json()) as BitgoJwksDocument;
-    if (!Array.isArray(doc?.keys) || doc.keys.length === 0) {
-      return {
-        ok: false,
-        url: BITGO_TEST_JWKS_URL,
-        doc: null,
-        error: 'JWKS oficial BitGo Test devolveu lista de chaves vazia.',
-      };
-    }
-    cachedBitgoJwks = { doc, fetchedAt: now, expiresAt: now + 60 * 60 * 1000 };
-    return {
-      ok: true,
-      url: BITGO_TEST_JWKS_URL,
-      doc,
-      fetchedAt: new Date(now).toISOString(),
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      url: BITGO_TEST_JWKS_URL,
-      doc: null,
-      error: err instanceof Error ? err.message : 'Erro de rede ao obter JWKS BitGo Test.',
-    };
-  } finally {
-    clearTimeout(timeout);
-  }
+  return fetchBitgoJwks('sandbox', forceRefresh);
 }
 
-function assertTestEnvironmentConfig(): {
+export function assertBitgoWebhookEnvConfig(env: BitgoWebhookEnvironment = 'sandbox'): {
   ok: boolean;
+  environment: BitgoWebhookEnvironment;
+  origin: string;
   token: string;
   enterpriseId: string;
   error?: string;
 } {
+  const resolved = resolveBitgoWebhookOrigin(env);
   const token = process.env.BITGO_ACCESS_TOKEN?.trim() || '';
   const enterpriseId = process.env.BITGO_ENTERPRISE_ID?.trim() || '';
   const override = process.env.BITGO_API_BASE_URL?.trim() || '';
   if (override) {
     try {
       const host = new URL(override).hostname.toLowerCase();
-      if (host === 'app.bitgo.com') {
+      if (env === 'sandbox' && host === 'app.bitgo.com') {
         return {
           ok: false,
+          environment: env,
+          origin: resolved.origin,
           token: '',
           enterpriseId: '',
-          error: 'Segurança: operações de Webhook Signing Keys estão restritas exclusivamente ao BitGo Test (app.bitgo-test.com).',
+          error: 'Segurança: operação Sandbox bloqueada porque BITGO_API_BASE_URL aponta para Produção (app.bitgo.com).',
+        };
+      }
+      if (env === 'production' && (host === 'app.bitgo-test.com' || host.includes('bitgo-test.com'))) {
+        return {
+          ok: false,
+          environment: env,
+          origin: resolved.origin,
+          token: '',
+          enterpriseId: '',
+          error: 'Segurança: operação Produção bloqueada porque BITGO_API_BASE_URL aponta para Sandbox (app.bitgo-test.com).',
         };
       }
     } catch {
-      return { ok: false, token: '', enterpriseId: '', error: 'BITGO_API_BASE_URL inválido.' };
+      return {
+        ok: false,
+        environment: env,
+        origin: resolved.origin,
+        token: '',
+        enterpriseId: '',
+        error: 'BITGO_API_BASE_URL inválido.',
+      };
     }
   }
-  if (!token) return { ok: false, token: '', enterpriseId, error: 'BITGO_ACCESS_TOKEN ausente no servidor.' };
-  if (!enterpriseId) return { ok: false, token, enterpriseId: '', error: 'BITGO_ENTERPRISE_ID ausente no servidor.' };
-  return { ok: true, token, enterpriseId };
+  if (!token) {
+    return {
+      ok: false,
+      environment: env,
+      origin: resolved.origin,
+      token: '',
+      enterpriseId,
+      error: 'BITGO_ACCESS_TOKEN ausente no servidor.',
+    };
+  }
+  if (!enterpriseId) {
+    return {
+      ok: false,
+      environment: env,
+      origin: resolved.origin,
+      token,
+      enterpriseId: '',
+      error: 'BITGO_ENTERPRISE_ID ausente no servidor.',
+    };
+  }
+  return { ok: true, environment: env, origin: resolved.origin, token, enterpriseId };
 }
 
 /**
- * Calls the official BitGo Test Policy API:
+ * Calls the official BitGo Policy API for the requested environment:
  * GET /api/policy/v1/enterprises/{ENTERPRISE_ID}/webhooks/keys
  */
-export async function listBitgoWebhookKeys(): Promise<{
+export async function listBitgoWebhookKeys(env: BitgoWebhookEnvironment = 'sandbox'): Promise<{
   ok: boolean;
+  environment: BitgoWebhookEnvironment;
   endpoint: string;
   legacyEndpointNote: string;
   keys: Array<Record<string, unknown>>;
@@ -318,13 +421,13 @@ export async function listBitgoWebhookKeys(): Promise<{
   httpStatus?: number;
   error?: string;
 }> {
-  const cfg = assertTestEnvironmentConfig();
-  const endpoint = `${BITGO_TEST_ORIGIN}/api/policy/v1/enterprises/${encodeURIComponent(cfg.enterpriseId || '{ENTERPRISE_ID}')}/webhooks/keys`;
-  const legacyEndpointNote =
-    'Endpoint oficial verificado no BitGo Test: /api/policy/v1/enterprises/{ENTERPRISE_ID}/webhooks/keys (a rota /api/v1/enterprise/{id}/webhooks/keys devolve HTTP 404).';
+  const cfg = assertBitgoWebhookEnvConfig(env);
+  const label = env === 'production' ? 'BitGo Production' : 'BitGo Test';
+  const endpoint = `${cfg.origin}/api/policy/v1/enterprises/${encodeURIComponent(cfg.enterpriseId || '{ENTERPRISE_ID}')}/webhooks/keys`;
+  const legacyEndpointNote = `Endpoint oficial ${label}: /api/policy/v1/enterprises/{ENTERPRISE_ID}/webhooks/keys (a rota /api/v1/enterprise/{id}/webhooks/keys devolve HTTP 404).`;
 
   if (!cfg.ok) {
-    return { ok: false, endpoint, legacyEndpointNote, keys: [], total: 0, error: cfg.error };
+    return { ok: false, environment: env, endpoint, legacyEndpointNote, keys: [], total: 0, error: cfg.error };
   }
 
   try {
@@ -334,7 +437,7 @@ export async function listBitgoWebhookKeys(): Promise<{
         headers: { Authorization: `Bearer ${cfg.token}`, Accept: 'application/json' },
       }),
       fetch(
-        `${BITGO_TEST_ORIGIN}/api/policy/v1/enterprises/${encodeURIComponent(cfg.enterpriseId)}/webhooks/settings`,
+        `${cfg.origin}/api/policy/v1/enterprises/${encodeURIComponent(cfg.enterpriseId)}/webhooks/settings`,
         {
           method: 'GET',
           headers: { Authorization: `Bearer ${cfg.token}`, Accept: 'application/json' },
@@ -347,19 +450,21 @@ export async function listBitgoWebhookKeys(): Promise<{
       const txt = await keysRes.text();
       return {
         ok: false,
+        environment: env,
         endpoint,
         legacyEndpointNote,
         keys: [],
         total: 0,
         settings,
         httpStatus: keysRes.status,
-        error: `BitGo Test respondeu HTTP ${keysRes.status} ao listar chaves: ${txt.slice(0, 200)}`,
+        error: `${label} respondeu HTTP ${keysRes.status} ao listar chaves: ${txt.slice(0, 200)}`,
       };
     }
     const data = (await keysRes.json()) as { keys?: Array<Record<string, unknown>>; total?: number };
     const list = Array.isArray(data.keys) ? data.keys : [];
     return {
       ok: true,
+      environment: env,
       endpoint,
       legacyEndpointNote,
       keys: list,
@@ -370,11 +475,12 @@ export async function listBitgoWebhookKeys(): Promise<{
   } catch (err) {
     return {
       ok: false,
+      environment: env,
       endpoint,
       legacyEndpointNote,
       keys: [],
       total: 0,
-      error: err instanceof Error ? err.message : 'Erro de rede ao consultar chaves na BitGo Test.',
+      error: err instanceof Error ? err.message : `Erro de rede ao consultar chaves na ${label}.`,
     };
   }
 }
@@ -387,21 +493,25 @@ export async function listBitgoWebhookKeys(): Promise<{
 export async function registerBitgoWebhookKey(params: {
   otp: string;
   keyName?: string;
+  env?: BitgoWebhookEnvironment;
 }): Promise<{
   ok: boolean;
+  environment: BitgoWebhookEnvironment;
   endpoint: string;
   httpStatus?: number;
   registeredKey?: Record<string, unknown> | null;
   error?: string;
 }> {
-  const cfg = assertTestEnvironmentConfig();
-  const endpoint = `${BITGO_TEST_ORIGIN}/api/policy/v1/enterprises/${encodeURIComponent(cfg.enterpriseId || '{ENTERPRISE_ID}')}/webhooks/keys`;
-  if (!cfg.ok) return { ok: false, endpoint, error: cfg.error };
+  const env: BitgoWebhookEnvironment = params.env === 'production' ? 'production' : 'sandbox';
+  const cfg = assertBitgoWebhookEnvConfig(env);
+  const endpoint = `${cfg.origin}/api/policy/v1/enterprises/${encodeURIComponent(cfg.enterpriseId || '{ENTERPRISE_ID}')}/webhooks/keys`;
+  if (!cfg.ok) return { ok: false, environment: env, endpoint, error: cfg.error };
 
   const cleanOtp = params.otp.trim();
   if (!cleanOtp || !/^\d{6,10}$/.test(cleanOtp)) {
     return {
       ok: false,
+      environment: env,
       endpoint,
       error: 'Código X-BitGo-OTP obrigatório (6 a 10 dígitos fornecidos pelo administrador no momento do registo).',
     };
@@ -411,6 +521,7 @@ export async function registerBitgoWebhookKey(params: {
   if (!pair) {
     return {
       ok: false,
+      environment: env,
       endpoint,
       error: 'Nenhuma chave Ed25519 ativa no servidor. Gere ou configure a chave primeiro.',
     };
@@ -441,22 +552,24 @@ export async function registerBitgoWebhookKey(params: {
       const apiMsg = parsed ? String(parsed.error || parsed.message || parsed.name || '') : text.slice(0, 200);
       return {
         ok: false,
+        environment: env,
         endpoint,
         httpStatus: res.status,
         error:
           res.status === 401
-            ? `Autenticação ou OTP recusado pela BitGo Test (HTTP 401)${apiMsg ? `: ${apiMsg}` : '.'}`
+            ? `Autenticação ou OTP recusado pela BitGo (${env}) (HTTP 401)${apiMsg ? `: ${apiMsg}` : '.'}`
             : res.status === 403
-            ? `Sem permissão para registar Webhook Signing Key na BitGo Test (HTTP 403)${apiMsg ? `: ${apiMsg}` : '.'}`
-            : `BitGo Test recusou o registo da chave (HTTP ${res.status})${apiMsg ? `: ${apiMsg}` : '.'}`,
+            ? `Sem permissão para registar Webhook Signing Key na BitGo (${env}) (HTTP 403)${apiMsg ? `: ${apiMsg}` : '.'}`
+            : `BitGo (${env}) recusou o registo da chave (HTTP ${res.status})${apiMsg ? `: ${apiMsg}` : '.'}`,
       };
     }
-    return { ok: true, endpoint, httpStatus: res.status, registeredKey: parsed };
+    return { ok: true, environment: env, endpoint, httpStatus: res.status, registeredKey: parsed };
   } catch (err) {
     return {
       ok: false,
+      environment: env,
       endpoint,
-      error: err instanceof Error ? err.message : 'Erro de rede ao registar chave na BitGo Test.',
+      error: err instanceof Error ? err.message : `Erro de rede ao registar chave na BitGo (${env}).`,
     };
   }
 }
@@ -469,16 +582,19 @@ export async function registerBitgoWebhookKey(params: {
 export async function setBitgoWebhookSigningEnabled(params: {
   signingEnabled: boolean;
   otp?: string;
+  env?: BitgoWebhookEnvironment;
 }): Promise<{
   ok: boolean;
+  environment: BitgoWebhookEnvironment;
   endpoint: string;
   httpStatus?: number;
   settings?: Record<string, unknown> | null;
   error?: string;
 }> {
-  const cfg = assertTestEnvironmentConfig();
-  const endpoint = `${BITGO_TEST_ORIGIN}/api/policy/v1/enterprises/${encodeURIComponent(cfg.enterpriseId || '{ENTERPRISE_ID}')}/webhooks/settings`;
-  if (!cfg.ok) return { ok: false, endpoint, error: cfg.error };
+  const env: BitgoWebhookEnvironment = params.env === 'production' ? 'production' : 'sandbox';
+  const cfg = assertBitgoWebhookEnvConfig(env);
+  const endpoint = `${cfg.origin}/api/policy/v1/enterprises/${encodeURIComponent(cfg.enterpriseId || '{ENTERPRISE_ID}')}/webhooks/settings`;
+  if (!cfg.ok) return { ok: false, environment: env, endpoint, error: cfg.error };
 
   const headers: Record<string, string> = {
     Authorization: `Bearer ${cfg.token}`,
@@ -488,7 +604,7 @@ export async function setBitgoWebhookSigningEnabled(params: {
   const cleanOtp = (params.otp || '').trim();
   if (cleanOtp) {
     if (!/^\d{6,10}$/.test(cleanOtp)) {
-      return { ok: false, endpoint, error: 'Código X-BitGo-OTP inválido (esperados 6 a 10 dígitos).' };
+      return { ok: false, environment: env, endpoint, error: 'Código X-BitGo-OTP inválido (esperados 6 a 10 dígitos).' };
     }
     headers['X-BitGo-OTP'] = cleanOtp;
   }
@@ -510,23 +626,25 @@ export async function setBitgoWebhookSigningEnabled(params: {
       const apiMsg = parsed ? String(parsed.error || parsed.message || parsed.name || '') : text.slice(0, 200);
       return {
         ok: false,
+        environment: env,
         endpoint,
         httpStatus: res.status,
         settings: parsed,
         error:
           res.status === 401
-            ? `Autenticação ou OTP recusado pela BitGo Test (HTTP 401)${apiMsg ? `: ${apiMsg}` : '.'}`
+            ? `Autenticação ou OTP recusado pela BitGo (${env}) (HTTP 401)${apiMsg ? `: ${apiMsg}` : '.'}`
             : res.status === 403
             ? `Sem permissão para alterar signingEnabled (HTTP 403)${apiMsg ? `: ${apiMsg}` : '.'}`
-            : `BitGo Test recusou alteração de signingEnabled (HTTP ${res.status})${apiMsg ? `: ${apiMsg}` : '.'}`,
+            : `BitGo (${env}) recusou alteração de signingEnabled (HTTP ${res.status})${apiMsg ? `: ${apiMsg}` : '.'}`,
       };
     }
-    return { ok: true, endpoint, httpStatus: res.status, settings: parsed };
+    return { ok: true, environment: env, endpoint, httpStatus: res.status, settings: parsed };
   } catch (err) {
     return {
       ok: false,
+      environment: env,
       endpoint,
-      error: err instanceof Error ? err.message : 'Erro de rede ao atualizar signingEnabled na BitGo Test.',
+      error: err instanceof Error ? err.message : `Erro de rede ao atualizar signingEnabled na BitGo (${env}).`,
     };
   }
 }
@@ -538,8 +656,10 @@ export async function revokeBitgoWebhookKey(params: {
   keyId: string;
   otp: string;
   confirmNewKeyId: string;
+  env?: BitgoWebhookEnvironment;
 }): Promise<{ ok: boolean; httpStatus?: number; error?: string }> {
-  const cfg = assertTestEnvironmentConfig();
+  const env: BitgoWebhookEnvironment = params.env === 'production' ? 'production' : 'sandbox';
+  const cfg = assertBitgoWebhookEnvConfig(env);
   if (!cfg.ok) return { ok: false, error: cfg.error };
 
   const cleanKeyId = params.keyId.trim();
@@ -553,9 +673,9 @@ export async function revokeBitgoWebhookKey(params: {
     return { ok: false, error: 'Código X-BitGo-OTP inválido ou em falta.' };
   }
 
-  const current = await listBitgoWebhookKeys();
+  const current = await listBitgoWebhookKeys(env);
   if (!current.ok) {
-    return { ok: false, error: `Não foi possível confirmar a nova chave na BitGo Test: ${current.error}` };
+    return { ok: false, error: `Não foi possível confirmar a nova chave na BitGo (${env}): ${current.error}` };
   }
   const replacementExists = current.keys.some(
     (k) => String(k.id || k.keyId || k.kid || '') === cleanConfirm && String(k.status || 'ACTIVE').toUpperCase() !== 'REVOKED',
@@ -563,11 +683,11 @@ export async function revokeBitgoWebhookKey(params: {
   if (!replacementExists) {
     return {
       ok: false,
-      error: 'A nova chave de substituição não foi encontrada como ativa na BitGo Test. Revogação bloqueada.',
+      error: `A nova chave de substituição não foi encontrada como ativa na BitGo (${env}). Revogação bloqueada.`,
     };
   }
 
-  const endpoint = `${BITGO_TEST_ORIGIN}/api/policy/v1/enterprises/${encodeURIComponent(cfg.enterpriseId)}/webhooks/keys/${encodeURIComponent(cleanKeyId)}`;
+  const endpoint = `${cfg.origin}/api/policy/v1/enterprises/${encodeURIComponent(cfg.enterpriseId)}/webhooks/keys/${encodeURIComponent(cleanKeyId)}`;
   try {
     const res = await fetch(endpoint, {
       method: 'DELETE',
@@ -603,6 +723,7 @@ export async function revokeBitgoWebhookKey(params: {
 export async function verifyBitgoWebhookJwt(params: {
   authorizationHeader: string | undefined;
   rawBody: Buffer;
+  env?: BitgoWebhookEnvironment;
   customJwksDoc?: BitgoJwksDocument;
   allowedIssuers?: Set<string>;
   skipReplayCheck?: boolean;
@@ -683,12 +804,13 @@ export async function verifyBitgoWebhookJwt(params: {
     };
   }
 
-  const issuers = params.allowedIssuers || BITGO_ALLOWED_TEST_ISSUERS;
+  const targetEnv: BitgoWebhookEnvironment = params.env === 'production' ? 'production' : 'sandbox';
+  const issuers = params.allowedIssuers || resolveBitgoWebhookOrigin(targetEnv).allowedIssuers;
   if (!payload.iss || !issuers.has(payload.iss)) {
     return {
       valid: false,
       code: 'unauthorized_issuer',
-      reason: `Emissor (iss) não autorizado para BitGo Test: ${payload.iss || 'ausente'}.`,
+      reason: `Emissor (iss) não autorizado para BitGo (${targetEnv}): ${payload.iss || 'ausente'}.`,
       kid: header.kid,
       iss: payload.iss,
       alg,
@@ -723,10 +845,10 @@ export async function verifyBitgoWebhookJwt(params: {
   // Locate JWK by kid (with forced refresh once if using official BitGo JWKS)
   let jwk = params.customJwksDoc?.keys.find((k) => k.kid === header.kid);
   if (!jwk && !params.customJwksDoc) {
-    const first = await fetchBitgoTestJwks(false);
+    const first = await fetchBitgoJwks(targetEnv, false);
     jwk = first.doc?.keys.find((k) => k.kid === header.kid);
     if (!jwk) {
-      const refreshed = await fetchBitgoTestJwks(true);
+      const refreshed = await fetchBitgoJwks(targetEnv, true);
       jwk = refreshed.doc?.keys.find((k) => k.kid === header.kid);
     }
   }
@@ -734,7 +856,7 @@ export async function verifyBitgoWebhookJwt(params: {
     return {
       valid: false,
       code: 'unknown_kid',
-      reason: `Chave pública para kid "${header.kid}" não encontrada no JWKS oficial BitGo Test.`,
+      reason: `Chave pública para kid "${header.kid}" não encontrada no JWKS oficial BitGo (${targetEnv}).`,
       kid: header.kid,
       iss: payload.iss,
       alg,

@@ -28,11 +28,13 @@ import {
 import {
   DEFAULT_WEBHOOK_KEY_ID,
   DEFAULT_WEBHOOK_KEY_NAME,
+  fetchBitgoJwks,
   fetchBitgoTestJwks,
   generateWebhookSigningKeyPair,
   getPublicWebhookKeySummary,
   listBitgoWebhookKeys,
   registerBitgoWebhookKey,
+  resolveBitgoWebhookOrigin,
   revokeBitgoWebhookKey,
   runWebhookCryptoSelfTest,
   setBitgoWebhookSigningEnabled,
@@ -89,6 +91,7 @@ import {
 import {
   createTransakApiClient,
   reconcileTransakOrders,
+  resolveTransakRuntimeEnv,
   sanitizeFailureReason,
   settleTransakOrder,
   verifyTransakWebhookJwt,
@@ -117,6 +120,7 @@ import {
   normalizeMoonPayOrder,
   reconcileMoonPayOrders,
   resolveMoonPayCurrencyCode,
+  resolveMoonPayRuntimeEnv,
   settleMoonPayOrder,
   validateMoonPayConfig,
   verifyMoonPaySignUrlRequest,
@@ -796,11 +800,13 @@ app.get('/api/custody/bitgo/webhook-keys/status', requireMasterAdmin, async (req
     return;
   }
 
-  const [jwks, remote] = await Promise.all([fetchBitgoTestJwks(false), listBitgoWebhookKeys()]);
+  const env = resolveEnv(req.query.env);
+  const { origin } = resolveBitgoWebhookOrigin(env);
+  const [jwks, remote] = await Promise.all([fetchBitgoJwks(env, false), listBitgoWebhookKeys(env)]);
   res.json({
     ok: jwks.ok && remote.ok,
-    environment: 'sandbox',
-    apiBaseOrigin: 'https://app.bitgo-test.com',
+    environment: env,
+    apiBaseOrigin: origin,
     jwks: {
       ok: jwks.ok,
       url: jwks.url,
@@ -846,10 +852,12 @@ app.post('/api/custody/bitgo/webhook-keys/register', requireMasterAdmin, async (
     res.status(429).json({ ok: false, error: 'Limite de registos excedido. Aguarde um minuto.' });
     return;
   }
-  const body = req.body as { otp?: string; keyName?: string };
+  const body = req.body as { otp?: string; keyName?: string; env?: string };
+  const env = resolveEnv(body?.env ?? req.query.env);
   const result = await registerBitgoWebhookKey({
     otp: String(body?.otp || ''),
     keyName: body?.keyName,
+    env,
   });
   res.status(result.ok ? 200 : 400).json(result);
 });
@@ -868,14 +876,16 @@ app.put('/api/custody/bitgo/webhook-keys/settings', requireMasterAdmin, async (r
     res.status(429).json({ ok: false, error: 'Limite de alterações excedido. Aguarde um minuto.' });
     return;
   }
-  const body = (req.body || {}) as { signingEnabled?: unknown; otp?: string };
+  const body = (req.body || {}) as { signingEnabled?: unknown; otp?: string; env?: string };
   if (typeof body.signingEnabled !== 'boolean') {
     res.status(400).json({ ok: false, error: 'O campo signingEnabled (booleano) é obrigatório.' });
     return;
   }
+  const env = resolveEnv(body?.env ?? req.query.env);
   const result = await setBitgoWebhookSigningEnabled({
     signingEnabled: body.signingEnabled,
     otp: typeof body.otp === 'string' ? body.otp : undefined,
+    env,
   });
   res.status(result.ok ? 200 : 400).json(result);
 });
@@ -886,7 +896,8 @@ app.put('/api/custody/bitgo/webhook-keys/settings', requireMasterAdmin, async (r
  * the previous key active until the replacement is confirmed.
  */
 app.post('/api/custody/bitgo/webhook-keys/rotate', requireMasterAdmin, async (req: Request, res: Response) => {
-  const body = req.body as { otp?: string; newKeyId?: string; keyName?: string };
+  const body = req.body as { otp?: string; newKeyId?: string; keyName?: string; env?: string };
+  const env = resolveEnv(body?.env ?? req.query.env);
   const cleanOtp = String(body?.otp || '').trim();
   if (!/^\d{6,10}$/.test(cleanOtp)) {
     res.status(400).json({ ok: false, error: 'Código X-BitGo-OTP obrigatório (6 a 10 dígitos) para rotação.' });
@@ -898,9 +909,10 @@ app.post('/api/custody/bitgo/webhook-keys/rotate', requireMasterAdmin, async (re
     nextKeyId,
     body?.keyName || DEFAULT_WEBHOOK_KEY_NAME,
   );
-  const reg = await registerBitgoWebhookKey({ otp: cleanOtp, keyName: body?.keyName });
+  const reg = await registerBitgoWebhookKey({ otp: cleanOtp, keyName: body?.keyName, env });
   res.status(reg.ok ? 200 : 400).json({
     ok: reg.ok,
+    environment: env,
     rotatedToKeyId: generated.keyId,
     publicJwks: generated.publicJwks,
     fingerprintSha256: generated.fingerprintSha256,
@@ -911,14 +923,16 @@ app.post('/api/custody/bitgo/webhook-keys/rotate', requireMasterAdmin, async (re
 
 /**
  * DELETE /api/custody/bitgo/webhook-keys/:keyId
- * Revokes an old Webhook Signing Key ONLY after confirming a replacement active key on BitGo Test.
+ * Revokes an old Webhook Signing Key ONLY after confirming a replacement active key on BitGo.
  */
 app.delete('/api/custody/bitgo/webhook-keys/:keyId', requireMasterAdmin, async (req: Request, res: Response) => {
-  const body = (req.body || {}) as { otp?: string; confirmNewKeyId?: string };
+  const body = (req.body || {}) as { otp?: string; confirmNewKeyId?: string; env?: string };
+  const env = resolveEnv(body?.env ?? req.query.env);
   const result = await revokeBitgoWebhookKey({
     keyId: String(req.params.keyId || ''),
     otp: String(body.otp || ''),
     confirmNewKeyId: String(body.confirmNewKeyId || ''),
+    env,
   });
   res.status(result.ok ? 200 : 400).json(result);
 });
@@ -2119,10 +2133,19 @@ app.post('/api/transak/options', requireFirebaseAuth, async (req: Request, res: 
 
     const cleanEnvVal = (v?: string) => (v || '').replace(/^['"]|['"]$/g, '').trim();
     const apiKey = cleanEnvVal(process.env.VITE_TRANSAK_API_KEY);
-    const rawTransakEnv = cleanEnvVal(process.env.VITE_TRANSAK_ENV || 'STAGING').toUpperCase();
-    const isProd = rawTransakEnv === 'PRODUCTION';
-    const environment = isProd ? 'PRODUCTION' : 'STAGING';
-    const apiBaseUrl = isProd ? 'https://api.transak.com' : 'https://api-stg.transak.com';
+    const transakEnv = resolveTransakRuntimeEnv(process.env);
+    if (!transakEnv.ok) {
+      res.status(500).json({
+        ok: false,
+        code: transakEnv.code,
+        error: transakEnv.error,
+        environment: transakEnv.environment,
+      });
+      return;
+    }
+    const isProd = transakEnv.isProduction;
+    const environment = transakEnv.environment;
+    const apiBaseUrl = transakEnv.apiBaseUrl;
     const rawProxyUrl = cleanEnvVal(process.env.TRANSAK_PROXY_URL);
     const rawProxyMode = cleanEnvVal(process.env.TRANSAK_PROXY_MODE);
     const proxyConfig = detectTransakProxyConfig(rawProxyUrl, rawProxyMode);
@@ -2639,11 +2662,20 @@ app.post('/api/transak/create-session', requireFirebaseAuth, async (req: Request
     const cleanEnvVal = (v?: string) => (v || '').replace(/^['"]|['"]$/g, '').trim();
     const apiKey = cleanEnvVal(process.env.VITE_TRANSAK_API_KEY);
     const apiSecret = cleanEnvVal(process.env.TRANSAK_API_SECRET);
-    const rawTransakEnv = cleanEnvVal(process.env.VITE_TRANSAK_ENV || 'STAGING').toUpperCase();
-    const isProd = rawTransakEnv === 'PRODUCTION';
-    const environment = isProd ? 'PRODUCTION' : 'STAGING';
-    const apiBaseUrl = isProd ? 'https://api.transak.com' : 'https://api-stg.transak.com';
-    const gatewayBaseUrl = isProd ? 'https://api-gateway.transak.com' : 'https://api-gateway-stg.transak.com';
+    const transakEnv = resolveTransakRuntimeEnv(process.env);
+    if (!transakEnv.ok) {
+      res.status(500).json({
+        ok: false,
+        requestId,
+        code: transakEnv.code,
+        error: transakEnv.error,
+      });
+      return;
+    }
+    const isProd = transakEnv.isProduction;
+    const environment = transakEnv.environment;
+    const apiBaseUrl = transakEnv.apiBaseUrl;
+    const gatewayBaseUrl = transakEnv.gatewayBaseUrl;
 
     if (!apiKey || !apiSecret) {
       console.error('[TRANSAK_CREATE_SESSION] Credenciais ausentes no servidor:', {
@@ -2957,10 +2989,27 @@ app.post('/api/transak/register-webhook', requirePermission('manage_integrations
   const webhookURL = 'https://usemoneypay.site/api/webhooks/transak';
   const apiKey = process.env.VITE_TRANSAK_API_KEY?.trim();
   const apiSecret = process.env.TRANSAK_API_SECRET?.trim();
-  const requestedEnv = String(req.body?.environment || process.env.VITE_TRANSAK_ENV || 'STAGING').toUpperCase();
-  const isProd = requestedEnv === 'PRODUCTION';
-  const environment = isProd ? 'PRODUCTION' : 'STAGING';
-  const baseUrl = isProd ? 'https://api.transak.com' : 'https://api-stg.transak.com';
+  const transakEnv = resolveTransakRuntimeEnv(process.env);
+  if (!transakEnv.ok) {
+    res.status(500).json({ ok: false, code: transakEnv.code, error: transakEnv.error });
+    return;
+  }
+  const requestedRaw = String(req.body?.environment || '').trim().toUpperCase();
+  if (requestedRaw && requestedRaw !== 'STAGING' && requestedRaw !== 'PRODUCTION') {
+    res.status(400).json({ ok: false, error: 'Parâmetro environment inválido (use STAGING ou PRODUCTION).' });
+    return;
+  }
+  if (requestedRaw && requestedRaw !== transakEnv.environment) {
+    res.status(409).json({
+      ok: false,
+      code: 'ENV_MISMATCH',
+      error: `Ambiente pedido (${requestedRaw}) diverge do ambiente configurado no servidor (${transakEnv.environment}).`,
+    });
+    return;
+  }
+  const isProd = transakEnv.isProduction;
+  const environment = transakEnv.environment;
+  const baseUrl = transakEnv.apiBaseUrl;
   const rawProxyUrl = (process.env.TRANSAK_PROXY_URL || '').trim();
   const rawProxyMode = (process.env.TRANSAK_PROXY_MODE || '').trim();
   const webhookProxyConfig = detectTransakProxyConfig(rawProxyUrl, rawProxyMode);
@@ -3218,8 +3267,13 @@ app.all('/api/transak/verify-order', requireFirebaseAuth, async (req: Request, r
 
   const apiKey = process.env.VITE_TRANSAK_API_KEY?.trim();
   const apiSecret = process.env.TRANSAK_API_SECRET?.trim();
-  const isProd = String(process.env.VITE_TRANSAK_ENV || 'STAGING').toUpperCase() === 'PRODUCTION';
-  const environment = isProd ? 'PRODUCTION' : 'STAGING';
+  const transakEnv = resolveTransakRuntimeEnv(process.env);
+  if (!transakEnv.ok) {
+    res.status(500).json({ ok: false, code: transakEnv.code, error: transakEnv.error });
+    return;
+  }
+  const isProd = transakEnv.isProduction;
+  const environment = transakEnv.environment;
 
   if (!apiKey || !apiSecret) {
     res.status(500).json({
@@ -3408,8 +3462,13 @@ app.post('/api/transak/confirm-order', requireFirebaseAuth, async (req: Request,
 
   const apiKey = process.env.VITE_TRANSAK_API_KEY?.trim();
   const apiSecret = process.env.TRANSAK_API_SECRET?.trim();
-  const isProd = String(process.env.VITE_TRANSAK_ENV || 'STAGING').toUpperCase() === 'PRODUCTION';
-  const environment = isProd ? 'PRODUCTION' : 'STAGING';
+  const transakEnv = resolveTransakRuntimeEnv(process.env);
+  if (!transakEnv.ok) {
+    res.status(500).json({ ok: false, code: transakEnv.code, error: transakEnv.error });
+    return;
+  }
+  const isProd = transakEnv.isProduction;
+  const environment = transakEnv.environment;
 
   if (!apiKey || !apiSecret) {
     res.status(500).json({
@@ -3553,7 +3612,12 @@ app.post('/api/transak/confirm-order', requireFirebaseAuth, async (req: Request,
 app.post('/api/webhooks/transak', async (req: Request, res: Response) => {
   const apiKey = process.env.VITE_TRANSAK_API_KEY?.trim();
   const apiSecret = process.env.TRANSAK_API_SECRET?.trim();
-  const isProd = String(process.env.VITE_TRANSAK_ENV || 'STAGING').toUpperCase() === 'PRODUCTION';
+  const transakEnv = resolveTransakRuntimeEnv(process.env);
+  if (!transakEnv.ok) {
+    res.status(500).json({ ok: false, code: transakEnv.code, error: transakEnv.error });
+    return;
+  }
+  const isProd = transakEnv.isProduction;
 
   if (!apiKey || !apiSecret) {
     console.error('[TRANSAK_WEBHOOK] Credenciais Transak ausentes no servidor.');
@@ -3743,7 +3807,12 @@ app.all('/api/transak/reconcile', async (req: Request, res: Response) => {
 
   const apiKey = process.env.VITE_TRANSAK_API_KEY?.trim();
   const apiSecret = process.env.TRANSAK_API_SECRET?.trim();
-  const isProd = String(process.env.VITE_TRANSAK_ENV || 'STAGING').toUpperCase() === 'PRODUCTION';
+  const transakEnv = resolveTransakRuntimeEnv(process.env);
+  if (!transakEnv.ok) {
+    res.status(500).json({ ok: false, code: transakEnv.code, error: transakEnv.error });
+    return;
+  }
+  const isProd = transakEnv.isProduction;
 
   if (!apiKey || !apiSecret) {
     res.status(500).json({
@@ -4201,7 +4270,7 @@ app.get('/api/moonpay/admin/diagnostics', requireMasterAdmin, async (req: Reques
       }
     }
     const mpCfgValid = validateMoonPayConfig(process.env).ok;
-    const isProdEnv = String(process.env.VITE_MOONPAY_ENV || '').trim().toUpperCase() === 'PRODUCTION';
+    const isProdEnv = resolveMoonPayRuntimeEnv(process.env).isProduction;
 
     let bitgoReport: Awaited<ReturnType<typeof inspectBitgoPrimaryIntegration>> | null = null;
     if (hasBitgoToken) {
@@ -4455,7 +4524,8 @@ app.post('/api/moonpay/options', requireFirebaseAuth, async (req: Request, res: 
     }
 
     const cfgResult = validateMoonPayConfig(process.env);
-    const rawEnv = String(process.env.VITE_MOONPAY_ENV || 'SANDBOX').trim().toUpperCase() === 'PRODUCTION' ? 'PRODUCTION' : 'SANDBOX';
+    const mpEnv = resolveMoonPayRuntimeEnv(process.env);
+    const rawEnv = mpEnv.environment;
     if (!cfgResult.ok || !cfgResult.config) {
       res.status(200).json({
         ok: true,
@@ -5071,7 +5141,12 @@ app.post('/api/webhooks/moonpay', async (req: RawBodyRequest, res: Response) => 
       }
     }
 
-    const isProduction = String(process.env.VITE_MOONPAY_ENV || 'SANDBOX').trim().toUpperCase() === 'PRODUCTION';
+    const mpEnv = resolveMoonPayRuntimeEnv(process.env);
+    if (!mpEnv.ok) {
+      res.status(500).json({ ok: false, code: mpEnv.code, error: mpEnv.error });
+      return;
+    }
+    const isProduction = mpEnv.isProduction;
     const result = await settleMoonPayOrder(
       {
         db: adminDb as unknown as MoonPayDbAdapter,

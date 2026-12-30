@@ -313,9 +313,97 @@ export function sanitizeMoonPayFailureReason(raw: unknown): string {
   return text.slice(0, 240).trim();
 }
 
+export interface MoonPayRuntimeEnvResult {
+  ok: boolean;
+  environment: 'SANDBOX' | 'PRODUCTION';
+  isProduction: boolean;
+  source: 'MOONPAY_ENV' | 'VITE_MOONPAY_ENV' | 'both_matched' | 'default_sandbox';
+  envMismatch: boolean;
+  code?: 'ENV_CONFLICT' | 'INVALID_ENV';
+  error?: string;
+  widgetBaseUrl: string;
+}
+
+/**
+ * Single authoritative backend resolver for the MoonPay environment.
+ * Prioritizes server-only MOONPAY_ENV, falls back to VITE_MOONPAY_ENV,
+ * and fails closed if both are explicitly configured with conflicting values.
+ */
+export function resolveMoonPayRuntimeEnv(
+  env: Record<string, string | undefined> = process.env,
+): MoonPayRuntimeEnvResult {
+  const serverRaw = cleanEnvValue(env.MOONPAY_ENV).toUpperCase();
+  const viteRaw = cleanEnvValue(env.VITE_MOONPAY_ENV).toUpperCase();
+  const valid = new Set(['SANDBOX', 'PRODUCTION']);
+
+  if (serverRaw && !valid.has(serverRaw)) {
+    return {
+      ok: false,
+      environment: 'SANDBOX',
+      isProduction: false,
+      source: 'MOONPAY_ENV',
+      envMismatch: false,
+      code: 'INVALID_ENV',
+      error: `MOONPAY_ENV inválido ("${serverRaw}"). Valores permitidos: SANDBOX ou PRODUCTION.`,
+      widgetBaseUrl: 'https://buy-sandbox.moonpay.com',
+    };
+  }
+  if (viteRaw && !valid.has(viteRaw)) {
+    return {
+      ok: false,
+      environment: 'SANDBOX',
+      isProduction: false,
+      source: 'VITE_MOONPAY_ENV',
+      envMismatch: false,
+      code: 'INVALID_ENV',
+      error: `VITE_MOONPAY_ENV inválido ("${viteRaw}"). Valores permitidos: SANDBOX ou PRODUCTION.`,
+      widgetBaseUrl: 'https://buy-sandbox.moonpay.com',
+    };
+  }
+  if (serverRaw && viteRaw && serverRaw !== viteRaw) {
+    return {
+      ok: false,
+      environment: 'SANDBOX',
+      isProduction: false,
+      source: 'MOONPAY_ENV',
+      envMismatch: true,
+      code: 'ENV_CONFLICT',
+      error: `Conflito crítico de ambiente MoonPay: MOONPAY_ENV=${serverRaw} diverge de VITE_MOONPAY_ENV=${viteRaw}. Alinhe ambos antes de operar.`,
+      widgetBaseUrl: 'https://buy-sandbox.moonpay.com',
+    };
+  }
+
+  const chosen = (serverRaw || viteRaw || 'SANDBOX') as 'SANDBOX' | 'PRODUCTION';
+  const isProduction = chosen === 'PRODUCTION';
+  const source: MoonPayRuntimeEnvResult['source'] =
+    serverRaw && viteRaw
+      ? 'both_matched'
+      : serverRaw
+        ? 'MOONPAY_ENV'
+        : viteRaw
+          ? 'VITE_MOONPAY_ENV'
+          : 'default_sandbox';
+
+  return {
+    ok: true,
+    environment: chosen,
+    isProduction,
+    source,
+    envMismatch: false,
+    widgetBaseUrl: isProduction ? 'https://buy.moonpay.com' : 'https://buy-sandbox.moonpay.com',
+  };
+}
+
 export function validateMoonPayConfig(env: Record<string, string | undefined>): MoonPayConfigValidationResult {
-  const rawEnv = cleanEnvValue(env.VITE_MOONPAY_ENV) || 'SANDBOX';
-  const isProduction = rawEnv.toUpperCase() === 'PRODUCTION';
+  const envResolved = resolveMoonPayRuntimeEnv(env);
+  if (!envResolved.ok) {
+    return {
+      ok: false,
+      code: 'INVALID_API_KEY_PREFIX',
+      error: envResolved.error || 'Configuração de ambiente MoonPay inválida ou em conflito.',
+    };
+  }
+  const isProduction = envResolved.isProduction;
   const apiKey = cleanEnvValue(env.VITE_MOONPAY_API_KEY);
   const secretKey = cleanEnvValue(env.MOONPAY_SECRET_KEY);
   const webhookKey = cleanEnvValue(env.MOONPAY_WEBHOOK_KEY);
@@ -2698,9 +2786,10 @@ export function buildMoonPayAdminDiagnostics(params: {
 }): MoonPayAdminDiagnosticsReport {
   const { env, walletsDoc, currenciesRes } = params;
   const generatedAt = new Date().toISOString();
-  const rawEnv = cleanEnvValue(env.VITE_MOONPAY_ENV).toUpperCase();
-  const isProduction = rawEnv === 'PRODUCTION';
-  const environment: 'SANDBOX' | 'PRODUCTION' = isProduction ? 'PRODUCTION' : 'SANDBOX';
+  const envResolved = resolveMoonPayRuntimeEnv(env);
+  const rawEnv = cleanEnvValue(env.MOONPAY_ENV || env.VITE_MOONPAY_ENV).toUpperCase();
+  const isProduction = envResolved.isProduction;
+  const environment: 'SANDBOX' | 'PRODUCTION' = envResolved.environment;
   const cfgValidation = validateMoonPayConfig(env);
 
   const apiKeyRaw = cleanEnvValue(env.VITE_MOONPAY_API_KEY);
@@ -2730,18 +2819,20 @@ export function buildMoonPayAdminDiagnostics(params: {
 
   const envChecklist: MoonPayEnvChecklistItem[] = [
     {
-      name: 'VITE_MOONPAY_ENV',
+      name: 'MOONPAY_ENV / VITE_MOONPAY_ENV',
       scope: 'client_and_server',
       required: true,
       configured: Boolean(rawEnv),
-      validFormat: !rawEnv || rawEnv === 'SANDBOX' || rawEnv === 'PRODUCTION',
-      whereToConfigure: 'Secrets do servidor e variáveis de ambiente do build (Vercel / AI Studio)',
-      purpose: 'Define o ambiente ativo. Manter estritamente SANDBOX durante os testes.',
-      ...(isProduction
-        ? { issue: 'Ambiente está definido como PRODUCTION. Voltar a SANDBOX para testes.' }
-        : !rawEnv
-        ? { issue: 'Não definido explicitamente (assume SANDBOX por padrão).' }
-        : {}),
+      validFormat: envResolved.ok,
+      whereToConfigure: 'Secrets do servidor (MOONPAY_ENV) e variáveis de build (VITE_MOONPAY_ENV) na Vercel',
+      purpose: 'Define o ambiente ativo (SANDBOX ou PRODUCTION) sem misturar credenciais.',
+      ...(!envResolved.ok
+        ? { issue: envResolved.error }
+        : isProduction
+          ? { issue: 'Ambiente está definido como PRODUCTION. Exige chaves pk_live_/sk_live_ e aprovação comercial MoonPay.' }
+          : !rawEnv
+            ? { issue: 'Não definido explicitamente (assume SANDBOX por padrão).' }
+            : {}),
     },
     {
       name: 'VITE_MOONPAY_API_KEY',
@@ -2987,8 +3078,11 @@ export function buildMoonPayAdminDiagnostics(params: {
   ];
 
   const missingRequirements: string[] = [];
+  if (!envResolved.ok) {
+    missingRequirements.push(envResolved.error || 'Conflito entre MOONPAY_ENV e VITE_MOONPAY_ENV.');
+  }
   if (isProduction) {
-    missingRequirements.push('VITE_MOONPAY_ENV está em PRODUCTION — manter SANDBOX antes de concluir os testes.');
+    missingRequirements.push('Modo PRODUCTION ativo — confirmar aprovação comercial MoonPay, chaves pk_live_/sk_live_, webhook LIVE e carteiras Mainnet antes de aceitar pagamentos reais.');
   }
   if (!cfgValidation.ok) {
     missingRequirements.push(cfgValidation.error || 'Credenciais principais da MoonPay inválidas ou ausentes.');

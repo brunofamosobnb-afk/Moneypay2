@@ -298,7 +298,7 @@ export const AdminMoonPayPanel: React.FC = () => {
             <div>
               <p className="font-semibold">
                 {report.productionBlockedWarning
-                  ? 'Atenção: VITE_MOONPAY_ENV está em PRODUCTION. Manter SANDBOX durante a auditoria.'
+                  ? 'Modo PRODUCTION selecionado — verifique chaves pk_live_/sk_live_, webhook LIVE e aprovação comercial'
                   : 'Transação real em Sandbox ainda não confirmada'}
               </p>
               <p className="mt-0.5 opacity-90">{report.realSandboxTestNote}</p>

@@ -17,6 +17,15 @@ import { AdminSolanaPanel } from './AdminSolanaPanel';
 import { AdminBitgoPanel } from './AdminBitgoPanel';
 import { AdminMoonPayPanel } from './AdminMoonPayPanel';
 
+type ReadinessBadgePt =
+  | 'NÃO CONFIGURADO'
+  | 'CONFIGURADO'
+  | 'TESTADO'
+  | 'AGUARDA APROVAÇÃO EXTERNA'
+  | 'PRONTO PARA LIVE'
+  | 'LIVE ATIVO'
+  | 'ERRO';
+
 interface ServerServiceStatus {
   id: string;
   title: string;
@@ -24,6 +33,7 @@ interface ServerServiceStatus {
   environment: 'sandbox' | 'production';
   apiState: string;
   statusLabelPt: string;
+  readinessState?: ReadinessBadgePt;
   connectionState: string;
   credentialsConfigured: Record<string, boolean>;
   lastTestedAt: string;
@@ -37,6 +47,7 @@ interface ServerServiceStatus {
 
 interface ServerServicesReport {
   ok: boolean;
+  environment?: 'sandbox' | 'production';
   generatedAt: string;
   summary: {
     total: number;
@@ -83,16 +94,18 @@ export const AdminIntegrationsTab: React.FC = () => {
     >
   >({});
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [selectedEnv, setSelectedEnv] = useState<'sandbox' | 'production'>('sandbox');
   const [serverReport, setServerReport] = useState<ServerServicesReport | null>(null);
   const [serverLoading, setServerLoading] = useState(false);
 
-  const loadServerServicesStatus = useCallback(async () => {
+  const loadServerServicesStatus = useCallback(async (envOverride?: 'sandbox' | 'production') => {
     if (!isSuperAdmin) return;
+    const targetEnv = envOverride ?? selectedEnv;
     setServerLoading(true);
     try {
       const token = await auth.currentUser?.getIdToken();
       if (!token) return;
-      const res = await fetch('/api/finance/services/status?env=sandbox', {
+      const res = await fetch(`/api/finance/services/status?env=${targetEnv}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) return;
@@ -105,12 +118,12 @@ export const AdminIntegrationsTab: React.FC = () => {
     } finally {
       setServerLoading(false);
     }
-  }, [isSuperAdmin]);
+  }, [isSuperAdmin, selectedEnv]);
 
   useEffect(() => {
     if (!isSuperAdmin) return;
-    void loadServerServicesStatus();
-  }, [isSuperAdmin, loadServerServicesStatus]);
+    void loadServerServicesStatus(selectedEnv);
+  }, [isSuperAdmin, selectedEnv, loadServerServicesStatus]);
 
   const serverStatusMap = useMemo(() => {
     const map = new Map<string, ServerServiceStatus>();
@@ -196,6 +209,26 @@ export const AdminIntegrationsTab: React.FC = () => {
     }
   };
 
+  const readinessBadgeClass = (state?: ReadinessBadgePt) => {
+    switch (state) {
+      case 'LIVE ATIVO':
+        return 'bg-emerald-600 text-white';
+      case 'PRONTO PARA LIVE':
+        return 'bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300';
+      case 'TESTADO':
+        return 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300';
+      case 'CONFIGURADO':
+        return 'bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300';
+      case 'AGUARDA APROVAÇÃO EXTERNA':
+        return 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300';
+      case 'ERRO':
+        return 'bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300';
+      case 'NÃO CONFIGURADO':
+      default:
+        return 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300';
+    }
+  };
+
   const handleSave = async (rec: IntegrationRecord) => {
     setBusyId(rec.id);
     try {
@@ -253,36 +286,85 @@ export const AdminIntegrationsTab: React.FC = () => {
             <ShieldCheck className="w-4 h-4 shrink-0" />
             Chaves secretas ficam apenas nas variáveis de ambiente do servidor — nunca no Firestore.
           </div>
-          <button
-            type="button"
-            disabled={serverLoading}
-            onClick={() => void loadServerServicesStatus()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${serverLoading ? 'animate-spin' : ''}`} />
-            Atualizar estado real (16 serviços)
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <div
+              className="inline-flex rounded-lg border border-slate-300 dark:border-slate-700 overflow-hidden text-[11px] font-semibold"
+              role="group"
+              aria-label="Ambiente de auditoria"
+            >
+              <button
+                type="button"
+                disabled={serverLoading}
+                onClick={() => setSelectedEnv('sandbox')}
+                className={`px-3 py-1.5 transition ${
+                  selectedEnv === 'sandbox'
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'bg-white dark:bg-[#07111F] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                Sandbox / Staging
+              </button>
+              <button
+                type="button"
+                disabled={serverLoading}
+                onClick={() => setSelectedEnv('production')}
+                className={`px-3 py-1.5 transition ${
+                  selectedEnv === 'production'
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-white dark:bg-[#07111F] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                Production / LIVE
+              </button>
+            </div>
+            <button
+              type="button"
+              disabled={serverLoading}
+              onClick={() => void loadServerServicesStatus(selectedEnv)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${serverLoading ? 'animate-spin' : ''}`} />
+              Atualizar estado real ({serverReport?.summary.total ?? 18} serviços)
+            </button>
+          </div>
         </div>
       </div>
 
       {serverReport && (
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs">
-          {[
-            { label: 'Ativos', value: serverReport.summary.active, cls: 'text-emerald-700 dark:text-emerald-400' },
-            { label: 'Pendentes', value: serverReport.summary.pending, cls: 'text-amber-700 dark:text-amber-400' },
-            { label: 'Aguard. aprovação', value: serverReport.summary.awaitingApproval, cls: 'text-amber-700 dark:text-amber-400' },
-            { label: 'Não configurados', value: serverReport.summary.notConfigured, cls: 'text-slate-700 dark:text-slate-300' },
-            { label: 'Não suportados', value: serverReport.summary.unsupported, cls: 'text-red-700 dark:text-red-400' },
-            { label: 'Erro auth', value: serverReport.summary.authError, cls: 'text-red-700 dark:text-red-400' },
-          ].map((stat) => (
-            <div
-              key={stat.label}
-              className="rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 px-3.5 py-2.5"
-            >
-              <p className="text-[10px] text-slate-500 uppercase font-semibold">{stat.label}</p>
-              <p className={`font-mono text-lg font-bold ${stat.cls}`}>{stat.value}</p>
-            </div>
-          ))}
+        <div className="space-y-2.5">
+          <div
+            className={`rounded-lg px-3.5 py-2 text-[11px] font-semibold flex flex-wrap items-center justify-between gap-2 border ${
+              (serverReport.environment || selectedEnv) === 'production'
+                ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900 text-emerald-900 dark:text-emerald-200'
+                : 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-900 text-amber-900 dark:text-amber-200'
+            }`}
+          >
+            <span>
+              Ambiente auditado no servidor:{' '}
+              <strong>{(serverReport.environment || selectedEnv) === 'production' ? 'PRODUCTION (Mainnet / LIVE)' : 'SANDBOX (Testnet / Staging)'}</strong>
+            </span>
+            <span className="font-mono text-[10px] opacity-80">
+              {serverReport.summary.total} serviços · {formatDateTime(serverReport.generatedAt)}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs">
+            {[
+              { label: 'Ativos', value: serverReport.summary.active, cls: 'text-emerald-700 dark:text-emerald-400' },
+              { label: 'Pendentes', value: serverReport.summary.pending, cls: 'text-amber-700 dark:text-amber-400' },
+              { label: 'Aguard. aprovação', value: serverReport.summary.awaitingApproval, cls: 'text-amber-700 dark:text-amber-400' },
+              { label: 'Não configurados', value: serverReport.summary.notConfigured, cls: 'text-slate-700 dark:text-slate-300' },
+              { label: 'Não suportados', value: serverReport.summary.unsupported, cls: 'text-red-700 dark:text-red-400' },
+              { label: 'Erro auth', value: serverReport.summary.authError, cls: 'text-red-700 dark:text-red-400' },
+            ].map((stat) => (
+              <div
+                key={stat.label}
+                className="rounded-xl bg-white dark:bg-[#0A192F] border border-slate-200 dark:border-slate-800 px-3.5 py-2.5"
+              >
+                <p className="text-[10px] text-slate-500 uppercase font-semibold">{stat.label}</p>
+                <p className={`font-mono text-lg font-bold ${stat.cls}`}>{stat.value}</p>
+              </div>
+            ))}
+          </div>
         </div>
       )}
 
@@ -320,14 +402,19 @@ export const AdminIntegrationsTab: React.FC = () => {
           {filteredIntegrations.map((item) => {
             const active = item.id === activeIntegration?.id;
             const live = serverStatusMap.get(item.id);
-            const badgeText = live ? live.statusLabelPt : statusLabelPt(item.connectionState);
-            const badgeClass = live
-              ? live.statusLabelPt === 'Ativo'
-                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
-                : live.statusLabelPt === 'Não suportado' || live.statusLabelPt === 'Erro de autenticação'
-                ? 'bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300'
-                : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
-              : stateBadgeClass(item.connectionState);
+            const badgeText = live
+              ? live.readinessState || live.statusLabelPt
+              : statusLabelPt(item.connectionState);
+            const badgeClass = live?.readinessState
+              ? readinessBadgeClass(live.readinessState)
+              : live
+                ? live.statusLabelPt === 'Ativo'
+                  ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                  : live.statusLabelPt === 'Não suportado' || live.statusLabelPt === 'Erro de autenticação'
+                    ? 'bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300'
+                    : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                : stateBadgeClass(item.connectionState);
+            const effectiveEnv = live ? live.environment : item.environment;
             return (
               <button
                 key={item.id}
@@ -348,7 +435,7 @@ export const AdminIntegrationsTab: React.FC = () => {
                   </span>
                 </div>
                 <p className="text-[11px] text-slate-500 mt-1">
-                  {live?.provider || (item.id === 'chain_sol' ? 'BitGo' : item.providerName || 'Prestador ainda não definido')} · {item.environment === 'production' ? 'Produção' : 'Testnet / Sandbox'}
+                  {live?.provider || (item.id === 'chain_sol' ? 'BitGo' : item.providerName || 'Prestador ainda não definido')} · {effectiveEnv === 'production' ? 'Production / Mainnet' : 'Sandbox / Staging'}
                 </p>
               </button>
             );
@@ -391,9 +478,16 @@ export const AdminIntegrationsTab: React.FC = () => {
                   </h3>
                   <p className="text-xs text-slate-500 mt-1">{activeIntegration.description}</p>
                 </div>
-                <span className={`px-3 py-1 rounded-lg text-xs font-semibold ${stateBadgeClass(activeIntegration.connectionState)}`}>
-                  {statusLabelPt(activeIntegration.connectionState)}
-                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  {serverStatusMap.get(activeIntegration.id)?.readinessState && (
+                    <span className={`px-2.5 py-1 rounded-lg text-[10px] font-bold ${readinessBadgeClass(serverStatusMap.get(activeIntegration.id)?.readinessState)}`}>
+                      {serverStatusMap.get(activeIntegration.id)?.readinessState}
+                    </span>
+                  )}
+                  <span className={`px-3 py-1 rounded-lg text-xs font-semibold ${stateBadgeClass(activeIntegration.connectionState)}`}>
+                    {statusLabelPt(activeIntegration.connectionState)}
+                  </span>
+                </div>
               </div>
 
               {/* Server-Verified Audit Status */}
@@ -403,7 +497,7 @@ export const AdminIntegrationsTab: React.FC = () => {
                   <div className="rounded-lg bg-slate-50 dark:bg-[#07111F] border border-slate-200 dark:border-slate-800 p-3.5 space-y-2.5 text-[11px]">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-semibold text-[#0A192F] dark:text-white">
-                        Auditoria real no servidor: {live.statusLabelPt}
+                        Auditoria real no servidor ({live.environment === 'production' ? 'PRODUCTION' : 'SANDBOX'}): {live.statusLabelPt}
                       </span>
                       <span className="font-mono text-slate-500">{live.apiState}</span>
                     </div>

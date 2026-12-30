@@ -680,6 +680,101 @@ export function verifyTransakWebhookJwt(params: {
   }
 }
 
+export interface TransakRuntimeEnvResult {
+  ok: boolean;
+  environment: 'STAGING' | 'PRODUCTION';
+  isProduction: boolean;
+  source: 'TRANSAK_ENV' | 'VITE_TRANSAK_ENV' | 'both_matched' | 'default_staging';
+  envMismatch: boolean;
+  code?: 'ENV_CONFLICT' | 'INVALID_ENV';
+  error?: string;
+  apiBaseUrl: string;
+  gatewayBaseUrl: string;
+  widgetBaseUrl: string;
+}
+
+function cleanRuntimeEnvValue(raw: string | undefined): string {
+  return (raw || '').replace(/^['"]|['"]$/g, '').trim();
+}
+
+/**
+ * Single authoritative backend resolver for the Transak environment.
+ * Prioritizes server-only TRANSAK_ENV, falls back to VITE_TRANSAK_ENV,
+ * and fails closed if both are explicitly configured with conflicting values.
+ */
+export function resolveTransakRuntimeEnv(
+  env: Record<string, string | undefined> = process.env,
+): TransakRuntimeEnvResult {
+  const serverRaw = cleanRuntimeEnvValue(env.TRANSAK_ENV).toUpperCase();
+  const viteRaw = cleanRuntimeEnvValue(env.VITE_TRANSAK_ENV).toUpperCase();
+  const valid = new Set(['STAGING', 'PRODUCTION']);
+
+  const buildUrls = (isProduction: boolean) => ({
+    apiBaseUrl: isProduction ? 'https://api.transak.com' : 'https://api-stg.transak.com',
+    gatewayBaseUrl: isProduction
+      ? 'https://api-gateway.transak.com'
+      : 'https://api-gateway-stg.transak.com',
+    widgetBaseUrl: isProduction ? 'https://global.transak.com' : 'https://global-stg.transak.com',
+  });
+
+  if (serverRaw && !valid.has(serverRaw)) {
+    return {
+      ok: false,
+      environment: 'STAGING',
+      isProduction: false,
+      source: 'TRANSAK_ENV',
+      envMismatch: false,
+      code: 'INVALID_ENV',
+      error: `TRANSAK_ENV inválido ("${serverRaw}"). Valores permitidos: STAGING ou PRODUCTION.`,
+      ...buildUrls(false),
+    };
+  }
+  if (viteRaw && !valid.has(viteRaw)) {
+    return {
+      ok: false,
+      environment: 'STAGING',
+      isProduction: false,
+      source: 'VITE_TRANSAK_ENV',
+      envMismatch: false,
+      code: 'INVALID_ENV',
+      error: `VITE_TRANSAK_ENV inválido ("${viteRaw}"). Valores permitidos: STAGING ou PRODUCTION.`,
+      ...buildUrls(false),
+    };
+  }
+  if (serverRaw && viteRaw && serverRaw !== viteRaw) {
+    return {
+      ok: false,
+      environment: 'STAGING',
+      isProduction: false,
+      source: 'TRANSAK_ENV',
+      envMismatch: true,
+      code: 'ENV_CONFLICT',
+      error: `Conflito crítico de ambiente Transak: TRANSAK_ENV=${serverRaw} diverge de VITE_TRANSAK_ENV=${viteRaw}. Alinhe ambos antes de operar.`,
+      ...buildUrls(false),
+    };
+  }
+
+  const chosen = (serverRaw || viteRaw || 'STAGING') as 'STAGING' | 'PRODUCTION';
+  const isProduction = chosen === 'PRODUCTION';
+  const source: TransakRuntimeEnvResult['source'] =
+    serverRaw && viteRaw
+      ? 'both_matched'
+      : serverRaw
+        ? 'TRANSAK_ENV'
+        : viteRaw
+          ? 'VITE_TRANSAK_ENV'
+          : 'default_staging';
+
+  return {
+    ok: true,
+    environment: chosen,
+    isProduction,
+    source,
+    envMismatch: false,
+    ...buildUrls(isProduction),
+  };
+}
+
 export interface TransakApiClientConfig {
   apiKey: string;
   apiSecret: string;

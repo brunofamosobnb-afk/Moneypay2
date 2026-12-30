@@ -2,6 +2,17 @@ import { inspectBitgoPrimaryIntegration } from '../custody/bitgoStatus.js';
 import { inspectBitgoSolanaIntegration } from '../custody/bitgoSolana.js';
 import { CustodyEnvironment } from '../custody/types.js';
 import { getCardGatewayReadiness } from './cardPayments.js';
+import { resolveTransakRuntimeEnv } from '../../api/_lib/transakCore.js';
+import { resolveMoonPayRuntimeEnv, validateMoonPayConfig } from '../../api/_lib/moonpayCore.js';
+
+export type ReadinessBadgePt =
+  | 'NÃO CONFIGURADO'
+  | 'CONFIGURADO'
+  | 'TESTADO'
+  | 'AGUARDA APROVAÇÃO EXTERNA'
+  | 'PRONTO PARA LIVE'
+  | 'LIVE ATIVO'
+  | 'ERRO';
 
 export type AuditStatusLabelPt =
   | 'Ativo'
@@ -19,6 +30,7 @@ export interface UnifiedServiceStatus {
   environment: 'sandbox' | 'production';
   apiState: string;
   statusLabelPt: AuditStatusLabelPt;
+  readinessState?: ReadinessBadgePt;
   connectionState: 'connected' | 'pending_integration' | 'not_configured' | 'error';
   credentialsConfigured: Record<string, boolean>;
   lastTestedAt: string;
@@ -610,6 +622,188 @@ export async function buildAllServicesStatus(
       realApiChecked: false,
     },
   ];
+
+  // Explicit Transak & MoonPay runtime environment audit entries (no secrets exposed)
+  const transakEnv = resolveTransakRuntimeEnv(process.env);
+  const transakHasKey = envBool('VITE_TRANSAK_API_KEY');
+  const transakHasSecret = envBool('TRANSAK_API_SECRET');
+  const transakHasWallets =
+    envBool('TRANSAK_ALLOWED_WALLET_POLYGON') ||
+    envBool('TRANSAK_ALLOWED_WALLET_BSC') ||
+    envBool('TRANSAK_ALLOWED_WALLET_ETHEREUM') ||
+    envBool('TRANSAK_ALLOWED_WALLET_BTC');
+  const transakMissing: string[] = [];
+  if (!transakEnv.ok && transakEnv.error) transakMissing.push(transakEnv.error);
+  if (!transakHasKey) transakMissing.push('VITE_TRANSAK_API_KEY');
+  if (!transakHasSecret) transakMissing.push('TRANSAK_API_SECRET');
+  if (!transakHasWallets) {
+    transakMissing.push('TRANSAK_ALLOWED_WALLET_POLYGON / BSC / ETHEREUM / BTC');
+  }
+  const transakEnvMatchesReq =
+    (environment === 'production' && transakEnv.isProduction) ||
+    (environment === 'sandbox' && !transakEnv.isProduction);
+  const transakStatus: AuditStatusLabelPt = !transakEnv.ok
+    ? 'Erro de autenticação'
+    : !transakHasKey || !transakHasSecret
+      ? 'Não configurado'
+      : transakEnvMatchesReq && transakEnv.isProduction
+        ? 'Aguardando aprovação externa'
+        : 'Pendente de integração';
+  services.push({
+    id: 'transak',
+    title: 'Transak On-Ramp (Visa / Mastercard / Apple Pay)',
+    category: 'payments',
+    provider: 'Transak',
+    environment: transakEnv.isProduction ? 'production' : 'sandbox',
+    apiState: !transakEnv.ok
+      ? `Conflito de ambiente (${transakEnv.code})`
+      : `${transakEnv.environment} (${transakEnv.apiBaseUrl})`,
+    statusLabelPt: transakStatus,
+    readinessState: !transakEnv.ok
+      ? 'ERRO'
+      : !transakHasKey || !transakHasSecret
+        ? 'NÃO CONFIGURADO'
+        : !transakEnvMatchesReq
+          ? 'CONFIGURADO'
+          : transakEnv.isProduction
+            ? 'AGUARDA APROVAÇÃO EXTERNA'
+            : 'TESTADO',
+    connectionState: !transakEnv.ok
+      ? 'error'
+      : !transakHasKey || !transakHasSecret
+        ? 'not_configured'
+        : 'pending_integration',
+    credentialsConfigured: {
+      TRANSAK_ENV: envBool('TRANSAK_ENV'),
+      VITE_TRANSAK_ENV: envBool('VITE_TRANSAK_ENV'),
+      VITE_TRANSAK_API_KEY: transakHasKey,
+      TRANSAK_API_SECRET: transakHasSecret,
+      TRANSAK_ALLOWED_WALLET_POLYGON: envBool('TRANSAK_ALLOWED_WALLET_POLYGON'),
+      TRANSAK_ALLOWED_WALLET_BSC: envBool('TRANSAK_ALLOWED_WALLET_BSC'),
+      TRANSAK_ALLOWED_WALLET_ETHEREUM: envBool('TRANSAK_ALLOWED_WALLET_ETHEREUM'),
+      TRANSAK_ALLOWED_WALLET_BTC: envBool('TRANSAK_ALLOWED_WALLET_BTC'),
+    },
+    lastTestedAt: testedAt,
+    webhookState: transakHasSecret ? 'active' : 'missing_secret',
+    errorHistory: !transakEnv.ok && transakEnv.error ? [transakEnv.error] : [],
+    supportedFeatures: [
+      'Fonte única de ambiente no backend (TRANSAK_ENV com fallback seguro para VITE_TRANSAK_ENV)',
+      'Bloqueio fail-closed em caso de conflito STAGING vs PRODUCTION',
+      'Validação JWT/HS256 de webhooks, reconciliação e contratos oficiais Mainnet',
+    ],
+    missingRequirements: transakMissing,
+    nextAction: !transakEnv.ok
+      ? 'Alinhar imediatamente TRANSAK_ENV e VITE_TRANSAK_ENV na Vercel.'
+      : transakEnv.isProduction
+        ? 'Confirmar aprovação KYB, webhook LIVE registado e validar uma compra real controlada antes de marcar LIVE ATIVO.'
+        : 'Configurar TRANSAK_ENV=PRODUCTION, VITE_TRANSAK_ENV=PRODUCTION e chaves LIVE quando aprovado pela Transak.',
+    previousStateNote: 'Não auditado no registo central',
+    realApiChecked: false,
+  });
+
+  const moonpayEnv = resolveMoonPayRuntimeEnv(process.env);
+  const moonpayVal = validateMoonPayConfig(process.env);
+  const mpHasKey = envBool('VITE_MOONPAY_API_KEY');
+  const mpHasSecret = envBool('MOONPAY_SECRET_KEY');
+  const mpHasWebhook = envBool('MOONPAY_WEBHOOK_KEY');
+  const mpHasWallets = envBool('MOONPAY_WALLET_USDC_ETH') || envBool('MOONPAY_WALLET_USDC_SOL');
+  const mpMissing: string[] = [];
+  if (!moonpayEnv.ok && moonpayEnv.error) mpMissing.push(moonpayEnv.error);
+  if (!moonpayVal.ok && moonpayVal.error) mpMissing.push(moonpayVal.error);
+  if (!mpHasWebhook) mpMissing.push('MOONPAY_WEBHOOK_KEY');
+  if (!mpHasWallets) mpMissing.push('MOONPAY_WALLET_USDC_ETH / MOONPAY_WALLET_USDC_SOL');
+  const mpEnvMatchesReq =
+    (environment === 'production' && moonpayEnv.isProduction) ||
+    (environment === 'sandbox' && !moonpayEnv.isProduction);
+  const mpStatus: AuditStatusLabelPt = !moonpayEnv.ok
+    ? 'Erro de autenticação'
+    : !mpHasKey || !mpHasSecret
+      ? 'Não configurado'
+      : !moonpayVal.ok
+        ? 'Erro de autenticação'
+        : moonpayEnv.isProduction && mpEnvMatchesReq
+          ? 'Aguardando aprovação externa'
+          : 'Pendente de integração';
+  services.push({
+    id: 'moonpay',
+    title: 'MoonPay On-Ramp (Cartão Visa / Mastercard)',
+    category: 'payments',
+    provider: 'MoonPay',
+    environment: moonpayEnv.isProduction ? 'production' : 'sandbox',
+    apiState: !moonpayEnv.ok
+      ? `Conflito de ambiente (${moonpayEnv.code})`
+      : `${moonpayEnv.environment} (${moonpayEnv.widgetBaseUrl})`,
+    statusLabelPt: mpStatus,
+    readinessState: !moonpayEnv.ok || (mpHasKey && mpHasSecret && !moonpayVal.ok)
+      ? 'ERRO'
+      : !mpHasKey || !mpHasSecret
+        ? 'NÃO CONFIGURADO'
+        : !mpEnvMatchesReq
+          ? 'CONFIGURADO'
+          : moonpayEnv.isProduction
+            ? mpHasWebhook && mpHasWallets
+              ? 'PRONTO PARA LIVE'
+              : 'AGUARDA APROVAÇÃO EXTERNA'
+            : 'TESTADO',
+    connectionState: !moonpayEnv.ok || (mpHasKey && mpHasSecret && !moonpayVal.ok)
+      ? 'error'
+      : !mpHasKey || !mpHasSecret
+        ? 'not_configured'
+        : 'pending_integration',
+    credentialsConfigured: {
+      MOONPAY_ENV: envBool('MOONPAY_ENV'),
+      VITE_MOONPAY_ENV: envBool('VITE_MOONPAY_ENV'),
+      VITE_MOONPAY_API_KEY: mpHasKey,
+      MOONPAY_SECRET_KEY: mpHasSecret,
+      MOONPAY_WEBHOOK_KEY: mpHasWebhook,
+      MOONPAY_WALLET_USDC_ETH: envBool('MOONPAY_WALLET_USDC_ETH'),
+      MOONPAY_WALLET_USDC_SOL: envBool('MOONPAY_WALLET_USDC_SOL'),
+    },
+    lastTestedAt: testedAt,
+    webhookState: mpHasWebhook ? 'active' : 'missing_secret',
+    errorHistory:
+      !moonpayEnv.ok && moonpayEnv.error
+        ? [moonpayEnv.error]
+        : !moonpayVal.ok && mpHasKey && mpHasSecret && moonpayVal.error
+          ? [moonpayVal.error]
+          : [],
+    supportedFeatures: [
+      'Fonte única de ambiente no backend (MOONPAY_ENV com fallback seguro para VITE_MOONPAY_ENV)',
+      'Validação estrita de prefixos pk_test_/sk_test_ vs pk_live_/sk_live_',
+      'Assinatura HMAC-SHA256 de URLs e webhooks Moonpay-Signature-V2',
+    ],
+    missingRequirements: mpMissing,
+    nextAction: !moonpayEnv.ok
+      ? 'Alinhar imediatamente MOONPAY_ENV e VITE_MOONPAY_ENV na Vercel.'
+      : moonpayEnv.isProduction
+        ? 'Confirmar aprovação comercial MoonPay, webhook LIVE e carteiras Mainnet antes de marcar LIVE ATIVO.'
+        : 'Configurar MOONPAY_ENV=PRODUCTION, VITE_MOONPAY_ENV=PRODUCTION e chaves pk_live_/sk_live_ após aprovação.',
+    previousStateNote: 'Não auditado no registo central',
+    realApiChecked: false,
+  });
+
+  // Compute honest standardized readinessState for every service (never emit LIVE ATIVO without verified prod proof)
+  for (const svc of services) {
+    if (svc.readinessState) continue;
+    if (svc.statusLabelPt === 'Erro de autenticação' || svc.statusLabelPt === 'Não suportado') {
+      svc.readinessState = 'ERRO';
+    } else if (svc.statusLabelPt === 'Não configurado') {
+      svc.readinessState = 'NÃO CONFIGURADO';
+    } else if (svc.statusLabelPt === 'Aguardando aprovação externa') {
+      svc.readinessState = 'AGUARDA APROVAÇÃO EXTERNA';
+    } else if (svc.statusLabelPt === 'Ativo') {
+      if (svc.environment === 'production' && svc.realApiChecked && svc.webhookState === 'active') {
+        svc.readinessState = 'LIVE ATIVO';
+      } else if (svc.environment === 'production' && svc.realApiChecked) {
+        svc.readinessState = 'PRONTO PARA LIVE';
+      } else {
+        svc.readinessState = 'TESTADO';
+      }
+    } else {
+      const anyCred = Object.values(svc.credentialsConfigured).some(Boolean);
+      svc.readinessState = anyCred ? 'CONFIGURADO' : 'NÃO CONFIGURADO';
+    }
+  }
 
   const summary = {
     total: services.length,
