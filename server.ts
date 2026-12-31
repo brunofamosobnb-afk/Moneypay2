@@ -2194,6 +2194,8 @@ app.post('/api/transak/options', requireFirebaseAuth, async (req: Request, res: 
         : 'Chave Transak ausente no servidor — disponibilidade real não confirmada.';
       res.status(200).json({
         ...baseResponse,
+        credentialsState: 'MISSING',
+        credentialsHintPt: missingKeyMsg,
         liveAvailable: false,
         paymentOptions: null,
         quote: null,
@@ -2242,12 +2244,26 @@ app.post('/api/transak/options', requireFirebaseAuth, async (req: Request, res: 
     type QuoteErrorCategory =
       | 'BAD_REQUEST'
       | 'UNAUTHORIZED'
+      | 'KEY_ENV_MISMATCH'
       | 'CLOUDFLARE_BLOCK'
       | 'FORBIDDEN'
       | 'ENDPOINT_NOT_FOUND'
       | 'RATE_LIMITED'
       | 'PROVIDER_5XX'
       | 'OTHER_HTTP_ERROR';
+
+    const isTransakKeyEnvMismatch = (rawText: string): boolean => {
+      const lower = String(rawText || '').toLowerCase();
+      return (
+        lower.includes('invalid api key') ||
+        lower.includes('staging api key') ||
+        lower.includes('environment" should be staging') ||
+        lower.includes('environment" should be production') ||
+        lower.includes('environment should be staging') ||
+        lower.includes('environment should be production') ||
+        lower.includes('api key and your')
+      );
+    };
 
     const classifyTransakHttpError = (
       area: 'fiat' | 'quote',
@@ -2270,6 +2286,12 @@ app.post('/api/transak/options', requireFirebaseAuth, async (req: Request, res: 
         return {
           code: 'CLOUDFLARE_BLOCK',
           message: `Cloudflare WAF bloqueou ${endpointPath} (HTTP ${status}). Necessário IP de saída estático (TRANSAK_PROXY_URL) autorizado na whitelist da Transak (${environment}).`,
+        };
+      }
+      if (!isCfBlocked && (status === 400 || status === 401) && isTransakKeyEnvMismatch(rawText)) {
+        return {
+          code: 'KEY_ENV_MISMATCH',
+          message: `Chave Transak incompatível com ${environment} (HTTP ${status}): a API oficial rejeitou a API key — se for uma chave Staging, substitua por VITE_TRANSAK_API_KEY e TRANSAK_API_SECRET LIVE na Vercel e faça Redeploy.`,
         };
       }
       if (status === 400) {
@@ -2379,6 +2401,7 @@ app.post('/api/transak/options', requireFirebaseAuth, async (req: Request, res: 
     let quoteEndpoint: string | null = null;
     let quoteParams: Record<string, string | number> | null = null;
     let cfBlocked = false;
+    let fiatErrorCode: QuoteErrorCategory | null = null;
     let endpointVersion: 'v1' | 'v2-fallback' | 'none' = 'none';
     const errors: string[] = [];
 
@@ -2398,6 +2421,7 @@ app.post('/api/transak/options', requireFirebaseAuth, async (req: Request, res: 
           fiatRes.version,
           fiatRes.rawText,
         );
+        fiatErrorCode = classified.code;
         errors.push(classified.message);
       } else {
         const fiatJson = JSON.parse(fiatRes.rawText) as {
@@ -2514,15 +2538,44 @@ app.post('/api/transak/options', requireFirebaseAuth, async (req: Request, res: 
       }
     }
 
+    const hasKeyEnvMismatch =
+      fiatErrorCode === 'KEY_ENV_MISMATCH' || quoteErrorCode === 'KEY_ENV_MISMATCH';
+    const hasAuthRejected =
+      fiatErrorCode === 'UNAUTHORIZED' || quoteErrorCode === 'UNAUTHORIZED';
+    const credentialsState:
+      | 'MISSING'
+      | 'PRESENT_UNVERIFIED'
+      | 'API_KEY_OK'
+      | 'KEY_ENV_MISMATCH'
+      | 'AUTH_REJECTED' = !credentialsConfigured
+      ? 'MISSING'
+      : hasKeyEnvMismatch
+        ? 'KEY_ENV_MISMATCH'
+        : hasAuthRejected
+          ? 'AUTH_REJECTED'
+          : liveAvailable
+            ? 'API_KEY_OK'
+            : 'PRESENT_UNVERIFIED';
+    const credentialsHintPt =
+      credentialsState === 'KEY_ENV_MISMATCH'
+        ? `A API oficial ${environment} da Transak rejeitou a chave configurada (incompatível com ${environment}). Verifique se VITE_TRANSAK_API_KEY e TRANSAK_API_SECRET são chaves ${environment === 'PRODUCTION' ? 'LIVE' : 'STAGING'} e faça Redeploy.`
+        : credentialsState === 'AUTH_REJECTED'
+          ? `Credenciais Transak rejeitadas pela API oficial (${environment}).`
+          : credentialsState === 'MISSING'
+            ? `Credenciais Transak em falta no servidor (${!apiKeyConfigured ? 'VITE_TRANSAK_API_KEY' : ''}${!apiKeyConfigured && !apiSecretConfigured ? ' e ' : ''}${!apiSecretConfigured ? 'TRANSAK_API_SECRET' : ''}).`
+            : null;
     const providerError = errors.length > 0 ? errors.join(' | ').slice(0, 600) : null;
 
     res.status(200).json({
       ...baseResponse,
+      credentialsState,
+      credentialsHintPt,
       liveAvailable,
       paymentOptions,
       quote,
       fiatHttpStatus,
       quoteHttpStatus,
+      fiatErrorCode,
       quoteErrorCode,
       quoteEndpoint,
       quoteParams,
@@ -2783,17 +2836,25 @@ app.post('/api/transak/create-session', requireFirebaseAuth, async (req: Request
 
     if (tokenBlockedByCf || !tokenRes.ok || !accessToken) {
       const tokenErrText = formatReadableTransakError(tokenRes.status, tokenData || {}, tokenRawText);
+      const isKeyEnvMismatch =
+        /invalid api key|staging api key|environment.{0,12}should be/i.test(tokenRawText) ||
+        /invalid api key|staging api key|environment.{0,12}should be/i.test(tokenErrText);
       console.error('[TRANSAK_CREATE_SESSION] Falha no refresh-token Transak:', {
         requestId,
         environment,
         status: tokenRes.status,
         cfBlocked: tokenBlockedByCf,
+        keyEnvMismatch: isKeyEnvMismatch,
         viaProxy: sessionProxyConfig.viaProxy,
         proxyMode: sessionProxyConfig.mode,
         reason: tokenErrText,
       });
       res.status(502).json({
-        error: `Falha ao autenticar na Transak: ${tokenErrText}`,
+        ...(isKeyEnvMismatch ? { code: 'KEY_ENV_MISMATCH' } : {}),
+        environment,
+        error: isKeyEnvMismatch
+          ? `Credenciais Transak incompatíveis com ${environment}: a API oficial rejeitou a API key (provável uso de chave Staging em Production). Substitua por VITE_TRANSAK_API_KEY e TRANSAK_API_SECRET ${isProd ? 'LIVE' : 'STAGING'} e faça Redeploy.`
+          : `Falha ao autenticar na Transak: ${tokenErrText}`,
         requestId,
         transakStatus: tokenRes.status,
         details: tokenBlockedByCf ? { message: tokenErrText } : tokenData,
@@ -3686,9 +3747,13 @@ app.post('/api/webhooks/transak', async (req: Request, res: Response) => {
 
     const tokenRes = await transakClient.getAccessToken();
     if (!tokenRes.ok || !tokenRes.data) {
+      const tokenErr = tokenRes.error || 'Falha ao obter accessToken oficial da Transak.';
+      const keyEnvMismatch = /invalid api key|staging api key|environment.{0,12}should be/i.test(tokenErr);
       res.status(502).json({
         ok: false,
-        error: tokenRes.error || 'Falha ao obter accessToken oficial da Transak.',
+        environment: transakEnv.environment,
+        ...(keyEnvMismatch ? { code: 'KEY_ENV_MISMATCH' } : {}),
+        error: tokenErr,
       });
       return;
     }

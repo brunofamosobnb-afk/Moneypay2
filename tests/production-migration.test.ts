@@ -369,4 +369,24 @@ test('DepositView syncs Transak environment from backend, displays PRODUCTION ba
     true,
     'DepositView must block PRODUCTION checkout when LIVE credentials are missing on the server',
   );
+  assert.equal(
+    depositSrc.includes("transakCredentialsState === 'KEY_ENV_MISMATCH'"),
+    true,
+    'DepositView must detect and block KEY_ENV_MISMATCH honestly',
+  );
+  assert.equal(
+    depositSrc.includes('credenciais OK'),
+    false,
+    'DepositView must never show generic credenciais OK just because env vars are present',
+  );
+  assert.equal(
+    depositSrc.includes('aria-expanded={showMoreMethodDetails}'),
+    true,
+    'DepositView «Ver mais» toggle must expose aria-expanded state',
+  );
+
+  const serverPath = path.resolve(process.cwd(), 'server.ts');
+  const serverSrc = fs.readFileSync(serverPath, 'utf8');
+  assert.equal(serverSrc.includes("code: 'KEY_ENV_MISMATCH'"), true);
+  assert.equal(serverSrc.includes('credentialsState'), true);
 });
